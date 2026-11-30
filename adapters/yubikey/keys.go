@@ -272,34 +272,21 @@ func (a *Adapter) ReadPublicKey(session *adapters.Session, slot piv.Slot) (crypt
 	})
 }
 
-// DeleteKey removes a private key from a YubiKey slot.
+// DeleteKey removes a private key and its public objects from a YubiKey slot.
+// When the key is already absent, it clears any remaining recognized public
+// objects. With explicitly unsupported metadata, it retains the MOVE KEY probe.
 func (a *Adapter) DeleteKey(session *adapters.Session, slot piv.Slot) error {
-	if err := requireSessionClient(session); err != nil {
-		return err
-	}
-	tag, err := PublicKeyObjectID(slot)
-	if err != nil {
-		return err
-	}
-	return session.WithTransaction(func(scoped *adapters.Session) error {
-		if err := a.preflightKeyDeletion(scoped, slot); err != nil {
-			return err
-		}
-		metadata, metaErr := readSlotMetadata(scoped.Client, slot)
-		if isNotFound(metaErr) {
-			deletion, err := a.inspectKeyDeletion(scoped, slot, metadata, metaErr)
-			if err != nil || !deletion.needed() {
-				return err
-			}
-			return a.deleteKey(scoped, slot, tag, deletion)
-		}
-		owned, _, err := inspectStandaloneStorage(scoped.Client, tag)
-		if err != nil {
-			return fmt.Errorf("delete YubiKey key from slot %s: inspect standalone public key storage: %w", slot, err)
-		}
-		return a.deleteKey(scoped, slot, tag, keyDeletion{move: true, clearStandard: true, clearStandalone: owned})
-	})
+	_, err := a.changeKeyDeletion(session, slot, applyKeyDeletionWithLegacyFallback)
+	return err
 }
+
+type keyDeletionMode uint8
+
+const (
+	previewKeyDeletion keyDeletionMode = iota
+	applyKeyDeletion
+	applyKeyDeletionWithLegacyFallback
+)
 
 type keyDeletion struct {
 	move, clearStandard, clearStandalone bool
@@ -311,31 +298,27 @@ func (d keyDeletion) needed() bool {
 
 // KeyDeletionNeeded inspects the current slot without authenticating or writing.
 func (a *Adapter) KeyDeletionNeeded(session *adapters.Session, slot piv.Slot) (bool, error) {
-	return a.changeKeyDeletion(session, slot, false)
+	return a.changeKeyDeletion(session, slot, previewKeyDeletion)
 }
 
 // ApplyKeyDeletion inspects the current physical slot and removes its key.
 // If metadata confirms the key is absent, it clears any remaining public data.
 func (a *Adapter) ApplyKeyDeletion(session *adapters.Session, slot piv.Slot) (bool, error) {
-	return a.changeKeyDeletion(session, slot, true)
+	return a.changeKeyDeletion(session, slot, applyKeyDeletion)
 }
 
-func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, apply bool) (bool, error) {
+func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode) (bool, error) {
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
 		return false, err
 	}
 	var needed bool
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
-		metadata, metaErr := readSlotMetadata(scoped.Client, slot)
-		deletion, err := a.inspectKeyDeletion(scoped, slot, metadata, metaErr)
-		if err != nil {
+		deletion, err := a.inspectKeyDeletion(scoped, slot, tag, mode == applyKeyDeletionWithLegacyFallback)
+		if err != nil || !deletion.needed() {
 			return err
 		}
-		if !deletion.needed() {
-			return nil
-		}
-		if apply {
+		if mode != previewKeyDeletion {
 			if deletion.move {
 				if err := a.preflightKeyDeletion(scoped, slot); err != nil {
 					return err
@@ -351,7 +334,20 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, ap
 	return needed, err
 }
 
-func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, metadata yubiKeySlotMetadata, metaErr error) (keyDeletion, error) {
+func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, tag uint, allowLegacyFallback bool) (keyDeletion, error) {
+	metadata, metaErr := readSlotMetadata(session.Client, slot)
+	switch {
+	case isMetadataUnsupported(metaErr):
+		if allowLegacyFallback {
+			owned, _, err := inspectStandaloneStorage(session.Client, tag)
+			if err != nil {
+				return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: inspect standalone public key storage: %w", slot, err)
+			}
+			return keyDeletion{move: true, clearStandard: true, clearStandalone: owned}, nil
+		}
+	case metaErr != nil && !isNotFound(metaErr):
+		return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
+	}
 	inspection, err := a.inspectSlot(session, slot, metadata, metaErr)
 	if err != nil {
 		return keyDeletion{}, err

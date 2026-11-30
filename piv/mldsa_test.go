@@ -515,10 +515,15 @@ func TestParseMLDSACertificateDERRejects(t *testing.T) {
 		SignatureAlgorithm: mldsaAlgorithmIdentifier{Algorithm: MLDSAOID44},
 		SignatureValue:     asn1.BitString{Bytes: parsed.Signature, BitLength: 8 * len(parsed.Signature)},
 	}
-	if derWithParams, err := asn1.Marshal(badSPKIOuter); err != nil {
+	derWithParams, err := asn1.Marshal(badSPKIOuter)
+	if err != nil {
 		t.Fatalf("marshal SPKI-params outer: %v", err)
-	} else if _, err := ParseMLDSACertificateDER(derWithParams); err == nil || !strings.Contains(err.Error(), "parameters must be absent") {
+	}
+	if _, err := ParseMLDSACertificateDER(derWithParams); err == nil || !strings.Contains(err.Error(), "parameters must be absent") {
 		t.Fatalf("SPKI params-present must reject, got %v", err)
+	}
+	if _, err := CertificatePublicKey(derWithParams); err == nil {
+		t.Fatal("public key extraction accepted SPKI parameters")
 	}
 
 	// Unused-bits: rebuild with a short BitLength on the key and signature.
@@ -562,10 +567,17 @@ func TestParseMLDSACertificateDERRejects(t *testing.T) {
 		// The key-unused-bits case needs a matching-length signature so
 		// the parser reaches the key check; the signature-unused-bits
 		// case is caught at the signature check. Both must fail.
-		if derWithBits, err := asn1.Marshal(badOuter); err != nil {
+		derWithBits, err := asn1.Marshal(badOuter)
+		if err != nil {
 			t.Fatalf("marshal unused-bits outer: %v", err)
-		} else if _, err := ParseMLDSACertificateDER(derWithBits); err == nil || !strings.Contains(err.Error(), "unused bits") {
+		}
+		if _, err := ParseMLDSACertificateDER(derWithBits); err == nil || !strings.Contains(err.Error(), "unused bits") {
 			t.Fatalf("%s unused-bits must reject, got %v", test.name, err)
+		}
+		if test.key {
+			if _, err := CertificatePublicKey(derWithBits); err == nil {
+				t.Fatal("public key extraction accepted SPKI with unused bits")
+			}
 		}
 	}
 
@@ -586,10 +598,15 @@ func TestParseMLDSACertificateDERRejects(t *testing.T) {
 		SignatureAlgorithm: mldsaAlgorithmIdentifier{Algorithm: MLDSAOID44},
 		SignatureValue:     asn1.BitString{Bytes: parsed.Signature, BitLength: 8 * len(parsed.Signature)},
 	}
-	if derWithShort, err := asn1.Marshal(shortOuter); err != nil {
+	derWithShort, err := asn1.Marshal(shortOuter)
+	if err != nil {
 		t.Fatalf("marshal short-key outer: %v", err)
-	} else if _, err := ParseMLDSACertificateDER(derWithShort); err == nil || !strings.Contains(err.Error(), "does not match") {
+	}
+	if _, err := ParseMLDSACertificateDER(derWithShort); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("short key must reject, got %v", err)
+	}
+	if _, err := CertificatePublicKey(derWithShort); err == nil {
+		t.Fatal("public key extraction accepted a truncated SPKI key")
 	}
 }
 

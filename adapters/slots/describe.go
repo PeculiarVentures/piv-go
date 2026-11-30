@@ -10,7 +10,6 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
-	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -281,23 +280,14 @@ func DescribeStandaloneDataObject(data []byte, readErr error) (d adapters.SlotDe
 }
 
 func certificatePublicKeyAndLabel(der []byte) (crypto.PublicKey, string, error) {
-	cert, x509Err := x509.ParseCertificate(der)
-	if x509Err == nil && cert.PublicKey != nil && !internalutil.IsNativeMLDSAPublicKey(cert.PublicKey) {
-		return cert.PublicKey, CertificateSummary(cert), nil
+	cert, key, err := piv.ParseCertificateWithPublicKey(der)
+	if err != nil {
+		return nil, "", err
 	}
-	// Keep the PIV key representation and profile checks across Go versions.
-	pq, pqErr := piv.ParseMLDSACertificateDER(der)
-	if pqErr == nil {
-		label := "ML-DSA certificate"
-		if cert != nil {
-			label = CertificateSummary(cert)
-		}
-		return &piv.OpaquePublicKey{Algorithm: pq.Algorithm, Raw: append([]byte(nil), pq.PublicKey...)}, label, nil
+	if cert == nil {
+		return key, "ML-DSA certificate", nil
 	}
-	if x509Err != nil {
-		return nil, "", x509Err
-	}
-	return nil, "", fmt.Errorf("piv: unsupported certificate public key")
+	return key, CertificateSummary(cert), nil
 }
 
 // isKeyNotFound identifies 6A82/6A88 GET DATA statuses. They prove public

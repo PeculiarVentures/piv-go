@@ -9,10 +9,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 
-	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -23,6 +23,10 @@ var (
 )
 
 const managedPublicKeyObjectMarker = "piv-go:public-key:1"
+
+type publicKeyEncoding interface {
+	Bytes() []byte
+}
 
 // PublicKeyAlgorithm returns the supported PIV algorithm for public material.
 func PublicKeyAlgorithm(key crypto.PublicKey) (byte, error) {
@@ -62,6 +66,9 @@ func PublicKeyAlgorithm(key crypto.PublicKey) (byte, error) {
 	case OpaquePublicKey:
 		return PublicKeyAlgorithm(&k)
 	}
+	if algorithm, native, _ := nativeMLDSAPublicKey(key); native != nil {
+		return algorithm, nil
+	}
 	return 0, fmt.Errorf("piv: invalid or unsupported public key %T (algorithm context required)", key)
 }
 
@@ -81,6 +88,10 @@ func EncodePublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, 
 		publicKey = &OpaquePublicKey{Algorithm: algorithm, Raw: k}
 	case *ecdh.PublicKey:
 		publicKey = &OpaquePublicKey{Algorithm: algorithm, Raw: k.Bytes()}
+	default:
+		if _, key, _ := nativeMLDSAPublicKey(publicKey); key != nil {
+			publicKey = &OpaquePublicKey{Algorithm: algorithm, Raw: key.Bytes()}
+		}
 	}
 	template, err := encodeGeneratedPublicKeyTemplate(algorithm, publicKey)
 	if err != nil {
@@ -94,17 +105,41 @@ func EncodePublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, 
 // CertificatePublicKey returns certificate public material. ML-DSA public keys
 // use the PIV OpaquePublicKey representation on every supported Go version.
 func CertificatePublicKey(der []byte) (crypto.PublicKey, error) {
+	_, key, err := ParseCertificateWithPublicKey(der)
+	return key, err
+}
+
+// ParseCertificateWithPublicKey parses a DER certificate and returns its PIV
+// public key without verifying the issuer's signature. The parsed certificate
+// is nil if only the legacy ML-DSA parser could read the input.
+func ParseCertificateWithPublicKey(der []byte) (*x509.Certificate, crypto.PublicKey, error) {
 	cert, err := x509.ParseCertificate(der)
-	if err == nil && cert.PublicKey != nil && !internalutil.IsNativeMLDSAPublicKey(cert.PublicKey) {
-		return cert.PublicKey, nil
-	}
-	if pq, pqErr := ParseMLDSACertificateDER(der); pqErr == nil {
-		return &OpaquePublicKey{Algorithm: pq.Algorithm, Raw: append([]byte(nil), pq.PublicKey...)}, nil
-	}
 	if err != nil {
-		return nil, err
+		if pq, pqErr := ParseMLDSACertificateDER(der); pqErr == nil {
+			return nil, &OpaquePublicKey{Algorithm: pq.Algorithm, Raw: pq.PublicKey}, nil
+		}
+		return nil, nil, err
 	}
-	return nil, fmt.Errorf("piv: unsupported certificate public key")
+	if _, _, nativeMLDSA := nativeMLDSAPublicKey(cert.PublicKey); cert.PublicKey != nil && !nativeMLDSA {
+		return cert, cert.PublicKey, nil
+	}
+
+	// Older versions of crypto/x509 leave the ML-DSA public key unset.
+	// Use the SPKI on all versions to check the original BIT STRING and
+	// extract the subject key independently of the issuer's algorithm.
+	var spki mldsaSubjectPublicKeyInfo
+	rest, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki)
+	if err != nil {
+		return nil, nil, fmt.Errorf("piv: parse certificate subject public key: %w", err)
+	}
+	if len(rest) != 0 {
+		return nil, nil, fmt.Errorf("piv: trailing data after certificate subject public key")
+	}
+	algorithm, raw, err := spki.publicKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	return cert, &OpaquePublicKey{Algorithm: algorithm, Raw: raw}, nil
 }
 
 // PublicKeysEqual compares mathematical public material, including legacy
@@ -124,6 +159,12 @@ func PublicKeysEqual(a, b crypto.PublicKey) bool {
 			if k != nil && k.Curve() == ecdh.X25519() {
 				return AlgX25519, k.Bytes(), true
 			}
+		}
+		if algorithm, native, ok := nativeMLDSAPublicKey(key); ok {
+			if native == nil {
+				return 0, nil, true
+			}
+			return algorithm, native.Bytes(), true
 		}
 		return 0, nil, false
 	}

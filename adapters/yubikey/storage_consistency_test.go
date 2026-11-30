@@ -184,6 +184,87 @@ func TestYubiKeyApplyKeyDeletionInspectsStandaloneOwnershipOnce(t *testing.T) {
 	}
 }
 
+func TestYubiKeyDeleteKeyStopsWhenMetadataReadFails(t *testing.T) {
+	transportErr := errors.New("metadata transport failed")
+	for _, tc := range []struct {
+		name   string
+		status uint16
+		want   error
+	}{
+		{"denied", iso7816.SwSecurityNotSatisfied, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+		{"malformed", iso7816.SwSuccess, piv.ErrMalformedPublicObject},
+		{"transport", 0, transportErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0x03, []byte{5, 7, 4, 0, 0, 0})
+			card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+			card.SetSuccessResponse(0xDB, nil)
+			card.SetSuccessResponse(yubiKeyInsMoveKey, nil)
+			enqueueManagementAuth(card)
+			if tc.status == 0 {
+				card.RegisterINSHandler(0xF7, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+					return nil, transportErr
+				})
+			} else {
+				card.SetResponse(0xF7, nil, tc.status)
+			}
+			err := NewAdapter().DeleteKey(newYubiKeyPolicySession(card), piv.SlotSignature)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("DeleteKey error = %v, want %v", err, tc.want)
+			}
+			requireNoKeyMutation(t, card)
+		})
+	}
+}
+
+func TestYubiKeyDeleteKeyClearsRemnantWithoutMoveOnOlderFirmware(t *testing.T) {
+	const slot = piv.SlotSignature
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0x03, []byte{5, 4, 3, 0, 0, 0})
+	card.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+	legacy := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, yubiKeyTestPoint(t))))
+	setYubiKeySlotObjectResponse(t, card, slot, legacy)
+	enqueueManagementAuth(card)
+
+	var writes int
+	card.RegisterINSHandler(0xDB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+		cmd, err := iso7816.ParseCommand(raw)
+		if err != nil {
+			return nil, err
+		}
+		selector := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(piv.ObjectCertDigitalSig))
+		if !bytes.Equal(cmd.Data, append(selector, 0x53, 0x00)) {
+			t.Fatalf("unexpected write: %X", raw)
+		}
+		writes++
+		return emulator.BuildSuccessResponse(nil), nil
+	})
+
+	err := NewAdapter().DeleteKey(newYubiKeyPolicySession(card), slot)
+	if err != nil || writes != 1 || findCommand(card, 0x03) != nil || findCommand(card, yubiKeyInsMoveKey) != nil {
+		t.Fatalf("cleanup = %v, writes = %d, APDUs = %X", err, writes, card.TransmittedCommands)
+	}
+}
+
+func TestYubiKeyDeleteKeyRetainsMoveProbeWhenMetadataUnsupported(t *testing.T) {
+	for _, status := range []uint16{iso7816.SwInsNotSupported, iso7816.SwClaNotSupported} {
+		t.Run(iso7816.StatusError(status).Error(), func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0x03, []byte{5, 7, 4, 0, 0, 0})
+			card.SetResponse(0xF7, nil, status)
+			card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+			card.SetSuccessResponse(0xDB, nil)
+			card.SetSuccessResponse(yubiKeyInsMoveKey, nil)
+			enqueueManagementAuth(card)
+			err := NewAdapter().DeleteKey(newYubiKeyPolicySession(card), piv.SlotSignature)
+			if err != nil || findCommand(card, yubiKeyInsMoveKey) == nil || findCommand(card, 0xDB) == nil {
+				t.Fatalf("legacy delete = %v, APDUs = %X", err, card.TransmittedCommands)
+			}
+		})
+	}
+}
+
 func TestYubiKeyDeleteKeyResumesAfterFailedPublicCleanup(t *testing.T) {
 	const slot = piv.SlotSignature
 	const standaloneTag = 0x5FFF9C

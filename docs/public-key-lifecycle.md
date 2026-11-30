@@ -244,7 +244,8 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
 Physical-device and third-party middleware qualification remains pending.
-Run the opt-in test once per exact model and firmware. It replaces one
+Run the opt-in test once per exact model and firmware. Use `-count=1` to
+force a fresh run against the device each time. The test replaces one
 disposable P-256 signing-capable slot without resetting the card. After each
 reconnect, it verifies a fresh challenge signature against the public key
 recovered from the card. It also requires an independent reader to export the
@@ -264,7 +265,7 @@ PIV_TEST_SLOT=9c \
 PIV_TEST_MANAGEMENT_ALGORITHM=03 \
 PIV_TEST_PIN="$TEST_CARD_PIN" \
 PIV_TEST_MANAGEMENT_KEY="$TEST_CARD_MANAGEMENT_KEY" \
-go test -tags hardware ./integration -run '^TestPublicKeyLifecycle$' -v
+go test -count=1 -tags hardware ./integration -run '^TestPublicKeyLifecycle$' -v
 ```
 
 For SafeNet use `PIV_TEST_ADAPTER=safenet`, the hardware serial as hexadecimal,
