@@ -253,12 +253,12 @@ fixtures describe the new flows; historical capture fixtures are retained.
 
 | Family/firmware | Emulator coverage | New lifecycle hardware qualification |
 | --- | --- | --- |
-| YubiKey NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata, rejected undefined objects and legacy fallback | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
-| YubiKey 4, PIV applet and device firmware 4.2.8 | No metadata and protected standalone storage | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
+| YubiKey NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata, rejected undefined objects and legacy fallback | Standalone recovery and corrupt certificate cleanup rechecked for P-256 in slot `9C` on `7ee4c0f`. Legacy fallback tested on the emulator only. |
+| YubiKey 4, PIV applet and device firmware 4.2.8 | No metadata and protected standalone storage | Standalone recovery and corrupt certificate cleanup rechecked for P-256 in slot `9C` on `7ee4c0f`. Legacy fallback tested on the emulator only. |
 | YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
-| YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Native metadata and stored-copy conflict detection qualified on physical hardware for P-256 in slot `9C`. |
+| YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Stale certificate repair and corrupt certificate cleanup rechecked with native metadata for P-256 in slot `9C` on `7ee4c0f`. |
 | YubiKey 5, modeled version 5.7.4 | P-256 lifecycle | Pending |
-| YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle, private-key deletion and recovery from partial deletion qualified on physical hardware in slot `9C`. PQC hardware qualification remains pending. |
+| YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle rechecked in slot `9C` on `7ee4c0f`. Private-key deletion and partial-deletion recovery were qualified on `4585e3a`. PQC hardware qualification remains pending. |
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
 ### YubiKey NEO hardware result
@@ -334,6 +334,54 @@ returned `6A88` and both public objects still returned `9000`.
 each and sent zero MOVE KEY commands. After another reconnect, GET METADATA
 returned `6A88` and both GET DATA requests returned `6A82`. Another retry
 returned `changed=false` without writes.
+
+### YubiKey hardware rechecks on `7ee4c0f`
+
+On 2026-11-30, all four YubiKeys passed `TestPublicKeyLifecycle` over
+PC/SC on revision `7ee4c0fcd38c01cf220a7acf9e49456ee2e63a6c`, which
+includes the PC/SC changes from PR #33. Each run covered P-256 generation,
+replacement and import in disposable slot `9C`, certificate installation
+and removal, and fresh signatures after reconnecting. The test compared the
+installed certificate's exact DER with an independent `yubico-piv-tool`
+export. All four runs retained the existing PIV profile.
+
+#### YubiKey NEO and YubiKey 4
+
+GET METADATA returned `6D00` on both cards. Each card rejected a
+mismatched certificate while the independent public record was available,
+then removed a deliberately invalid DER payload while keeping the key usable.
+After the test cleared the standalone record, importing a valid but mismatched
+certificate left `5FFF9C` empty. Deleting that certificate produced a
+certificate-derived record at `5FFF9C` that was readable after reconnecting.
+Installing the correct certificate cleared the stale recovered record.
+Deleting the correct certificate recovered the matching public key at
+`5FFF9C` with its provenance marker. Fresh signatures after reconnects
+continued to verify with the original private key's public component.
+Legacy fallback coverage for these devices remains emulator-only.
+
+#### YubiKey 5C NFC 5.4.3
+
+Raw PIV generation replaced the private key while leaving the previous
+certificate in the standard object. After reconnecting, slot inspection
+reported the conflict and retained the new key from GET METADATA.
+Reimporting the stale DER was rejected. Importing the certificate for the
+new key succeeded and repeating that import was a no-op.
+
+After a second raw key replacement, certificate deletion cleared both the
+stale certificate and the stale, library-owned record at `5FFF9C`.
+The adapter also removed deliberately invalid DER using the independent
+metadata key. After reconnecting, both public objects were absent,
+repeating certificate deletion was a no-op, and a fresh signature verified
+with the current key.
+
+#### YubiKey 6 Alpha
+
+The Enhanced PIN preview ran firmware `6.0.0.alpha.8` with PIV applet
+`0.0.1` and AES-192 management authentication. After the lifecycle test,
+a fresh PC/SC connection found both the standard certificate and the
+standalone public object absent. The P-256 key from GET METADATA verified
+a fresh card signature. The MOVE KEY and partial-deletion recovery results
+above apply to revision `4585e3a`.
 
 ### Running hardware qualification
 
