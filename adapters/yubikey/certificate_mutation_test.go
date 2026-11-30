@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -215,12 +216,54 @@ func TestYubiKeyCertificateReplacementStopsAtFailedStandaloneCleanup(t *testing.
 	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
 	changed, err := a.ApplyCertificateChange(s, piv.SlotSignature, mustCreateYubiKeyTestCertificate(t))
 	var mutationErr *adapters.SlotMutationError
-	if changed || !errors.As(err, &mutationErr) || mutationErr.Stage != "clear stale standalone public key" ||
-		!iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
-		t.Fatalf("expected the failed clear stage, changed=%t, err=%v", changed, err)
+	if changed || !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) || errors.As(err, &mutationErr) ||
+		!strings.Contains(err.Error(), "clear stale standalone public key") {
+		t.Fatalf("expected the first write to be rejected without a partial mutation, changed=%t, err=%v", changed, err)
 	}
 	if !slices.Equal(storage.writes, []uint{signatureStandaloneTag}) || !bytes.Equal(storage.objects[signatureStandaloneTag], recovered) {
 		t.Fatalf("replacement attempted a certificate write after cleanup failure: %X", storage.writes)
+	}
+}
+
+func TestYubiKeyCertificateWriteFailureAccountsForPriorWrites(t *testing.T) {
+	der := mustCreateYubiKeyTestCertificate(t)
+	stale, err := piv.EncodeRecoveredPublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		standalone []byte
+		status     uint16
+		partial    bool
+	}{
+		{"first write rejected", nil, iso7816.SwSecurityNotSatisfied, false},
+		{"first write uncertain", nil, 0x6581, true},
+		{"rejected after clearing a stale record", stale, iso7816.SwSecurityNotSatisfied, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newCertificateStorage(t, nil, tc.standalone)
+			storage.writeError[piv.ObjectCertDigitalSig] = tc.status
+			enqueueManagementAuth(storage.Card)
+			changed, err := NewAdapter().ApplyCertificateChange(newYubiKeyPolicySession(storage.Card), piv.SlotSignature, der)
+			var partial *adapters.SlotMutationError
+			if changed || !iso7816.IsStatus(err, tc.status) || errors.As(err, &partial) != tc.partial {
+				t.Fatalf("changed=%t, error=%v, expected partial=%t", changed, err, tc.partial)
+			}
+			if partial != nil && (partial.Stage != "write certificate" || partial.PrivateKeyMayHaveChanged) {
+				t.Fatalf("unexpected partial error: %+v", partial)
+			}
+			wantWrites := []uint{piv.ObjectCertDigitalSig}
+			if tc.standalone != nil {
+				wantWrites = []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}
+				if !bytes.Equal(storage.objects[signatureStandaloneTag], iso7816.EncodeTLV(0x53, nil)) {
+					t.Fatal("expected the stale record to be cleared before the failed certificate write")
+				}
+			}
+			if !slices.Equal(storage.writes, wantWrites) {
+				t.Fatalf("writes = %X, want %X", storage.writes, wantWrites)
+			}
+		})
 	}
 }
 

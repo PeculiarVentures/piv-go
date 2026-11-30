@@ -277,36 +277,40 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	if certData != nil {
 		operation = "install certificate"
 	}
+	var wrote bool
 	if w.preserveData != nil {
 		if err := client.PutData(standaloneTag, w.preserveData); err != nil {
 			if !allowLegacy || !legacyStorage(client, err) {
-				return mutationError(slot, operation, "preserve public key", false, err)
+				return publicWriteError(slot, operation, "preserve public key", wrote, false, err)
 			}
 			if certData == nil {
 				// On legacy applets a template replaces the shared certificate.
 				if err := w.writeLegacyTemplate(client, slot); err != nil {
-					return mutationError(slot, operation, "write legacy public template", false, err)
+					return publicWriteError(slot, operation, "write legacy public template", wrote, false, err)
 				}
 				return nil
 			}
+		} else {
+			wrote = true
 		}
 	}
 	// Clear a superseded copy before changing the certificate so a failed
 	// clear cannot leave a new certificate paired with the old public key.
 	if w.clearStandalone {
 		if err := client.PutData(standaloneTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return mutationError(slot, operation, "clear stale standalone public key", false, err)
+			return publicWriteError(slot, operation, "clear stale standalone public key", wrote, false, err)
 		}
+		wrote = true
 	}
 	if w.keepCertificate {
 		return nil
 	}
 	if certData != nil {
 		if err := client.PutCertificate(slot, certData); err != nil {
-			return mutationError(slot, operation, "write certificate", false, err)
+			return publicWriteError(slot, operation, "write certificate", wrote, false, err)
 		}
 	} else if err := client.DeleteCertificate(slot); err != nil {
-		return mutationError(slot, operation, "clear certificate", false, err)
+		return publicWriteError(slot, operation, "clear certificate", wrote, false, err)
 	}
 	return nil
 }

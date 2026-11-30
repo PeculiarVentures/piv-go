@@ -95,6 +95,9 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.Is(err, piv.ErrMalformedPublicObject) {
 		return newCLIError("invalid-public-object", "the slot contains malformed public data", "inspect the slot data objects before replacing them", 7, err)
 	}
+	if errors.Is(err, piv.ErrPublicKeyNotFound) {
+		return NotFoundError("the slot public key is not available", "inspect slot state with piv slot show <slot>", err)
+	}
 	if errors.Is(err, yubikey.ErrCertificateAlgorithmUnsupported) {
 		return UnsupportedError(err.Error(), "use a slot backed by an algorithm that supports certificates", err)
 	}

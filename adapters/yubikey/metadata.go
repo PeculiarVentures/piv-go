@@ -122,7 +122,8 @@ func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
 		if _, duplicate := values[tlv.Tag]; duplicate && tlv.Tag >= yubiKeyMetadataTagAlgorithm && tlv.Tag <= yubiKeyMetadataTagRetries {
 			return nil, fmt.Errorf("yubikey: duplicate metadata tag 0x%02X: %w", tlv.Tag, piv.ErrMalformedPublicObject)
 		}
-		values[tlv.Tag] = append([]byte(nil), tlv.Value...)
+		// ParseAllTLV already owns a copy of each value.
+		values[tlv.Tag] = tlv.Value
 	}
 	return values, nil
 }
@@ -233,8 +234,13 @@ func readSlotMetadata(client *piv.Client, slot piv.Slot) (yubiKeySlotMetadata, e
 				opaque.Algorithm = algorithm[0]
 			}
 		}
-		if _, err := piv.EncodePublicKeyObject(algorithm[0], publicKey); err != nil {
+		actualAlgorithm, err := piv.PublicKeyAlgorithm(publicKey)
+		if err != nil {
 			return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: metadata public key does not match algorithm: %w: %w", piv.ErrMalformedPublicObject, err)
+		}
+		if actualAlgorithm != algorithm[0] {
+			return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: metadata public key does not match algorithm %02X (got %02X): %w",
+				algorithm[0], actualAlgorithm, piv.ErrMalformedPublicObject)
 		}
 	}
 

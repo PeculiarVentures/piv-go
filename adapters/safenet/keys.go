@@ -9,6 +9,7 @@ import (
 	"math/big"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -34,7 +35,7 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 	}
 	key, err := session.Client.GenerateKeyPair(slot, algorithm)
 	if err != nil {
-		return nil, safeNetMutation(slot, "generate key", "generate command", writeMayHaveChangedCard(err), err)
+		return nil, safeNetMutation(slot, "generate key", "generate command", internalutil.CardWriteMayHaveChanged(err), err)
 	}
 	if err := a.FinalizeGenerateKey(session, slot, algorithm, key); err != nil {
 		return key, err
@@ -206,7 +207,7 @@ func clearManagedVendorSlot(client *piv.Client, slot piv.Slot, vendorTag, mirror
 		return safeNetWriteError(slot, operation, "clear mirror public object", priorMutation, err)
 	}
 	if err := client.PutData(vendorTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
-		return safeNetMutation(slot, operation, "clear private key", writeMayHaveChangedCard(err), err)
+		return safeNetMutation(slot, operation, "clear private key", internalutil.CardWriteMayHaveChanged(err), err)
 	}
 	if err := client.PutData(vendorTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
 		return safeNetMutation(slot, operation, "clear generation public object", true, err)

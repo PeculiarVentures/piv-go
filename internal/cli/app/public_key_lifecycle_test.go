@@ -26,6 +26,7 @@ func TestPublicKeyLifecycleErrorMapping(t *testing.T) {
 		exit int
 	}{
 		{piv.ErrPublicKeyConflict, "public-key-conflict", 6},
+		{piv.ErrPublicKeyNotFound, "not-found", 5},
 		{piv.ErrMalformedPublicObject, "invalid-public-object", 7},
 		{&adapters.SlotMutationError{Slot: piv.SlotSignature, Operation: "import key", Stage: "persist public key", PrivateKeyMayHaveChanged: true, Err: iso7816.StatusError(iso7816.SwSecurityNotSatisfied)}, "partial-failure", 7},
 	} {
@@ -156,19 +157,25 @@ func TestCertImportChecksNativeKeyBeforeUnchangedResult(t *testing.T) {
 	}
 	otherKey := &ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}
 	for _, tc := range []struct {
-		name string
-		key  *ecdsa.PublicKey
-		raw  bool
-		want error
+		name        string
+		key         *ecdsa.PublicKey
+		raw         bool
+		emptyObject bool
+		want        error
 	}{
 		{name: "matching native key", key: certKey.(*ecdsa.PublicKey)},
 		{name: "matching native key in raw mode", key: certKey.(*ecdsa.PublicKey), raw: true},
 		{name: "conflicting native key", key: otherKey, want: piv.ErrPublicKeyConflict},
 		{name: "native slot empty", want: piv.ErrPublicKeyConflict},
+		{name: "native slot and certificate object empty", emptyObject: true, want: piv.ErrPublicKeyNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card, service, options := newCertificateMutationTestService(t, "YubiKey Test")
-			stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: certificateTestObject(cert)})
+			if tc.emptyObject {
+				stubCertificateObjects(card.Card, nil)
+			} else {
+				stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: certificateTestObject(cert)})
+			}
 			if tc.key == nil {
 				card.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
 			} else {
@@ -181,6 +188,12 @@ func TestCertImportChecksNativeKeyBeforeUnchangedResult(t *testing.T) {
 			response, err := service.CertImport(context.Background(), CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: path, Raw: tc.raw})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("CertImport error = %v, want %v", err, tc.want)
+			}
+			if tc.emptyObject {
+				mapped := (&ErrorMapper{}).Map(err)
+				if mapped.Code != "not-found" || mapped.ExitCode != 5 {
+					t.Fatalf("empty slot mapped to %+v", mapped)
+				}
 			}
 			if tc.want == nil && response.Result.(MutationResult).Changed {
 				t.Fatal("same standard certificate should be unchanged")

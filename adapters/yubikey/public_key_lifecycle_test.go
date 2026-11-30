@@ -3,6 +3,7 @@ package yubikey
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -111,6 +112,93 @@ func TestYubiKeyNativeReplacementClearsOwnedCopyBeforePrivateKey(t *testing.T) {
 			cleared = true
 		}
 	}
+}
+
+func TestYubiKeyReplacementRechecksPreviouslyAlgorithmOnlyMetadata(t *testing.T) {
+	const slot = piv.SlotSignature
+	key := fixedScalarP256Key()
+	point := yubiKeyTestPoint(t)
+	x, y := key.Curve.ScalarBaseMult([]byte{2})
+	differentPoint := internalutil.MustEncodeUncompressedPoint(key.Curve, x, y)
+	for _, operation := range []string{"generate", "import"} {
+		for _, tc := range []struct {
+			name         string
+			metadata     []byte
+			status       uint16
+			wantErr      error
+			wantFallback bool
+		}{
+			{"matching key", encodeSlotMetadataTLV(piv.AlgECCP256, true, point), iso7816.SwSuccess, nil, false},
+			{"different key", encodeSlotMetadataTLV(piv.AlgECCP256, true, differentPoint), iso7816.SwSuccess, piv.ErrPublicKeyConflict, false},
+			{"algorithm only", encodeSlotMetadataTLV(piv.AlgECCP256, true, nil), iso7816.SwSuccess, nil, true},
+			{"different algorithm only", encodeSlotMetadataTLV(piv.AlgECCP384, true, nil), iso7816.SwSuccess, piv.ErrPublicKeyConflict, false},
+			{"metadata read rejected", nil, iso7816.SwSecurityNotSatisfied, iso7816.StatusError(iso7816.SwSecurityNotSatisfied), false},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				storage := newCertificateStorage(t, nil, nil)
+				storage.EnqueueResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, nil), iso7816.SwSuccess)
+				storage.EnqueueResponse(0xF7, tc.metadata, tc.status)
+				storage.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
+				storage.SetSuccessResponse(InsImportKey, nil)
+				enqueueManagementAuth(storage.Card)
+				a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+				var err error
+				switch operation {
+				case "generate":
+					_, err = a.GenerateKey(s, slot, piv.AlgECCP256, 0, 0)
+				case "import":
+					err = a.ImportKey(s, slot, piv.AlgECCP256, key, 0, 0)
+				}
+				var partial *adapters.SlotMutationError
+				if !errors.Is(err, tc.wantErr) || errors.As(err, &partial) != (tc.wantErr != nil) {
+					t.Fatalf("replacement error = %v, want %v", err, tc.wantErr)
+				}
+				if partial != nil && (partial.Stage != "persist public key" || !partial.PrivateKeyMayHaveChanged) {
+					t.Fatalf("unexpected partial replacement: %+v", partial)
+				}
+
+				var metadataReads int
+				replaced := false
+				for _, raw := range storage.TransmittedCommands {
+					switch raw[1] {
+					case 0x47, InsImportKey:
+						replaced = true
+					case 0xF7:
+						if replaced != (metadataReads == 1) {
+							t.Fatalf("metadata read at wrong stage: %X", raw)
+						}
+						metadataReads++
+					}
+				}
+				if !replaced || metadataReads != 2 {
+					t.Fatalf("expected a metadata read before and after replacement, got %d", metadataReads)
+				}
+				wantWrites := []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}
+				if tc.wantFallback {
+					wantWrites = append(wantWrites, signatureStandaloneTag)
+					stored, err := piv.ParseManagedPublicKeyObject(storage.objects[signatureStandaloneTag])
+					if err != nil || !piv.PublicKeysEqual(stored, &key.PublicKey) {
+						t.Fatalf("fallback did not store the new key: %v", err)
+					}
+				}
+				if !slices.Equal(storage.writes, wantWrites) {
+					t.Fatalf("writes = %X, want %X", storage.writes, wantWrites)
+				}
+			})
+		}
+	}
+}
+
+func TestYubiKeyAlgorithmOnlyMetadataStillRequiresFallbackStorage(t *testing.T) {
+	storage := newCertificateStorage(t, nil, nil)
+	storage.readError[signatureStandaloneTag] = iso7816.SwWrongData
+	storage.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, nil))
+	storage.SetSuccessResponse(0xFD, []byte{5, 4, 3})
+	_, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(storage.Card), piv.SlotSignature, piv.AlgECCP256, 0, 0)
+	if !iso7816.IsStatus(err, iso7816.SwWrongData) {
+		t.Fatalf("unavailable fallback must stop replacement: %v", err)
+	}
+	requireNoKeyMutation(t, storage.Card)
 }
 
 func TestYubiKeyDeleteKeyHandlesUnavailableStandaloneStorage(t *testing.T) {

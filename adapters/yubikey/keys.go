@@ -11,6 +11,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -397,15 +398,17 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 			return err
 		}
 	}
+	wrote := deletion.move
 	if deletion.clearStandard {
 		session.Observe(adapters.LogLevelDebug, a, "delete-key", "clearing slot object for %s", slot)
 		if err := session.Client.DeleteCertificate(slot); err != nil {
-			return mutationError(slot, "delete key", "clear slot object", deletion.move, err)
+			return publicWriteError(slot, "delete key", "clear slot object", wrote, deletion.move, err)
 		}
+		wrote = true
 	}
 	if deletion.clearStandalone {
 		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return mutationError(slot, "delete key", "clear standalone public key", deletion.move, err)
+			return publicWriteError(slot, "delete key", "clear standalone public key", wrote, deletion.move, err)
 		}
 	}
 	session.Observe(adapters.LogLevelInfo, a, "delete-key", "completed YubiKey key deletion for %s", slot)
@@ -432,6 +435,9 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) e
 				return fmt.Errorf("delete YubiKey key from slot %s (PIV applet version %s): %w", slot, version, ErrKeyDeletionUnsupported)
 			}
 			return fmt.Errorf("delete YubiKey key from slot %s: %w", slot, ErrKeyDeletionUnsupported)
+		}
+		if internalutil.CardWriteMayHaveChanged(err) {
+			return mutationError(slot, "delete key", "delete command", true, err)
 		}
 		return fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
 	}

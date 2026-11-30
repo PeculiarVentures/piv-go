@@ -66,6 +66,41 @@ func TestYubiKeyInvalidNativePublicFieldNeverFallsBack(t *testing.T) {
 	}
 }
 
+func TestYubiKeyReadSlotMetadataPreservesOpaqueAlgorithmContext(t *testing.T) {
+	curveKey := bytes.Repeat([]byte{0x42}, 32)
+	mldsa87 := bytes.Repeat([]byte{0x42}, 2592)
+	for _, tc := range []struct {
+		name      string
+		algorithm byte
+		tag       uint
+		raw       []byte
+		wantErr   bool
+	}{
+		{"Ed25519", piv.AlgEd25519, 0x86, curveKey, false},
+		{"X25519", piv.AlgX25519, 0x86, curveKey, false},
+		{"ML-DSA-87", piv.AlgMLDSA87, 0x87, mldsa87, false},
+		{"wrong ML-DSA parameter set", piv.AlgMLDSA65, 0x87, mldsa87, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			fields := encodeSlotMetadataTLV(tc.algorithm, true, nil)
+			fields = append(fields, iso7816.EncodeTLV(yubiKeyMetadataTagPublicKey, iso7816.EncodeTLV(tc.tag, tc.raw))...)
+			card.SetSuccessResponse(0xF7, fields)
+			metadata, err := readSlotMetadata(piv.NewClient(card), piv.SlotSignature)
+			if tc.wantErr {
+				if !errors.Is(err, piv.ErrMalformedPublicObject) {
+					t.Fatalf("wrong parameter set was accepted: %v", err)
+				}
+				return
+			}
+			key, ok := metadata.PublicKey.(*piv.OpaquePublicKey)
+			if err != nil || !ok || key.Algorithm != tc.algorithm || !bytes.Equal(key.Raw, tc.raw) {
+				t.Fatalf("metadata lost public key or algorithm context: %v", err)
+			}
+		})
+	}
+}
+
 func TestLegacyStorageCannotBeSelectedByGenericAPDUFailures(t *testing.T) {
 	const standaloneTag = 0x5FFF9C
 	for _, status := range []uint16{iso7816.SwInsNotSupported, iso7816.SwClaNotSupported} {
@@ -214,6 +249,47 @@ func TestYubiKeyDeleteKeyStopsWhenMetadataReadFails(t *testing.T) {
 				t.Errorf("DeleteKey error = %v, want %v", err, tc.want)
 			}
 			requireNoKeyMutation(t, card)
+		})
+	}
+}
+
+func TestYubiKeyMoveKeyFailureReportsUncertainPrivateState(t *testing.T) {
+	transportErr := errors.New("MOVE KEY response lost")
+	for _, tc := range []struct {
+		name   string
+		status uint16
+		want   error
+	}{
+		{"memory failure", 0x6581, iso7816.StatusError(0x6581)},
+		{"changed memory warning", 0x6381, iso7816.StatusError(0x6381)},
+		{"lost response", 0, transportErr},
+		{"definite rejection", iso7816.SwSecurityNotSatisfied, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0x03, []byte{5, 7, 4, 0, 0, 0})
+			card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+			card.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, yubiKeyTestPoint(t)))
+			enqueueManagementAuth(card)
+			if tc.status == 0 {
+				card.RegisterINSHandler(yubiKeyInsMoveKey, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+					return nil, transportErr
+				})
+			} else {
+				card.SetResponse(yubiKeyInsMoveKey, nil, tc.status)
+			}
+			changed, err := NewAdapter().ApplyKeyDeletion(newYubiKeyPolicySession(card), piv.SlotSignature)
+			var partial *adapters.SlotMutationError
+			wantPartial := tc.status != iso7816.SwSecurityNotSatisfied
+			if changed || !errors.Is(err, tc.want) || errors.As(err, &partial) != wantPartial {
+				t.Fatalf("changed=%t, error=%v, expected partial=%t", changed, err, wantPartial)
+			}
+			if partial != nil && (partial.Stage != "delete command" || !partial.PrivateKeyMayHaveChanged) {
+				t.Fatalf("unexpected partial deletion: %+v", partial)
+			}
+			if findCommand(card, yubiKeyInsMoveKey) == nil || findCommand(card, 0xDB) != nil {
+				t.Fatal("failed MOVE KEY must stop before public-object cleanup")
+			}
 		})
 	}
 }

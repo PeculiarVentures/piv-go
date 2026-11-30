@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -25,6 +26,13 @@ func mutationError(slot piv.Slot, operation, stage string, keyChanged bool, err 
 	return &adapters.SlotMutationError{Slot: slot, Operation: operation, Stage: stage, PrivateKeyMayHaveChanged: keyChanged, Err: err}
 }
 
+func publicWriteError(slot piv.Slot, operation, stage string, priorMutation, keyChanged bool, err error) error {
+	if priorMutation || internalutil.CardWriteMayHaveChanged(err) {
+		return mutationError(slot, operation, stage, keyChanged, err)
+	}
+	return fmt.Errorf("yubikey: %s slot %s at %s: %w", operation, slot, stage, err)
+}
+
 // legacyStorage permits the nonstandard certificate-slot convention only on
 // positively identified NEO/4 applets. Other failures must not trigger fallback.
 func legacyStorage(client *piv.Client, err error) bool {
@@ -36,9 +44,9 @@ func legacyStorage(client *piv.Client, err error) bool {
 }
 
 type replacementPublicStorage struct {
-	tag         uint
-	native      bool
-	unavailable error
+	tag           uint
+	checkMetadata bool
+	unavailable   error
 }
 
 func isStandaloneUnsupported(err error) bool {
@@ -79,22 +87,26 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 		return storage, fmt.Errorf("%s slot %s: inspect standalone public key storage: %w", operation, slot, err)
 	}
 	metadata, metaErr := readSlotMetadata(session.Client, slot)
-	if metaErr != nil && !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
+	empty := isNotFound(metaErr)
+	if metaErr != nil && !empty && !isMetadataUnsupported(metaErr) {
 		return storage, fmt.Errorf("%s slot %s: read slot metadata: %w", operation, slot, metaErr)
 	}
-	native := metadata.PublicKey != nil || isNotFound(metaErr)
-	if !native && unavailable != nil {
+	checkMetadata := metaErr == nil || empty
+	// When the old key lacks public metadata, qualify backup storage before
+	// replacement even though the new key may expose its public component.
+	qualifyFallback := metadata.PublicKey == nil && !empty
+	if qualifyFallback && unavailable != nil {
 		if !legacyStorage(session.Client, unavailable) {
 			return storage, fmt.Errorf("%s slot %s: standalone public key storage unavailable: %w", operation, slot, unavailable)
 		}
-		tag = 0
+		tag, unavailable = 0, nil
 	}
 	if err := session.AuthenticateManagementKey(a); err != nil {
 		return storage, fmt.Errorf("authenticate management key: %w", err)
 	}
 	// Invalidate existing public evidence before replacing the private key,
 	// so an ambiguous private command response cannot leave a stale copy.
-	if owned || !native && tag != 0 {
+	if owned || qualifyFallback && tag != 0 {
 		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 			if owned || !legacyStorage(session.Client, err) {
 				return storage, mutationError(slot, operation, "qualify and clear public storage", false, err)
@@ -105,14 +117,17 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	if err := session.Client.DeleteCertificate(slot); err != nil {
 		return storage, mutationError(slot, operation, "clear previous certificate", false, err)
 	}
-	return replacementPublicStorage{tag: tag, native: native, unavailable: unavailable}, nil
+	return replacementPublicStorage{tag: tag, checkMetadata: checkMetadata, unavailable: unavailable}, nil
 }
 
 func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {
-	if s.native {
+	if s.checkMetadata {
 		metadata, err := readSlotMetadata(client, slot)
 		if err != nil {
 			return err
+		}
+		if metadata.Algorithm != algorithm {
+			return piv.ErrPublicKeyConflict
 		}
 		if metadata.PublicKey != nil {
 			if !piv.PublicKeysEqual(metadata.PublicKey, key) {
@@ -120,12 +135,8 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 			}
 			return nil
 		}
-		if metadata.Algorithm != algorithm {
-			return piv.ErrPublicKeyConflict
-		}
-		// An empty slot established support for metadata but could not
-		// establish whether the replacement exposes its public component.
-		// The standalone tag was already checked before replacing the key.
+		// The replacement can expose its algorithm without a public key.
+		// The preflight has already checked the fallback location.
 		if s.unavailable != nil {
 			return fmt.Errorf("yubikey: metadata omitted the public key and standalone storage is unavailable: %w", s.unavailable)
 		}

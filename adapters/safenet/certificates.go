@@ -8,6 +8,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -363,17 +364,10 @@ func safeNetMutation(slot piv.Slot, operation, stage string, keyChanged bool, er
 }
 
 func safeNetWriteError(slot piv.Slot, operation, stage string, priorMutation bool, err error) error {
-	if priorMutation || writeMayHaveChangedCard(err) {
+	if priorMutation || internalutil.CardWriteMayHaveChanged(err) {
 		return safeNetMutation(slot, operation, stage, false, err)
 	}
 	return fmt.Errorf("%s slot %s at %s: %w", operation, slot, stage, err)
-}
-
-func writeMayHaveChangedCard(err error) bool {
-	status, known := iso7816.StatusWordFromError(err)
-	// A lost response or a status indicating changed nonvolatile memory
-	// cannot establish that the write had no effect.
-	return !known || status>>8 == 0x63 || status>>8 == 0x65
 }
 
 var _ adapters.CertificateMutationAdapter = (*Adapter)(nil)
