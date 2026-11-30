@@ -6,8 +6,9 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-// ErrKeyDeletionPlanChanged reports that current slot state no longer allows
-// the authorized deletion strategy. No deletion takes place.
+// ErrKeyDeletionPlanChanged reports that a plan cannot be applied to the
+// requested slot or that its current state no longer allows the planned
+// strategy. No deletion takes place.
 var ErrKeyDeletionPlanChanged = errors.New("slot state changed after deletion was planned")
 
 // KeyDeletionStrategy describes the operation needed to delete a slot key.
@@ -23,6 +24,7 @@ const (
 // KeyDeletionPlan describes a read-only assessment of one slot. An unknown
 // private-key state may still have an explicit deletion strategy.
 type KeyDeletionPlan struct {
+	Slot            piv.Slot            `json:"slot"`
 	Strategy        KeyDeletionStrategy `json:"strategy"`
 	PrivateKeyState SlotState           `json:"private_key_state"`
 }
@@ -59,8 +61,9 @@ func (r KeyDeletionResult) Changed() bool {
 type KeyDeletionResultAdapter interface {
 	PlanKeyDeletion(session *Session, slot piv.Slot) (KeyDeletionPlan, error)
 	DeleteKeyWithResult(session *Session, slot piv.Slot) (KeyDeletionResult, error)
-	// ApplyPlannedKeyDeletion restricts public-only cleanup to a slot
-	// whose private key is still confirmed absent.
+	// ApplyPlannedKeyDeletion rechecks the slot named in the plan. A
+	// public-only plan requires continued private-key absence. A no-op
+	// plan requires continued absence of the key and its public objects.
 	ApplyPlannedKeyDeletion(session *Session, slot piv.Slot, plan KeyDeletionPlan) (KeyDeletionResult, error)
 }
 

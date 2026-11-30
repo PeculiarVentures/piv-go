@@ -236,8 +236,8 @@ An empty slot with no remnants returns unchanged. If a private key appears after
 the user approves public-only cleanup, the command asks for a new plan without
 authenticating or writing.
 
-Key deletion dry-run JSON includes `deletion_plan` with the strategy and
-observed private-key state. Completed managed key deletion and SafeNet slot
+Key deletion dry-run JSON includes `deletion_plan` with the slot, strategy
+and observed private-key state. Completed managed key deletion and SafeNet slot
 reset include `deletion` with the strategy, outcome and resulting private-key
 state. A SafeNet repeat skips absent public copies and may still issue the vendor
 reset because public data alone cannot confirm private-key absence. An

@@ -166,3 +166,18 @@ func TestSafeNetFusionSlotDeletionAcrossReconnect(t *testing.T) {
 		})
 	}
 }
+
+func TestSafeNetKeyDeletionPlanCannotApplyToAnotherSlot(t *testing.T) {
+	card := NewDeleteKeyEmulatorCard()
+	session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+	a := NewAdapter()
+	plan, err := a.PlanKeyDeletion(session, piv.SlotSignature)
+	if err != nil || plan.Slot != piv.SlotSignature || plan.Strategy != adapters.KeyDeletionVendorReset {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	card.TransmittedCommands = nil
+	result, err := a.ApplyPlannedKeyDeletion(session, piv.SlotAuthentication, plan)
+	if !errors.Is(err, adapters.ErrKeyDeletionPlanChanged) || result.Changed() || len(card.TransmittedCommands) != 0 {
+		t.Fatalf("wrong-slot apply = %+v, %v, APDUs = %X", result, err, card.TransmittedCommands)
+	}
+}

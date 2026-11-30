@@ -52,7 +52,7 @@ func TestSafeNetDeletionCLIReportsVendorReset(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.dryRun {
-				if result.Changed || result.DeletionPlan == nil || result.DeletionPlan.Strategy != adapters.KeyDeletionVendorReset {
+				if result.Changed || result.DeletionPlan == nil || result.DeletionPlan.Slot != piv.SlotSignature || result.DeletionPlan.Strategy != adapters.KeyDeletionVendorReset {
 					t.Fatalf("preview = %+v", result)
 				}
 			} else if !result.Changed || result.Deletion == nil || result.Deletion.Outcome != adapters.KeyDeletionPhysical ||

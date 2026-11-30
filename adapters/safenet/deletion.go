@@ -55,6 +55,9 @@ func (a *Adapter) DeleteKeyWithResult(session *adapters.Session, slot piv.Slot) 
 
 // ApplyPlannedKeyDeletion revalidates and applies a SafeNet reset plan.
 func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Slot, plan adapters.KeyDeletionPlan) (adapters.KeyDeletionResult, error) {
+	if plan.Slot != slot {
+		return adapters.KeyDeletionResult{}, fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
+	}
 	if plan.Strategy != adapters.KeyDeletionVendorReset {
 		return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
 	}
@@ -89,7 +92,7 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, op
 				return fmt.Errorf("inspect SafeNet slot %s object %06X: %w", slot, object.tag, d.PublicKeyError)
 			}
 		}
-		plan = adapters.KeyDeletionPlan{Strategy: adapters.KeyDeletionVendorReset, PrivateKeyState: adapters.SlotStateUnknown}
+		plan = adapters.KeyDeletionPlan{Slot: slot, Strategy: adapters.KeyDeletionVendorReset, PrivateKeyState: adapters.SlotStateUnknown}
 		if operation == "" {
 			return nil
 		}

@@ -286,6 +286,7 @@ type keyDeletionMode uint8
 const (
 	previewKeyDeletion keyDeletionMode = iota
 	applyKeyDeletion
+	applyEmptyKeyDeletion
 	applyKeyPublicCleanup
 	applyKeyDeletionWithLegacyFallback
 )
@@ -295,15 +296,15 @@ type keyDeletion struct {
 	privateState                         adapters.SlotState
 }
 
-func (d keyDeletion) plan() adapters.KeyDeletionPlan {
-	strategy := adapters.KeyDeletionNone
+func (d keyDeletion) strategy() adapters.KeyDeletionStrategy {
 	switch {
 	case d.move:
-		strategy = adapters.KeyDeletionNative
+		return adapters.KeyDeletionNative
 	case d.clearStandard || d.clearStandalone:
-		strategy = adapters.KeyDeletionPublicCleanup
+		return adapters.KeyDeletionPublicCleanup
+	default:
+		return adapters.KeyDeletionNone
 	}
-	return adapters.KeyDeletionPlan{Strategy: strategy, PrivateKeyState: d.privateState}
 }
 
 func (d keyDeletion) result() adapters.KeyDeletionResult {
@@ -314,7 +315,7 @@ func (d keyDeletion) result() adapters.KeyDeletionResult {
 	case d.clearStandard || d.clearStandalone:
 		outcome = adapters.KeyDeletionPublicCleaned
 	}
-	return adapters.KeyDeletionResult{Strategy: d.plan().Strategy, Outcome: outcome, PrivateKeyState: adapters.SlotStateAbsent}
+	return adapters.KeyDeletionResult{Strategy: d.strategy(), Outcome: outcome, PrivateKeyState: adapters.SlotStateAbsent}
 }
 
 // KeyDeletionNeeded inspects the current slot without authenticating or writing.
@@ -344,9 +345,15 @@ func (a *Adapter) DeleteKeyWithResult(session *adapters.Session, slot piv.Slot) 
 }
 
 // ApplyPlannedKeyDeletion revalidates slot state while honoring the planned
-// strategy. A public-only plan cannot authorize removal of a private key.
+// strategy. A no-op plan verifies that nothing has appeared in the slot.
 func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Slot, plan adapters.KeyDeletionPlan) (adapters.KeyDeletionResult, error) {
+	if plan.Slot != slot {
+		return adapters.KeyDeletionResult{}, fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
+	}
 	switch plan.Strategy {
+	case adapters.KeyDeletionNone:
+		_, result, err := a.changeKeyDeletion(session, slot, applyEmptyKeyDeletion)
+		return result, err
 	case adapters.KeyDeletionNative:
 		return a.DeleteKeyWithResult(session, slot)
 	case adapters.KeyDeletionPublicCleanup:
@@ -369,11 +376,14 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 		if err != nil {
 			return err
 		}
-		plan = deletion.plan()
+		plan = adapters.KeyDeletionPlan{Slot: slot, Strategy: deletion.strategy(), PrivateKeyState: deletion.privateState}
 		if mode == previewKeyDeletion {
 			return nil
 		}
 		if plan.Needed() {
+			if mode == applyEmptyKeyDeletion {
+				return adapters.ErrKeyDeletionPlanChanged
+			}
 			if err := a.deleteKey(scoped, slot, tag, deletion); err != nil {
 				return err
 			}
@@ -389,7 +399,7 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, m
 	if metaErr != nil && !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
 		return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
 	}
-	if mode == applyKeyPublicCleanup && !isNotFound(metaErr) {
+	if (mode == applyKeyPublicCleanup || mode == applyEmptyKeyDeletion) && !isNotFound(metaErr) {
 		return keyDeletion{}, adapters.ErrKeyDeletionPlanChanged
 	}
 	legacyProbe := isMetadataUnsupported(metaErr) && mode == applyKeyDeletionWithLegacyFallback
@@ -399,10 +409,11 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, m
 	}
 	d := inspection.description
 	standard := inspection.standard
-	// An invalid certificate payload can still be identified as slot
-	// content. Legacy DeleteKey also tolerates an unsupported GET DATA
-	// instruction while retaining its historical native probe.
-	if standard.InvalidCertificatePayload || legacyProbe && isMetadataUnsupported(standard.PublicKeyError) {
+	// An invalid certificate payload or a conflict between two recognized
+	// copies still identifies owned slot content during key deletion.
+	parsedConflict := errors.Is(standard.PublicKeyError, piv.ErrPublicKeyConflict) &&
+		standard.KeyError == nil && standard.CertError == nil
+	if parsedConflict || standard.InvalidCertificatePayload || legacyProbe && isMetadataUnsupported(standard.PublicKeyError) {
 		standard.PublicKeyError = nil
 	}
 	standaloneErr := d.StandaloneKeyError

@@ -276,9 +276,10 @@ another deletion is a no-op.
 
 The optional `adapters.KeyDeletionResultAdapter` reports a read-only strategy
 through `PlanKeyDeletion` and a completed outcome through `DeleteKeyWithResult`
-or `ApplyPlannedKeyDeletion`. A public-only plan passed to
-`ApplyPlannedKeyDeletion` requires continued confirmation that the private slot
-is empty. `adapters.SlotResetResultAdapter` exposes the same outcome for
+or `ApplyPlannedKeyDeletion`. The plan is bound to its slot. A public-only plan
+requires continued confirmation that the private slot is empty, and a no-op
+plan checks that both the private key and its public objects are still absent.
+`adapters.SlotResetResultAdapter` exposes the same outcome for
 SafeNet slot reset. The older `DeleteKey`, `ApplyKeyDeletion`, and `ResetSlot`
 methods remain available. The `physical-deletion` outcome means the card
 acknowledged its native or vendor removal command. It carries no claim about
