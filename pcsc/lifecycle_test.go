@@ -1,6 +1,7 @@
 package pcsc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -109,12 +110,19 @@ func TestCloseAndReleaseDeferCleanupDuringTransmit(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		inTransaction bool
-	}{{"outside transaction", false}, {"in transaction", true}} {
+		transmitErr   error
+	}{
+		{name: "outside transaction"},
+		{name: "in transaction", inTransaction: true},
+		{name: "native failure", transmitErr: scard.ErrCommError},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := make(chan string, 10)
 			handle := &testCardHandle{
 				finishEnd:      make(chan struct{}),
 				finishTransmit: make(chan struct{}),
+				finishClose:    make(chan struct{}),
+				transmitErr:    tc.transmitErr,
 				events:         events,
 			}
 			resource, card := newTestConnectedCard(t, handle)
@@ -123,12 +131,13 @@ func TestCloseAndReleaseDeferCleanupDuringTransmit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			transmitted := runAsync(func() error {
+			type transmitResult struct {
+				response []byte
+				err      error
+			}
+			transmitted := runAsync(func() transmitResult {
 				response, err := card.Transmit(nil)
-				if response != nil {
-					return errors.New("retired Transmit returned a response")
-				}
-				return err
+				return transmitResult{response: response, err: err}
 			})
 			requireEvents(t, events, "transmit")
 			closed := runAsync(func() error { return errors.Join(card.Close(), resource.Release()) })
@@ -140,8 +149,15 @@ func TestCloseAndReleaseDeferCleanupDuringTransmit(t *testing.T) {
 				t.Fatalf("retired card accepted another Transmit: %v", err)
 			}
 			close(handle.finishTransmit)
-			if err := waitFor(t, transmitted); !errors.Is(err, ErrCardRetired) {
-				t.Fatalf("in-flight Transmit after retirement: %v", err)
+			result := waitFor(t, transmitted)
+			if !errors.Is(result.err, tc.transmitErr) || errors.Is(result.err, ErrCardRetired) {
+				t.Fatalf("in-flight Transmit after retirement = %v, want native error %v", result.err, tc.transmitErr)
+			}
+			if tc.transmitErr == nil && !bytes.Equal(result.response, []byte{0x90, 0x00}) {
+				t.Fatalf("in-flight Transmit response = %x, want 9000", result.response)
+			}
+			if tc.transmitErr != nil && result.response != nil {
+				t.Fatalf("failed Transmit returned a response: %x", result.response)
 			}
 			if tc.inTransaction {
 				requireNoEvents(t, events)
@@ -153,7 +169,13 @@ func TestCloseAndReleaseDeferCleanupDuringTransmit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			requireEvents(t, events, "disconnect", "release")
+			requireEvents(t, events, "disconnect")
+			requireNoEvents(t, events)
+			close(handle.finishClose)
+			requireEvents(t, events, "release")
+			if err := resource.WaitReleased(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			if err := errors.Join(card.Close(), resource.Release()); err != nil {
 				t.Fatal(err)
 			}
@@ -201,8 +223,8 @@ func TestRetirementWakesQueuedOperationsButPreservesEnd(t *testing.T) {
 				requireNoEvents(t, events)
 
 				close(handle.finishTransmit)
-				if err := waitFor(t, activeTransmit); !errors.Is(err, ErrCardRetired) {
-					t.Errorf("active Transmit returned %v, want ErrCardRetired", err)
+				if err := waitFor(t, activeTransmit); err != nil {
+					t.Errorf("active Transmit returned %v", err)
 				}
 				if err := waitFor(t, queuedEnd); err != nil {
 					t.Fatal(err)
@@ -419,7 +441,7 @@ func TestCardCopiesShareNativeOwnership(t *testing.T) {
 	}
 	requireNoEvents(t, events)
 	close(handle.finishTransmit)
-	if err := waitFor(t, transmitted); !errors.Is(err, ErrCardRetired) {
+	if err := waitFor(t, transmitted); err != nil {
 		t.Fatalf("in-flight Transmit after closing the copy: %v", err)
 	}
 	requireEvents(t, events, "disconnect", "release")
@@ -518,7 +540,7 @@ func TestReleaseWaitsForEveryConnectedCard(t *testing.T) {
 	requireNoEvents(t, firstEvents)
 	requireNoEvents(t, contextEvents)
 	close(first.finishTransmit)
-	if err := waitFor(t, transmitted); !errors.Is(err, ErrCardRetired) {
+	if err := waitFor(t, transmitted); err != nil {
 		t.Fatalf("first Transmit after retirement: %v", err)
 	}
 	requireEvents(t, firstEvents, "disconnect")

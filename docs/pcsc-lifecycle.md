@@ -20,10 +20,11 @@ operation reservation and can call other card methods.
 ## Acquisition cancellation
 
 `Card.BeginContext` accepts a Go context for transaction acquisition.
-Cancellation while waiting to use the card returns the context error. Once
-acquisition takes ownership of the connection, cancellation also retires the
-connection. Call `Close` on that card or `Release` on its PC/SC context, and
-open a new connection for later work.
+Cancellation before reservation returns the context error. Cancellation after
+reservation and before ownership transfers retires the card. The returned
+error then matches both the context error and `ErrCardRetired` through
+`errors.Is`. Close that card or release its PC/SC context, then open a new
+connection for later work.
 
 A native Begin call can outlive the caller's deadline. The acquisition worker
 keeps the card and PC/SC context alive until the native call returns. If it
@@ -44,8 +45,10 @@ cleanup calls.
 When native calls or transactions are outstanding, `Close` and `Release`
 retire the affected handles and can return before native cleanup. Any Begin
 or Transmit queued behind another operation returns `ErrCardRetired` when the
-card retires. An active transaction's owner can still call End. The last
-operation or transaction on a retiring card makes it eligible for Disconnect.
+card retires. A Transmit already sent returns its native response or transport
+error. An active transaction's owner can still call End. The last operation
+or transaction on a retiring card schedules any deferred Disconnect and can
+return while cleanup continues.
 Native context release follows the outstanding reader listing and connection
 calls and the card Disconnect attempts. If a connection arrives after Release
 was requested, its Disconnect must finish first. If it fails, both the Connect

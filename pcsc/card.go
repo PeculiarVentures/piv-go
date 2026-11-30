@@ -52,7 +52,8 @@ type cardHandle interface {
 	Disconnect(scard.Disposition) error
 }
 
-// Transmit sends the given APDU command to the card and returns the response.
+// Transmit sends the given APDU command to the card and returns the native
+// result. ErrCardRetired means the command was rejected before it was sent.
 func (c *Card) Transmit(command []byte) ([]byte, error) {
 	state := c.state
 	if logger := apduLogger.Load(); logger != nil {
@@ -64,26 +65,22 @@ func (c *Card) Transmit(command []byte) ([]byte, error) {
 		}
 		(*logger)("->", command)
 	}
-	if err := state.startOperation(context.Background(), false); err != nil {
+	if err := state.startOperation(nil, false); err != nil {
 		return nil, err
 	}
-	response, err, retired := state.transmitNative(command)
+	response, err := state.transmitNative(command)
 	if err != nil {
-		response = nil
-		err = wrapError("transmit", err)
-	} else if logger := apduLogger.Load(); logger != nil {
+		return nil, wrapError("transmit", err)
+	}
+	if logger := apduLogger.Load(); logger != nil {
 		(*logger)("<-", response)
 	}
-	if retired {
-		return nil, errors.Join(ErrCardRetired, err)
-	}
-	return response, err
+	return response, nil
 }
 
-func (c *cardState) transmitNative(command []byte) (response []byte, err error, retired bool) {
-	defer func() { retired = c.finishOperation() }()
-	response, err = c.card.Transmit(command)
-	return
+func (c *cardState) transmitNative(command []byte) ([]byte, error) {
+	defer c.finishOperation()
+	return c.card.Transmit(command)
 }
 
 // Begin starts a transaction on the card.
@@ -92,32 +89,45 @@ func (c *Card) Begin() error {
 }
 
 // BeginContext acquires a transaction within the caller's context. Cancellation
-// returns the context error and retires the connection if acquisition has
-// claimed it. Native Begin may still be running after this method returns.
+// before reservation returns the context error. Cancellation after reservation
+// and before ownership transfers retires the connection. The result then
+// matches both the context error and ErrCardRetired. Native Begin may still be
+// running after this method returns.
 // Its worker ends any late transaction before honoring a pending Close or
 // Context.Release.
 func (c *Card) BeginContext(ctx context.Context) error {
 	state := c.state
-	if err := state.startOperation(ctx, false); err != nil {
+	canceled := ctx.Done()
+	select {
+	case <-canceled:
+		return ctx.Err()
+	default:
+	}
+	if err := state.startOperation(canceled, false); err != nil {
+		if err == context.Canceled {
+			return ctx.Err()
+		}
 		return err
 	}
 
 	// accepted is set under the lifecycle lock when the worker hands the caller
 	// its result. Until then, only the worker can end a late transaction.
 	var accepted bool
-	if ctx.Done() == nil {
-		return state.acquire(ctx, &accepted)
+	if canceled == nil {
+		return state.acquire(nil, &accepted)
 	}
 	result := make(chan error, 1)
-	go func() { result <- state.acquire(ctx, &accepted) }()
+	go func() { result <- state.acquire(canceled, &accepted) }()
 	select {
 	case err := <-result:
 		// The result send publishes accepted.
-		if !accepted && ctx.Err() != nil {
-			return ctx.Err()
+		if !accepted {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return errors.Join(ctxErr, ErrCardRetired)
+			}
 		}
 		return err
-	case <-ctx.Done():
+	case <-canceled:
 		state.context.mu.Lock()
 		if accepted {
 			state.context.mu.Unlock()
@@ -125,14 +135,19 @@ func (c *Card) BeginContext(ctx context.Context) error {
 		}
 		state.retire()
 		state.context.mu.Unlock()
-		return ctx.Err()
+		return errors.Join(ctx.Err(), ErrCardRetired)
 	}
 }
 
-func (c *cardState) acquire(ctx context.Context, accepted *bool) error {
-	err := c.beginNative(ctx)
+func (c *cardState) acquire(canceled <-chan struct{}, accepted *bool) error {
+	err := c.beginNative(canceled)
 	c.context.mu.Lock()
-	if !c.retired && ctx.Err() == nil {
+	select {
+	case <-canceled:
+		c.retire()
+	default:
+	}
+	if !c.retired {
 		if err == nil {
 			c.transactions++
 		}
@@ -141,7 +156,6 @@ func (c *cardState) acquire(ctx context.Context, accepted *bool) error {
 		c.context.mu.Unlock()
 		return err
 	}
-	c.retire()
 	c.context.mu.Unlock()
 	if err == nil {
 		err = c.endNative()
@@ -155,9 +169,11 @@ func (c *cardState) acquire(ctx context.Context, accepted *bool) error {
 	return errors.Join(ErrCardRetired, err)
 }
 
-func (c *cardState) beginNative(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (c *cardState) beginNative(canceled <-chan struct{}) error {
+	select {
+	case <-canceled:
+		return context.Canceled
+	default:
 	}
 	if err := c.card.BeginTransaction(); err != nil {
 		return wrapError("begin transaction", err)
@@ -169,7 +185,7 @@ func (c *cardState) beginNative(ctx context.Context) error {
 // connection. Close it and reconnect before starting new card work.
 func (c *Card) End() error {
 	state := c.state
-	if err := state.startOperation(context.Background(), true); err != nil {
+	if err := state.startOperation(nil, true); err != nil {
 		return err
 	}
 	err := state.endNative()
@@ -236,16 +252,16 @@ func (c *cardState) disconnect() error {
 	return c.context.cardClosed(c, c.card.Disconnect(scard.LeaveCard))
 }
 
-func (c *cardState) startOperation(ctx context.Context, ending bool) error {
+// startOperation reports a closed cancellation channel as context.Canceled.
+// BeginContext reads the caller's actual context error after the lock is free.
+func (c *cardState) startOperation(canceled <-chan struct{}, ending bool) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		c.context.mu.Lock()
-		// Cancellation may have happened while waiting for the lifecycle lock.
-		if err := ctx.Err(); err != nil {
+		select {
+		case <-canceled:
 			c.context.mu.Unlock()
-			return err
+			return context.Canceled
+		default:
 		}
 		if c.retired && (!ending || c.transactions == 0) {
 			c.context.mu.Unlock()
@@ -275,22 +291,21 @@ func (c *cardState) startOperation(ctx context.Context, ending bool) error {
 		select {
 		case <-done:
 		case <-retired:
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-canceled:
+			return context.Canceled
 		}
 	}
 }
 
-func (c *cardState) finishOperation() bool {
+func (c *cardState) finishOperation() {
 	c.context.mu.Lock()
 	c.releaseOperation()
-	retired := c.retired
 	disconnect := c.claimDisconnect()
 	c.context.mu.Unlock()
 	if disconnect {
-		_ = c.disconnect()
+		// Close or Release was deferred. Publish its result independently.
+		go c.disconnect()
 	}
-	return retired
 }
 
 // retire and releaseOperation are called with the context mutex held.
