@@ -1,16 +1,16 @@
 package pcsc
 
 // Transaction executes fn within a card transaction.
-// It calls Begin before fn and End after fn completes.
-// If fn returns an error, End is still called and the original error is returned.
-func Transaction(card *Card, fn func() error) error {
+// It calls Begin before fn and End after fn returns or panics.
+// An error from fn takes precedence over an error from End.
+func Transaction(card *Card, fn func() error) (resultErr error) {
 	if err := card.Begin(); err != nil {
 		return err
 	}
-	fnErr := fn()
-	endErr := card.End()
-	if fnErr != nil {
-		return fnErr
-	}
-	return endErr
+	defer func() {
+		if endErr := card.End(); resultErr == nil {
+			resultErr = endErr
+		}
+	}()
+	return fn()
 }
