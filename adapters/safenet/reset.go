@@ -1,57 +1,12 @@
 package safenet
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
-	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
-
-// ErrSlotResetPublicObject indicates that the standard slot object still
-// supplies a certificate or a legacy public template.
-var ErrSlotResetPublicObject = errors.New("standard slot object contains a certificate or public key template")
-
-// ResetSlot clears the SafeNet mirror before changing private slot state.
-// It requires the standard object to have no certificate or public template.
-func (a *Adapter) ResetSlot(session *adapters.Session, slot piv.Slot) error {
-	vendorTag, err := generationObjectTag(slot)
-	if err != nil {
-		return err
-	}
-	mirrorTag, err := mirrorObjectTag(slot)
-	if err != nil {
-		return err
-	}
-	standardTag, err := piv.ObjectIDForSlot(slot)
-	if err != nil {
-		return err
-	}
-	return session.WithTransaction(func(scoped *adapters.Session) error {
-		scoped.Observe(adapters.LogLevelInfo, a, "reset-slot", "starting SafeNet slot reset for %s", slot)
-		data, readErr := readPublicObject(scoped.Client, standardTag)
-		standard := adapterslots.DescribeDataObject(data, readErr)
-		if standard.PublicKeyError != nil {
-			return fmt.Errorf("inspect standard public object for slot %s: %w", slot, standard.PublicKeyError)
-		}
-		if standard.CertState == adapters.SlotStatePresent || standard.PublicKey != nil {
-			return fmt.Errorf("reset SafeNet slot %s: %w", slot, ErrSlotResetPublicObject)
-		}
-		if err := scoped.AuthenticateManagementKey(a); err != nil {
-			return fmt.Errorf("authenticate management key: %w", err)
-		}
-		if err := selectAdminApplet(scoped.Client); err != nil {
-			return err
-		}
-		if err := readVersion(scoped.Client); err != nil {
-			return err
-		}
-		scoped.Observe(adapters.LogLevelDebug, a, "reset-slot", "clearing SafeNet objects for slot %s", slot)
-		return clearManagedVendorSlot(scoped.Client, slot, vendorTag, mirrorTag, "reset slot", false)
-	})
-}
 
 // DescribeReset reports the SafeNet reset policy requirements.
 func (a *Adapter) DescribeReset(session *adapters.Session) (adapters.ResetRequirements, error) {

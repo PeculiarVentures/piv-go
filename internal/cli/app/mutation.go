@@ -673,7 +673,16 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		return Response{}, UnsupportedError("key deletion is not supported on the selected token", "inspect capabilities with piv info")
 	}
 	var needed bool
+	var deletionPlan *adapters.KeyDeletionPlan
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionResultAdapter); ok {
+			plan, err := adapter.PlanKeyDeletion(runtime.Session, request.Slot)
+			if err != nil {
+				return keyDeletionError(err, request.Slot)
+			}
+			deletionPlan, needed = &plan, plan.Needed()
+			return nil
+		}
 		var err error
 		needed, err = keyDeletionNeeded(runtime, request.Slot)
 		return err
@@ -681,7 +690,13 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		return Response{}, err
 	}
 	if !needed {
-		response := Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", Changed: false, Notes: []string{"key is already absent"}}}
+		result := MutationResult{Action: "key-delete", Notes: []string{"key is already absent"}}
+		if deletionPlan != nil {
+			result.Deletion = &adapters.KeyDeletionResult{
+				Strategy: deletionPlan.Strategy, Outcome: adapters.KeyDeletionAlreadyAbsent, PrivateKeyState: deletionPlan.PrivateKeyState,
+			}
+		}
+		response := Response{Command: "key-delete", Target: target.Summary, Result: result}
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
@@ -689,21 +704,31 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	if err != nil {
 		return Response{}, err
 	}
+	effects := []string{fmt.Sprintf("remove key material and any remaining public objects from slot %s", SlotName(request.Slot))}
+	if deletionPlan != nil {
+		effects = []string{fmt.Sprintf("%s in slot %s", keyDeletionDescription(deletionPlan.Strategy), SlotName(request.Slot))}
+	}
 	plan := s.planner.Build(
 		fmt.Sprintf("delete key from slot %s", SlotName(request.Slot)),
 		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
-		[]string{fmt.Sprintf("remove key material and any remaining public objects from slot %s", SlotName(request.Slot))},
+		effects,
 		nil,
 	)
 	if request.DryRun {
-		response := Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", DryRun: true, Plan: plan}}
+		response := Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", DryRun: true, Plan: plan, DeletionPlan: deletionPlan}}
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
+	var deletion *adapters.KeyDeletionResult
 	changed, err := target.withMutationTransaction(ctx, "key deletion", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionResultAdapter); ok {
+			result, err := adapter.ApplyPlannedKeyDeletion(runtime.Session, request.Slot, *deletionPlan)
+			deletion = &result
+			return result.Changed(), keyDeletionError(err, request.Slot)
+		}
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
 			changed, err := adapter.ApplyKeyDeletion(runtime.Session, request.Slot)
 			return changed, keyDeletionError(err, request.Slot)
@@ -723,13 +748,26 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	if err != nil && !changed {
 		return Response{}, err
 	}
-	result := MutationResult{Action: "key-delete", Changed: changed}
+	result := MutationResult{Action: "key-delete", Changed: changed, Deletion: deletion}
 	if !changed {
 		result.Notes = []string{"key is already absent"}
 	}
 	response = Response{Command: "key-delete", Target: target.Summary, Result: result}
 	response.traceLines = target.TraceLines()
 	return response, err
+}
+
+func keyDeletionDescription(strategy adapters.KeyDeletionStrategy) string {
+	switch strategy {
+	case adapters.KeyDeletionNative:
+		return "use native key deletion and clear remaining public objects"
+	case adapters.KeyDeletionVendorReset:
+		return "use vendor slot reset to clear the key, certificate and public objects"
+	case adapters.KeyDeletionPublicCleanup:
+		return "clear remaining public objects from the empty private-key slot"
+	default:
+		return "clear key material and public objects"
+	}
 }
 
 func keyDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
@@ -1282,6 +1320,9 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	}()
 	defer func() { _ = target.Close() }()
 
+	if _, ok := target.Runtime.Adapter.(adapters.SlotResetAdapter); !ok {
+		return Response{}, UnsupportedError("slot reset is not supported on the selected token", "inspect capabilities with piv info")
+	}
 	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
 	if err != nil {
 		return Response{}, err
@@ -1289,7 +1330,7 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	plan := s.planner.Build(
 		fmt.Sprintf("reset slot %s", SlotName(request.Slot)),
 		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
-		[]string{fmt.Sprintf("clear vendor slot state for %s", SlotName(request.Slot))},
+		[]string{fmt.Sprintf("remove the key, certificate and public objects from slot %s", SlotName(request.Slot))},
 		nil,
 	)
 	if request.DryRun {
@@ -1300,7 +1341,13 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
+	var deletion *adapters.KeyDeletionResult
 	changed, err := target.withMutationTransaction(ctx, "slot reset", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		if adapter, ok := runtime.Adapter.(adapters.SlotResetResultAdapter); ok {
+			result, err := adapter.ResetSlotWithResult(runtime.Session, request.Slot)
+			deletion = &result
+			return result.Changed(), err
+		}
 		if !adapterAuthenticatesManagedKeys(runtime.Adapter) {
 			if err := runtime.AuthenticateManagementKey(); err != nil {
 				return false, err
@@ -1312,7 +1359,7 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	if err != nil && !changed {
 		return Response{}, err
 	}
-	response = Response{Command: "setup-reset-slot", Target: target.Summary, Result: MutationResult{Action: "setup-reset-slot", Changed: changed}}
+	response = Response{Command: "setup-reset-slot", Target: target.Summary, Result: MutationResult{Action: "setup-reset-slot", Changed: changed, Deletion: deletion}}
 	response.traceLines = target.TraceLines()
 	return response, err
 }

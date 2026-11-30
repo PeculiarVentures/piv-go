@@ -277,7 +277,7 @@ func (a *Adapter) ReadPublicKey(session *adapters.Session, slot piv.Slot) (crypt
 // When the key is already absent, it clears any remaining recognized public
 // objects. With explicitly unsupported metadata, it retains the MOVE KEY probe.
 func (a *Adapter) DeleteKey(session *adapters.Session, slot piv.Slot) error {
-	_, err := a.changeKeyDeletion(session, slot, applyKeyDeletionWithLegacyFallback)
+	_, _, err := a.changeKeyDeletion(session, slot, applyKeyDeletionWithLegacyFallback)
 	return err
 }
 
@@ -286,114 +286,202 @@ type keyDeletionMode uint8
 const (
 	previewKeyDeletion keyDeletionMode = iota
 	applyKeyDeletion
+	applyKeyPublicCleanup
 	applyKeyDeletionWithLegacyFallback
 )
 
 type keyDeletion struct {
 	move, clearStandard, clearStandalone bool
+	privateState                         adapters.SlotState
 }
 
-func (d keyDeletion) needed() bool {
-	return d.move || d.clearStandard || d.clearStandalone
+func (d keyDeletion) plan() adapters.KeyDeletionPlan {
+	strategy := adapters.KeyDeletionNone
+	switch {
+	case d.move:
+		strategy = adapters.KeyDeletionNative
+	case d.clearStandard || d.clearStandalone:
+		strategy = adapters.KeyDeletionPublicCleanup
+	}
+	return adapters.KeyDeletionPlan{Strategy: strategy, PrivateKeyState: d.privateState}
+}
+
+func (d keyDeletion) result() adapters.KeyDeletionResult {
+	outcome := adapters.KeyDeletionAlreadyAbsent
+	switch {
+	case d.move:
+		outcome = adapters.KeyDeletionPhysical
+	case d.clearStandard || d.clearStandalone:
+		outcome = adapters.KeyDeletionPublicCleaned
+	}
+	return adapters.KeyDeletionResult{Strategy: d.plan().Strategy, Outcome: outcome, PrivateKeyState: adapters.SlotStateAbsent}
 }
 
 // KeyDeletionNeeded inspects the current slot without authenticating or writing.
 func (a *Adapter) KeyDeletionNeeded(session *adapters.Session, slot piv.Slot) (bool, error) {
-	return a.changeKeyDeletion(session, slot, previewKeyDeletion)
+	plan, err := a.PlanKeyDeletion(session, slot)
+	return plan.Needed(), err
 }
 
 // ApplyKeyDeletion inspects the current physical slot and removes its key.
 // If metadata confirms the key is absent, it clears any remaining public data.
 func (a *Adapter) ApplyKeyDeletion(session *adapters.Session, slot piv.Slot) (bool, error) {
-	return a.changeKeyDeletion(session, slot, applyKeyDeletion)
+	result, err := a.DeleteKeyWithResult(session, slot)
+	return result.Changed(), err
 }
 
-func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode) (bool, error) {
+// PlanKeyDeletion reports the applicable native deletion or cleanup strategy
+// without authenticating or writing.
+func (a *Adapter) PlanKeyDeletion(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionPlan, error) {
+	plan, _, err := a.changeKeyDeletion(session, slot, previewKeyDeletion)
+	return plan, err
+}
+
+// DeleteKeyWithResult applies native deletion or resumes public cleanup.
+func (a *Adapter) DeleteKeyWithResult(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionResult, error) {
+	_, result, err := a.changeKeyDeletion(session, slot, applyKeyDeletion)
+	return result, err
+}
+
+// ApplyPlannedKeyDeletion revalidates slot state while honoring the planned
+// strategy. A public-only plan cannot authorize removal of a private key.
+func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Slot, plan adapters.KeyDeletionPlan) (adapters.KeyDeletionResult, error) {
+	switch plan.Strategy {
+	case adapters.KeyDeletionNative:
+		return a.DeleteKeyWithResult(session, slot)
+	case adapters.KeyDeletionPublicCleanup:
+		_, result, err := a.changeKeyDeletion(session, slot, applyKeyPublicCleanup)
+		return result, err
+	default:
+		return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
+	}
+}
+
+func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode) (adapters.KeyDeletionPlan, adapters.KeyDeletionResult, error) {
+	var plan adapters.KeyDeletionPlan
+	var result adapters.KeyDeletionResult
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
-		return false, err
+		return plan, result, err
 	}
-	var needed bool
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
-		deletion, err := a.inspectKeyDeletion(scoped, slot, tag, mode == applyKeyDeletionWithLegacyFallback)
-		if err != nil || !deletion.needed() {
+		deletion, err := a.inspectKeyDeletion(scoped, slot, mode)
+		if err != nil {
 			return err
 		}
-		if mode != previewKeyDeletion {
-			if deletion.move {
-				if err := a.preflightKeyDeletion(scoped, slot); err != nil {
-					return err
-				}
-			}
+		plan = deletion.plan()
+		if mode == previewKeyDeletion {
+			return nil
+		}
+		if plan.Needed() {
 			if err := a.deleteKey(scoped, slot, tag, deletion); err != nil {
 				return err
 			}
 		}
-		needed = true
+		result = deletion.result()
 		return nil
 	})
-	return needed, err
+	return plan, result, err
 }
 
-func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, tag uint, allowLegacyFallback bool) (keyDeletion, error) {
+func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode) (keyDeletion, error) {
 	metadata, metaErr := readSlotMetadata(session.Client, slot)
-	switch {
-	case isMetadataUnsupported(metaErr):
-		if allowLegacyFallback {
-			owned, _, err := inspectStandaloneStorage(session.Client, tag)
-			if err != nil {
-				return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: inspect standalone public key storage: %w", slot, err)
-			}
-			return keyDeletion{move: true, clearStandard: true, clearStandalone: owned}, nil
-		}
-	case metaErr != nil && !isNotFound(metaErr):
+	if metaErr != nil && !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
 		return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
 	}
+	if mode == applyKeyPublicCleanup && !isNotFound(metaErr) {
+		return keyDeletion{}, adapters.ErrKeyDeletionPlanChanged
+	}
+	legacyProbe := isMetadataUnsupported(metaErr) && mode == applyKeyDeletionWithLegacyFallback
 	inspection, err := a.inspectSlot(session, slot, metadata, metaErr)
 	if err != nil {
 		return keyDeletion{}, err
 	}
 	d := inspection.description
-	owned := d.StandaloneKeyState == adapters.SlotStatePresent
-	if isNotFound(metaErr) {
-		// The merged view reports a conflict when public data outlives the
-		// private key. Validate each object before authorizing cleanup.
-		standard := inspection.standard
-		if err := errors.Join(standard.PublicKeyError, d.StandaloneKeyError); err != nil {
-			return keyDeletion{}, err
-		}
-		return keyDeletion{clearStandard: standard.PublicKey != nil, clearStandalone: owned}, nil
-	}
-	publicKeyErr := d.PublicKeyError
 	standard := inspection.standard
-	if metadata.PublicKey != nil && !owned && standard.PublicKeySource == adapters.PublicKeySourceCertificate &&
-		standard.PublicKeyError == nil && errors.Is(publicKeyErr, piv.ErrPublicKeyConflict) {
-		// Native metadata identifies the current key even when the certificate is stale.
-		publicKeyErr = nil
+	// An invalid certificate payload can still be identified as slot
+	// content. Legacy DeleteKey also tolerates an unsupported GET DATA
+	// instruction while retaining its historical native probe.
+	if standard.InvalidCertificatePayload || legacyProbe && isMetadataUnsupported(standard.PublicKeyError) {
+		standard.PublicKeyError = nil
 	}
-	if err := errors.Join(publicKeyErr, d.KeyError, d.StandaloneKeyError, d.CertError); err != nil {
+	standaloneErr := d.StandaloneKeyError
+	if isMetadataUnsupported(metaErr) && isStandaloneUnsupported(standaloneErr) {
+		standaloneErr = nil
+	}
+	if err := errors.Join(standard.PublicKeyError, standaloneErr); err != nil {
 		return keyDeletion{}, err
 	}
-	if d.KeyState != adapters.SlotStatePresent {
+	deletion := keyDeletion{
+		privateState: d.KeyState, clearStandalone: d.StandaloneKeyState == adapters.SlotStatePresent,
+		clearStandard: standard.PublicKey != nil || standard.CertState == adapters.SlotStatePresent || standard.InvalidCertificatePayload,
+	}
+	if isNotFound(metaErr) {
+		// Public data can outlive native deletion. In that case only remove
+		// the recognized remnants, without probing MOVE KEY.
+		return deletion, nil
+	}
+	supported, err := a.preflightKeyDeletion(session, slot, mode == applyKeyDeletionWithLegacyFallback)
+	if err != nil {
+		return keyDeletion{}, err
+	}
+	if legacyProbe {
+		// Keep the historical direct DeleteKey probe when both the firmware
+		// version and the slot are unobservable. Ambiguous read failures
+		// have already stopped the operation.
+		deletion.privateState = adapters.SlotStateUnknown
+		deletion.clearStandard = true
+	} else if d.KeyState != adapters.SlotStatePresent && !supported {
 		return keyDeletion{}, fmt.Errorf("yubikey: slot %s: %w", slot, adapters.ErrKeyDeletionStateUnknown)
 	}
-	return keyDeletion{move: true, clearStandard: true, clearStandalone: owned}, nil
+	deletion.move = true
+	return deletion, nil
 }
 
-func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot) error {
-	session.Observe(adapters.LogLevelInfo, a, "delete-key", "starting YubiKey key deletion for %s", slot)
-	// NEO's PIV GET VERSION may report the PIV applet's 1.x version,
-	// while OTP status reports the older device generation more reliably.
-	// Reject known-old tokens before management authentication or MOVE KEY.
-	if version, err := a.OTPStatusVersion(session); errors.Is(err, ErrPIVRestore) {
-		return fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
-	} else if err == nil {
-		// Unknown and preview firmware proceeds to the MOVE KEY probe.
-		if supported, supportErr := supportsDeleteKeyVersion(version); supportErr == nil && !supported {
-			return fmt.Errorf("delete YubiKey key from slot %s (OTP status %s): %w", slot, version, ErrKeyDeletionUnsupported)
+func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot, preferOTP bool) (bool, error) {
+	// A PIV-version response is sufficient to distinguish known-offered
+	// native support from older applets. Keep the historical OTP-first
+	// check for direct DeleteKey callers.
+	if !preferOTP {
+		version, err := readVersion(session.Client)
+		if err == nil || !deletionVersionUnavailable(err) {
+			return keyDeletionVersionSupport(slot, version, "PIV applet version", err)
 		}
 	}
-	return nil
+	version, err := a.OTPStatusVersion(session)
+	if err == nil || errors.Is(err, ErrPIVRestore) || !deletionVersionUnavailable(err) {
+		return keyDeletionVersionSupport(slot, version, "OTP status", err)
+	}
+	if preferOTP {
+		version, err := readVersion(session.Client)
+		if err == nil || !deletionVersionUnavailable(err) {
+			return keyDeletionVersionSupport(slot, version, "PIV applet version", err)
+		}
+	}
+	return false, nil
+}
+
+func deletionVersionUnavailable(err error) bool {
+	return isMetadataUnsupported(err) || isNotFound(err)
+}
+
+func keyDeletionVersionSupport(slot piv.Slot, version, source string, err error) (bool, error) {
+	if err != nil {
+		return false, fmt.Errorf("delete YubiKey key from slot %s: read %s: %w", slot, source, err)
+	}
+	supported, err := supportsDeleteKeyVersion(version)
+	if errors.Is(err, ErrCapabilityUnknown) {
+		// On preview firmware, the MOVE KEY command remains authoritative
+		// when slot metadata establishes that a private key is present.
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
+	}
+	if !supported {
+		return false, fmt.Errorf("delete YubiKey key from slot %s (%s %s): %w", slot, source, version, ErrKeyDeletionUnsupported)
+	}
+	return true, nil
 }
 
 func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, deletion keyDeletion) error {
@@ -451,4 +539,7 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) e
 	return nil
 }
 
-var _ adapters.KeyDeletionMutationAdapter = (*Adapter)(nil)
+var (
+	_ adapters.KeyDeletionMutationAdapter = (*Adapter)(nil)
+	_ adapters.KeyDeletionResultAdapter   = (*Adapter)(nil)
+)

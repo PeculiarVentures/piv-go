@@ -221,13 +221,15 @@ type VerificationResult struct {
 
 // MutationResult is the generic result for mutating flows.
 type MutationResult struct {
-	Action    string         `json:"action"`
-	Changed   bool           `json:"changed"`
-	DryRun    bool           `json:"dry_run,omitempty"`
-	Algorithm string         `json:"algorithm,omitempty"`
-	Plan      *OperationPlan `json:"plan,omitempty"`
-	Steps     []string       `json:"steps,omitempty"`
-	Notes     []string       `json:"notes,omitempty"`
+	Action       string                      `json:"action"`
+	Changed      bool                        `json:"changed"`
+	DryRun       bool                        `json:"dry_run,omitempty"`
+	Algorithm    string                      `json:"algorithm,omitempty"`
+	Plan         *OperationPlan              `json:"plan,omitempty"`
+	Steps        []string                    `json:"steps,omitempty"`
+	Notes        []string                    `json:"notes,omitempty"`
+	DeletionPlan *adapters.KeyDeletionPlan   `json:"deletion_plan,omitempty"`
+	Deletion     *adapters.KeyDeletionResult `json:"deletion,omitempty"`
 
 	resetDefaults *adapters.ResetDefaults
 }

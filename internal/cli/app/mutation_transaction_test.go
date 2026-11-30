@@ -173,7 +173,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 				card.SetSuccessResponse(0xF6, nil)
 				response, err = service.KeyDelete(ctx, DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true}, credential)
 			case "setup-reset-slot":
-				stubSafeNetResetSlotPreflight(card.Card)
+				stubSafeNetResetSlotPreflight(t, card.Card)
 				response, err = service.SetupResetSlot(ctx, SetupResetSlotRequest{Global: options, Slot: piv.SlotSignature, Yes: true, ManagementKey: credential})
 				if countINS(card.TransmittedCommands, 0x87) != 2 || countINS(card.TransmittedCommands, 0xDB) != 3 {
 					t.Fatal("SafeNet reset must use one management authentication exchange and finish all three writes")
@@ -200,7 +200,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 
 func TestSetupResetSlotReturnsPartialMutationWithoutClaimingSuccess(t *testing.T) {
 	card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
-	stubSafeNetResetSlotPreflight(card.Card)
+	stubSafeNetResetSlotPreflight(t, card.Card)
 	enqueueManagementAuthPair(card.Card, 1)
 	card.EnqueueResponse(0xDB, nil, iso7816.SwSuccess)
 	card.EnqueueResponse(0xDB, nil, iso7816.SwSecurityNotSatisfied)
@@ -222,11 +222,13 @@ func TestSetupResetSlotReturnsPartialMutationWithoutClaimingSuccess(t *testing.T
 	card.requireClosed(t, 1)
 }
 
-func stubSafeNetResetSlotPreflight(card *emulator.Card) {
+func stubSafeNetResetSlotPreflight(t *testing.T, card *emulator.Card) {
 	card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0xDF, 0x30}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
 		return emulator.BuildSuccessResponse(nil), nil
 	})
-	stubCertificateObjects(card, nil)
+	stubCertificateObjects(card, map[uint][]byte{
+		0xFFF30A: certificateTestObject(mustTestCertificate(t)),
+	})
 }
 
 func TestSuccessfulReadOnlyCallbackEndFailureDoesNotClaimMutation(t *testing.T) {

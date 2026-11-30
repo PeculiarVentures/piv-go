@@ -724,13 +724,8 @@ func TestResetSlotClearsMirrorBeforePrivateState(t *testing.T) {
 	}
 }
 
-func TestResetSlotRefusesProtectedOrUnreadableStandardObject(t *testing.T) {
+func TestResetSlotRefusesUnreadableStandardObject(t *testing.T) {
 	const slot = piv.SlotAuthentication
-	point, err := (&ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}).Bytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 	disconnected := errors.New("standard object read lost")
 	for _, tc := range []struct {
 		name string
@@ -739,8 +734,6 @@ func TestResetSlotRefusesProtectedOrUnreadableStandardObject(t *testing.T) {
 		err  error
 		want error
 	}{
-		{"certificate", buildCertificateObject(mustCreateSafeNetTestCertificate(t)), iso7816.SwSuccess, nil, ErrSlotResetPublicObject},
-		{"legacy public template", template, iso7816.SwSuccess, nil, ErrSlotResetPublicObject},
 		{"malformed public object", []byte{0x53, 0x01, 0x70}, iso7816.SwSuccess, nil, piv.ErrMalformedPublicObject},
 		{"authorization failure", nil, iso7816.SwSecurityNotSatisfied, nil, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
 		{"transport failure", nil, 0, disconnected, disconnected},

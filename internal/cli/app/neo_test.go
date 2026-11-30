@@ -520,9 +520,9 @@ func TestNEOGenerateCertSignDeleteFlow(t *testing.T) {
 	}
 }
 
-// A saved template does not prove that the private key is present. The
-// existing unknown-state guard must refuse deletion before authentication.
-func TestNEOKeyDeleteRefusesUnobservablePrivateKey(t *testing.T) {
+// Known NEO firmware lacks native removal. Deletion stops before credentials
+// or mutation even when there is a saved public key.
+func TestNEOKeyDeleteReportsUnsupportedFirmware(t *testing.T) {
 	h := newNEOHarness(t)
 	targets := neoTestTargets(h)
 	mutations := NewMutationService(targets, NewOperationPlanner(bytes.NewReader(nil), &bytes.Buffer{}), bytes.NewReader(nil), &bytes.Buffer{})
@@ -543,15 +543,15 @@ func TestNEOKeyDeleteRefusesUnobservablePrivateKey(t *testing.T) {
 		Global: neoGlobal(), Slot: piv.SlotSignature, Yes: true,
 	}, mgm)
 	mapped := mapExitCode(t, err)
-	if mapped.ExitCode != 9 || mapped.Code != "internal-error" || !strings.Contains(mapped.Message, "key state is unknown") {
-		t.Fatalf("key delete = %+v, want unknown-state refusal", mapped)
+	if mapped.ExitCode != 4 || mapped.Code != "unsupported-capability" || !strings.Contains(mapped.Message, "not supported on this firmware") {
+		t.Fatalf("key delete = %+v, want unsupported firmware", mapped)
 	}
-	if mapped.Hint != "inspect slot state with piv slot show <slot>" {
+	if !strings.Contains(mapped.Hint, "replacement-based deletion is unavailable") {
 		t.Fatalf("unexpected hint %q", mapped.Hint)
 	}
 	for _, raw := range h.card.TransmittedCommands[beforeDelete:] {
-		if len(raw) > 1 && (raw[1] == 0x87 || raw[1] == 0xF6 || raw[1] == 0xDB) {
-			t.Fatalf("unknown key state must not authenticate or mutate: %X", raw)
+		if len(raw) > 1 && (raw[1] == 0x87 || raw[1] == 0xF6 || raw[1] == 0xDB || raw[1] == 0x47) {
+			t.Fatalf("unsupported deletion must not authenticate or mutate: %X", raw)
 		}
 	}
 	if len(TraceLinesFromError(err)) == 0 {

@@ -113,6 +113,12 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.Is(err, adapters.ErrCertificateKeyUnsupported) || errors.Is(err, yubikey.ErrCertificateAlgorithmUnsupported) {
 		return UnsupportedError(err.Error(), "use a slot backed by an algorithm that supports certificates", err)
 	}
+	if errors.Is(err, adapters.ErrKeyDeletionPlanChanged) {
+		return RefusedError(err.Error(), "inspect the slot and rerun key deletion with a new plan", err)
+	}
+	if errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
+		return UnsupportedError(err.Error(), "native key deletion requires supported firmware and replacement-based deletion is unavailable", err)
+	}
 	if errors.Is(err, safenet.ErrSlotResetPublicObject) {
 		return RefusedError(err.Error(), "inspect the standard slot object with piv slot show", err)
 	}

@@ -149,7 +149,18 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 	if !removing && d.KeyState == adapters.SlotStateAbsent {
 		return nil, d.ValidateCertificateKey(certKey)
 	}
-	if removing && (d.KeyState == adapters.SlotStateAbsent || d.CertState == adapters.SlotStateAbsent) {
+	if removing && d.KeyState == adapters.SlotStateAbsent {
+		// Native metadata confirms that any certificate is an orphan. Clear
+		// it without recovering its public key or touching the private slot.
+		if err := errors.Join(standard.PublicKeyError, standalone.PublicKeyError); err != nil {
+			return nil, err
+		}
+		if standard.CertState == adapters.SlotStateAbsent {
+			return nil, nil
+		}
+		return &certificateWrite{clearStandalone: standalone.PublicKeyRecovered}, nil
+	}
+	if removing && d.CertState == adapters.SlotStateAbsent {
 		return nil, d.ValidateCertificateMutation(d.Slot)
 	}
 	if d.KeyError != nil || standard.KeyError != nil || standalone.PublicKeyError != nil ||

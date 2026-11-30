@@ -21,6 +21,10 @@ func NewDeleteKeyEmulatorCard() *emulator.Card {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetSuccessResponse(0xDB, nil)
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0xDF, 0x30}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+		return emulator.BuildSuccessResponse([]byte("v4.00")), nil
+	})
 	enqueueManagementAuthenticate(card)
 	return card
 }

@@ -489,3 +489,71 @@ func TestYubiKeyDeleteKeyRecoveryRefusesUnrecognizedOrUnreadableData(t *testing.
 		})
 	}
 }
+
+func TestYubiKeyDeletionVersionReadErrorsStopMutation(t *testing.T) {
+	const slot = piv.SlotSignature
+	lost := errors.New("lost version response")
+	for _, tc := range []struct {
+		name   string
+		status uint16
+		want   error
+	}{
+		{"unauthorized", iso7816.SwSecurityNotSatisfied, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+		{"malformed", iso7816.SwSuccess, nil},
+		{"transport", 0, lost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, legacy := range []bool{false, true} {
+				card := emulator.NewCard()
+				card.SetSuccessResponse(0xA4, nil)
+				card.SetResponse(0x03, nil, iso7816.SwInsNotSupported)
+				card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+				card.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, yubiKeyTestPoint(t)))
+				if tc.status == 0 {
+					card.RegisterINSHandler(0xFD, func(_ *emulator.Card, _ []byte) ([]byte, error) { return nil, lost })
+				} else {
+					card.SetResponse(0xFD, nil, tc.status)
+				}
+				a, s := NewAdapter(), newYubiKeyPolicySession(card)
+				var err error
+				if legacy {
+					err = a.DeleteKey(s, slot)
+				} else {
+					_, err = a.DeleteKeyWithResult(s, slot)
+				}
+				if tc.want == nil {
+					if err == nil || !strings.Contains(err.Error(), "short version response") {
+						t.Fatalf("malformed PIV version (legacy=%t) = %v", legacy, err)
+					}
+				} else if !errors.Is(err, tc.want) {
+					t.Fatalf("PIV version error (legacy=%t) = %v, want %v", legacy, err, tc.want)
+				}
+				requireNoKeyMutation(t, card)
+			}
+		})
+	}
+}
+
+func TestYubiKeyDeletionUsesQualifiedNativeWithoutSlotMetadata(t *testing.T) {
+	const slot = piv.SlotSignature
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0xA4, nil)
+	card.SetSuccessResponse(0xFD, []byte{5, 7, 4})
+	card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	card.SetSuccessResponse(yubiKeyInsMoveKey, nil)
+	a, s := NewAdapter(), newYubiKeyPolicySession(card)
+	plan, err := a.PlanKeyDeletion(s, slot)
+	if err != nil || plan.Strategy != adapters.KeyDeletionNative || plan.PrivateKeyState != adapters.SlotStateUnknown {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	requireNoKeyMutation(t, card)
+	enqueueManagementAuth(card)
+	result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+	if err != nil || result.Strategy != adapters.KeyDeletionNative || result.Outcome != adapters.KeyDeletionPhysical || result.PrivateKeyState != adapters.SlotStateAbsent {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	if findCommand(card, yubiKeyInsMoveKey) == nil || findCommand(card, 0x47) != nil || findCommand(card, 0xDB) != nil || findCommand(card, 0x03) != nil {
+		t.Fatalf("unexpected command sequence %X", card.TransmittedCommands)
+	}
+}

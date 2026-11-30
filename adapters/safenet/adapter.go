@@ -90,7 +90,7 @@ func (a *Adapter) Capabilities() adapters.CapabilityReport {
 	return adapters.NewCapabilityReport(a, map[adapters.CapabilityID]adapters.CapabilityOverride{
 		adapters.CapabilityInitializeToken:     {Notes: "supports SafeNet initialization with trace-aligned emulator and live-card flows"},
 		adapters.CapabilityGenerateKey:         {Notes: "requires SafeNet generation metadata and mirror objects"},
-		adapters.CapabilityDeleteKey:           {Notes: "clears SafeNet vendor and mirror objects"},
+		adapters.CapabilityDeleteKey:           {Notes: "uses SafeNet vendor slot reset and clears standard and mirror objects"},
 		adapters.CapabilityReadCertificate:     {Notes: "falls back to SafeNet mirror objects"},
 		adapters.CapabilityWriteCertificate:    {Notes: "writes both standard and mirror objects"},
 		adapters.CapabilityDeleteCertificate:   {Notes: "preserves public key state when possible"},
@@ -101,7 +101,7 @@ func (a *Adapter) Capabilities() adapters.CapabilityReport {
 		adapters.CapabilityPUKStatus:           {Support: adapters.CapabilityVendor, Notes: "reads configured and remaining PUK retries from SafeNet metadata FF8181"},
 		adapters.CapabilityManagementKeyStatus: {Support: adapters.CapabilityVendor, Notes: "reads SafeNet MGM retry state from vendor-specific object FF840B"},
 		adapters.CapabilityChangeManagementKey: {Notes: "uses SafeNet admin object FF840B"},
-		adapters.CapabilityResetSlot:           {Notes: "clears generation and mirror objects for a slot"},
+		adapters.CapabilityResetSlot:           {Notes: "uses the same vendor deletion and object cleanup as Delete Key"},
 		adapters.CapabilityResetToken:          {Notes: "clears SafeNet vendor objects and restores the default management key"},
 	})
 }

@@ -488,3 +488,27 @@ func TestYubiKeyCorruptCertificateDeletionPreservesReadFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestYubiKeyCertificateDeletionClearsOrphanWithoutRecoveringIt(t *testing.T) {
+	der := mustCreateYubiKeyTestCertificate(t)
+	key, err := piv.CertificatePublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := piv.EncodeRecoveredPublicKeyObject(piv.AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := newCertificateStorage(t, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, der)), recovered)
+	storage.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+	changeTestCertificate(t, storage.Card, a, s, nil, true, nil)
+	if !slices.Equal(storage.writes, []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}) || findCommand(storage.Card, yubiKeyInsMoveKey) != nil || findCommand(storage.Card, 0x47) != nil {
+		t.Fatalf("certificate-only deletion wrote %X and ran %X", storage.writes, storage.TransmittedCommands)
+	}
+	description, err := a.DescribeSlot(newYubiKeyPolicySession(storage.Card), piv.SlotSignature)
+	if err != nil || description.PublicKeyError != nil || description.KeyState != adapters.SlotStateAbsent || description.PublicKey != nil || description.CertState != adapters.SlotStateAbsent {
+		t.Fatalf("reconnected slot = %+v, %v", description, err)
+	}
+	changeTestCertificate(t, storage.Card, a, s, nil, false, nil)
+}
