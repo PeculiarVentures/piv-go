@@ -222,5 +222,8 @@ Slot JSON includes `key_state` (physical observation), `managed_key_state`
 Public-key export distinguishes missing keys from conflicts, malformed data,
 authorization failures and read errors. `partial-failure` means a multi-command
 mutation may already have changed card state; inspect the slot before retrying.
+On a YubiKey where metadata confirms private-key absence, repeating
+`key delete` clears recognized public remnants after management authentication.
+An empty slot with no remnants returns unchanged.
 See [public-key lifecycle](public-key-lifecycle.md) for formats, error codes,
 legacy-device limitations and hardware qualification.

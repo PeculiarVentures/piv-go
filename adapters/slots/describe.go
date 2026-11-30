@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -281,11 +282,10 @@ func DescribeStandaloneDataObject(data []byte, readErr error) (d adapters.SlotDe
 
 func certificatePublicKeyAndLabel(der []byte) (crypto.PublicKey, string, error) {
 	cert, x509Err := x509.ParseCertificate(der)
-	if x509Err == nil && cert.PublicKey != nil {
+	if x509Err == nil && cert.PublicKey != nil && !internalutil.IsNativeMLDSAPublicKey(cert.PublicKey) {
 		return cert.PublicKey, CertificateSummary(cert), nil
 	}
-	// Go's x509 parser may accept ML-DSA certificate structure while leaving
-	// PublicKey nil. The algorithm-aware PIV parser recovers and validates it.
+	// Keep the PIV key representation and profile checks across Go versions.
 	pq, pqErr := piv.ParseMLDSACertificateDER(der)
 	if pqErr == nil {
 		label := "ML-DSA certificate"

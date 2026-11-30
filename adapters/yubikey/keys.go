@@ -285,44 +285,95 @@ func (a *Adapter) DeleteKey(session *adapters.Session, slot piv.Slot) error {
 		if err := a.preflightKeyDeletion(scoped, slot); err != nil {
 			return err
 		}
+		metadata, metaErr := readSlotMetadata(scoped.Client, slot)
+		if isNotFound(metaErr) {
+			deletion, err := a.inspectKeyDeletion(scoped, slot, metadata, metaErr)
+			if err != nil || !deletion.needed() {
+				return err
+			}
+			return a.deleteKey(scoped, slot, tag, deletion)
+		}
 		owned, _, err := inspectStandaloneStorage(scoped.Client, tag)
 		if err != nil {
 			return fmt.Errorf("delete YubiKey key from slot %s: inspect standalone public key storage: %w", slot, err)
 		}
-		return a.deleteKey(scoped, slot, tag, owned)
+		return a.deleteKey(scoped, slot, tag, keyDeletion{move: true, clearStandard: true, clearStandalone: owned})
 	})
 }
 
+type keyDeletion struct {
+	move, clearStandard, clearStandalone bool
+}
+
+func (d keyDeletion) needed() bool {
+	return d.move || d.clearStandard || d.clearStandalone
+}
+
+// KeyDeletionNeeded inspects the current slot without authenticating or writing.
+func (a *Adapter) KeyDeletionNeeded(session *adapters.Session, slot piv.Slot) (bool, error) {
+	return a.changeKeyDeletion(session, slot, false)
+}
+
 // ApplyKeyDeletion inspects the current physical slot and removes its key.
-// A confirmed empty slot with no stale public material is a no-op.
+// If metadata confirms the key is absent, it clears any remaining public data.
 func (a *Adapter) ApplyKeyDeletion(session *adapters.Session, slot piv.Slot) (bool, error) {
+	return a.changeKeyDeletion(session, slot, true)
+}
+
+func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, apply bool) (bool, error) {
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
 		return false, err
 	}
-	var changed bool
+	var needed bool
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
-		d, err := a.DescribeSlot(scoped, slot)
+		metadata, metaErr := readSlotMetadata(scoped.Client, slot)
+		deletion, err := a.inspectKeyDeletion(scoped, slot, metadata, metaErr)
 		if err != nil {
 			return err
 		}
-		if err := errors.Join(d.PublicKeyError, d.KeyError, d.StandaloneKeyError, d.CertError); err != nil {
-			return err
-		}
-		if d.KeyState == adapters.SlotStateAbsent {
+		if !deletion.needed() {
 			return nil
 		}
-		if d.KeyState != adapters.SlotStatePresent {
-			return fmt.Errorf("yubikey: private key state is unconfirmed for slot %s", slot)
+		if apply {
+			if deletion.move {
+				if err := a.preflightKeyDeletion(scoped, slot); err != nil {
+					return err
+				}
+			}
+			if err := a.deleteKey(scoped, slot, tag, deletion); err != nil {
+				return err
+			}
 		}
-		if err := a.preflightKeyDeletion(scoped, slot); err != nil {
-			return err
-		}
-		err = a.deleteKey(scoped, slot, tag, d.StandaloneKeyState == adapters.SlotStatePresent)
-		changed = err == nil
-		return err
+		needed = true
+		return nil
 	})
-	return changed, err
+	return needed, err
+}
+
+func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, metadata yubiKeySlotMetadata, metaErr error) (keyDeletion, error) {
+	inspection, err := a.inspectSlot(session, slot, metadata, metaErr)
+	if err != nil {
+		return keyDeletion{}, err
+	}
+	d := inspection.description
+	owned := d.StandaloneKeyState == adapters.SlotStatePresent
+	if isNotFound(metaErr) {
+		// The merged view reports a conflict when public data outlives the
+		// private key. Validate each object before authorizing cleanup.
+		standard := inspection.standard
+		if err := errors.Join(standard.PublicKeyError, d.StandaloneKeyError); err != nil {
+			return keyDeletion{}, err
+		}
+		return keyDeletion{clearStandard: standard.PublicKey != nil, clearStandalone: owned}, nil
+	}
+	if err := errors.Join(d.PublicKeyError, d.KeyError, d.StandaloneKeyError, d.CertError); err != nil {
+		return keyDeletion{}, err
+	}
+	if d.KeyState != adapters.SlotStatePresent {
+		return keyDeletion{}, fmt.Errorf("yubikey: slot %s: %w", slot, adapters.ErrKeyDeletionStateUnknown)
+	}
+	return keyDeletion{move: true, clearStandard: true, clearStandalone: owned}, nil
 }
 
 func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot) error {
@@ -341,11 +392,31 @@ func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot)
 	return nil
 }
 
-func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, owned bool) error {
+func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, deletion keyDeletion) error {
 	if err := session.AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate management key: %w", err)
 	}
+	if deletion.move {
+		if err := a.moveKeyForDeletion(session, slot); err != nil {
+			return err
+		}
+	}
+	if deletion.clearStandard {
+		session.Observe(adapters.LogLevelDebug, a, "delete-key", "clearing slot object for %s", slot)
+		if err := session.Client.DeleteCertificate(slot); err != nil {
+			return mutationError(slot, "delete key", "clear slot object", deletion.move, err)
+		}
+	}
+	if deletion.clearStandalone {
+		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			return mutationError(slot, "delete key", "clear standalone public key", deletion.move, err)
+		}
+	}
+	session.Observe(adapters.LogLevelInfo, a, "delete-key", "completed YubiKey key deletion for %s", slot)
+	return nil
+}
 
+func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) error {
 	session.Observe(adapters.LogLevelDebug, a, "delete-key", "issuing YubiKey MOVE KEY delete command for %s", slot)
 	cmd := &iso7816.Command{
 		Cla: 0x00,
@@ -368,18 +439,6 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 		}
 		return fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
 	}
-	// MOVE KEY only removes the private key. Clear the standard object and
-	// any standalone record whose ownership was confirmed before deletion.
-	session.Observe(adapters.LogLevelDebug, a, "delete-key", "clearing slot object for %s", slot)
-	if err := session.Client.DeleteCertificate(slot); err != nil {
-		return mutationError(slot, "delete key", "clear slot object", true, err)
-	}
-	if owned {
-		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return mutationError(slot, "delete key", "clear standalone public key", true, err)
-		}
-	}
-	session.Observe(adapters.LogLevelInfo, a, "delete-key", "completed YubiKey key deletion for %s", slot)
 	return nil
 }
 

@@ -93,6 +93,14 @@ func TestReadableMirrorDoesNotHideStandardCertificateFailure(t *testing.T) {
 	if _, err := adapter.ReadCertificate(publicObjectSession(t, slot, malformed, mirror), slot); err == nil || isKeyNotFound(err) {
 		t.Fatalf("standard certificate decode failure was lost: %v", err)
 	}
+	brokenTemplate := publicObjectReply{
+		data: iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, []byte{0x86})),
+		sw:   iso7816.SwSuccess,
+	}
+	got, err := adapter.ReadCertificate(publicObjectSession(t, slot, brokenTemplate, mirror), slot)
+	if got != nil || !errors.Is(err, piv.ErrMalformedPublicObject) || isKeyNotFound(err) {
+		t.Fatalf("malformed standard key template was hidden by the mirror: certificate=%X error=%v", got, err)
+	}
 }
 
 func TestDirectReadersDistinguishEmptyPublicObjects(t *testing.T) {
@@ -258,7 +266,7 @@ func TestDirectReadersMissingCardAuthMirrorWithEmptyStandard(t *testing.T) {
 	}
 }
 
-func TestReadCertificateAbsenceIsIndependentOfKeyTemplateError(t *testing.T) {
+func TestReadCertificatePreservesKeyTemplateErrorWhenCertificateIsAbsent(t *testing.T) {
 	unreadable := publicObjectReply{data: []byte{0x53, 0x03, 0x7F, 0x49, 0x00}, sw: iso7816.SwSuccess}
 	missing := publicObjectReply{sw: iso7816.SwWrongData}
 	for _, slot := range []piv.Slot{piv.SlotAuthentication, piv.SlotSignature, piv.SlotKeyManagement, piv.SlotCardAuth} {
@@ -277,8 +285,9 @@ func TestReadCertificateAbsenceIsIndependentOfKeyTemplateError(t *testing.T) {
 					t.Fatalf("slot description = %+v, %v; want absent certificate and unreadable key", description, err)
 				}
 				certificate, err := adapter.ReadCertificate(publicObjectSession(t, slot, standard, mirror), slot)
-				if !isKeyNotFound(err) || len(certificate) != 0 {
-					t.Fatalf("certificate = %X, %v; want absence independent of key-template failure", certificate, err)
+				var templateErr *piv.UnsupportedPublicKeyError
+				if certificate != nil || !errors.As(err, &templateErr) || isKeyNotFound(err) {
+					t.Fatalf("certificate = %X, %v; want preserved template failure", certificate, err)
 				}
 				_, err = adapter.ReadPublicKey(publicObjectSession(t, slot, standard, mirror), slot)
 				var keyErr *piv.UnsupportedPublicKeyError

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -90,11 +91,11 @@ func EncodePublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, 
 	return iso7816.EncodeTLV(0x53, append(data, template...)), nil
 }
 
-// CertificatePublicKey also supports ML-DSA certificates on Go versions whose
-// x509 parser does not expose their public keys.
+// CertificatePublicKey returns certificate public material. ML-DSA public keys
+// use the PIV OpaquePublicKey representation on every supported Go version.
 func CertificatePublicKey(der []byte) (crypto.PublicKey, error) {
 	cert, err := x509.ParseCertificate(der)
-	if err == nil && cert.PublicKey != nil {
+	if err == nil && cert.PublicKey != nil && !internalutil.IsNativeMLDSAPublicKey(cert.PublicKey) {
 		return cert.PublicKey, nil
 	}
 	if pq, pqErr := ParseMLDSACertificateDER(der); pqErr == nil {

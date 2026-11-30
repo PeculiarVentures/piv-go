@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -46,6 +47,10 @@ func TestPublicKeyLifecycle(t *testing.T) {
 	key, err := hex.DecodeString(os.Getenv("PIV_TEST_MANAGEMENT_KEY"))
 	if err != nil || len(key) == 0 {
 		t.Fatal("PIV_TEST_MANAGEMENT_KEY must be hexadecimal")
+	}
+	pin := os.Getenv("PIV_TEST_PIN")
+	if len(pin) == 0 || len(pin) > 8 {
+		t.Fatal("PIV_TEST_PIN must contain the disposable card's PIV PIN (up to 8 bytes)")
 	}
 	algorithm, err := strconv.ParseUint(os.Getenv("PIV_TEST_MANAGEMENT_ALGORITHM"), 16, 8)
 	if err != nil {
@@ -96,21 +101,44 @@ func TestPublicKeyLifecycle(t *testing.T) {
 	}
 	var generated crypto.PublicKey
 	withSession(func(s *adapters.Session) {
+		if err := s.Client.VerifyPIN(pin); err != nil {
+			t.Fatalf("verify PIV PIN before replacing the key: %v", err)
+		}
 		var err error
 		generated, err = adapter.GenerateKey(s, slot, piv.AlgECCP256, 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 	})
-	check := func(want crypto.PublicKey) {
+	check := func(stage string, want crypto.PublicKey) {
+		t.Helper()
 		withSession(func(s *adapters.Session) {
 			got, err := adapter.ReadPublicKey(s, slot)
 			if err != nil || !piv.PublicKeysEqual(got, want) {
-				t.Fatalf("public key after reconnect: %v", err)
+				t.Fatalf("%s: public key after reconnect does not match: %v", stage, err)
+			}
+			publicKey, ok := got.(*ecdsa.PublicKey)
+			if !ok {
+				t.Fatalf("%s: expected an ECDSA public key, got %T", stage, got)
+			}
+			var challenge [32]byte
+			if _, err := rand.Read(challenge[:]); err != nil {
+				t.Fatalf("%s: generate signing challenge: %v", stage, err)
+			}
+			digest := sha256.Sum256(challenge[:])
+			if err := s.Client.VerifyPIN(pin); err != nil {
+				t.Fatalf("%s: verify PIV PIN: %v", stage, err)
+			}
+			signature, err := s.Client.SignECDSA(piv.AlgECCP256, slot, publicKey, digest[:])
+			if err != nil {
+				t.Fatalf("%s: sign challenge on the card: %v", stage, err)
+			}
+			if !ecdsa.VerifyASN1(publicKey, digest[:], signature) {
+				t.Fatalf("%s: card signature does not match the recovered public key", stage)
 			}
 		})
 	}
-	check(generated)
+	check("generate", generated)
 	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +153,7 @@ func TestPublicKeyLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	check(generated)
+	check("install certificate", generated)
 	if err := executeLifecycleVerifier(tool, readArgs); err != nil {
 		t.Fatalf("independent certificate read: %v", err)
 	}
@@ -156,7 +184,7 @@ func TestPublicKeyLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	check(generated)
+	check("delete certificate", generated)
 	checkCertificateAbsent()
 	withSession(func(s *adapters.Session) {
 		if err := adapter.PutCertificate(s, slot, der); err != nil {
@@ -171,7 +199,7 @@ func TestPublicKeyLifecycle(t *testing.T) {
 		}
 		generated = next
 	})
-	check(generated)
+	check("replace key", generated)
 	checkCertificateAbsent()
 	if importer, ok := adapter.(adapters.KeyImportAdapter); ok {
 		withSession(func(s *adapters.Session) {
@@ -179,7 +207,7 @@ func TestPublicKeyLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		check(&issuer.PublicKey)
+		check("import key", &issuer.PublicKey)
 	} else {
 		t.Log("private key import is unsupported by this adapter")
 	}

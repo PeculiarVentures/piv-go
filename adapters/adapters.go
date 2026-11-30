@@ -49,9 +49,13 @@ type KeyDeletionAdapter interface {
 	DeleteKey(session *Session, slot piv.Slot) error
 }
 
-// KeyDeletionMutationAdapter applies a deletion after inspecting the current
-// physical slot under the same transaction. An empty slot returns false.
+// KeyDeletionMutationAdapter inspects and applies private-key deletion and
+// public-object cleanup. A slot with nothing to delete returns false.
 type KeyDeletionMutationAdapter interface {
+	// KeyDeletionNeeded checks whether deletion or cleanup is needed without
+	// authenticating or writing.
+	KeyDeletionNeeded(session *Session, slot piv.Slot) (bool, error)
+	// ApplyKeyDeletion rechecks the slot and acts in the same transaction.
 	ApplyKeyDeletion(session *Session, slot piv.Slot) (bool, error)
 }
 

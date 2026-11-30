@@ -14,6 +14,7 @@ package piv
 import (
 	"bytes"
 	"crypto"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -393,17 +394,10 @@ func TestParseMLDSACertificateDERGoldens(t *testing.T) {
 				t.Fatalf("algorithm 0x%02X %s: key/sig lengths = %d/%d, want %d/%d",
 					algorithm, role, len(cert.PublicKey), len(cert.Signature), pubSize, sigSize)
 			}
-			// The standard library parses ML-DSA DER structurally but
-			// reports Unknown algorithms, which is why the raw ML-DSA
-			// profile re-parses via encoding/asn1 and why cert import
-			// keeps the --raw-cert gate instead of strict X.509 import.
-			stdCert, err := x509.ParseCertificate(der)
-			if err != nil {
-				t.Fatalf("algorithm 0x%02X %s: stdlib must parse golden structurally: %v", algorithm, role, err)
-			}
-			if stdCert.SignatureAlgorithm != x509.UnknownSignatureAlgorithm || stdCert.PublicKeyAlgorithm != x509.UnknownPublicKeyAlgorithm {
-				t.Fatalf("algorithm 0x%02X %s: stdlib must report Unknown algorithms, got %v/%v",
-					algorithm, role, stdCert.SignatureAlgorithm, stdCert.PublicKeyAlgorithm)
+			key, err := CertificatePublicKey(der)
+			opaque, ok := key.(*OpaquePublicKey)
+			if err != nil || !ok || opaque.Algorithm != algorithm || !bytes.Equal(opaque.Raw, cert.PublicKey) {
+				t.Fatalf("algorithm 0x%02X %s: CertificatePublicKey() = %T, %v, want matching opaque public key", algorithm, role, key, err)
 			}
 		}
 	}
@@ -1091,25 +1085,14 @@ func TestBuildMLDSACertificateRequest(t *testing.T) {
 	}
 }
 
-// TestStdlibSpikeAndRawGate records the Phase B spike result and the
-// reason certificate import keeps its --raw-cert gate: the standard
-// library parses ML-DSA DER structurally but reports Unknown algorithms
-// and refuses to issue ML-DSA certificates from opaque keys, so manual
-// TBS/CSR builders are required.
-func TestStdlibSpikeAndRawGate(t *testing.T) {
+func TestStdlibCreateCertificateRejectsOpaqueMLDSAKey(t *testing.T) {
 	der := mldsaLoadGolden(t, AlgMLDSA44, "leaf")
-	stdCert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("stdlib must parse ML-DSA DER structurally: %v", err)
-	}
-	if stdCert.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
-		t.Fatalf("stdlib signature algorithm = %v, want Unknown", stdCert.SignatureAlgorithm)
-	}
 	parsed, err := ParseMLDSACertificateDER(der)
 	if err != nil {
 		t.Fatalf("ParseMLDSACertificateDER() error = %v", err)
 	}
-	signer, err := NewMLDSASigner(NewClient(emulator.NewCard()), SlotSignature, parsed.Algorithm,
+	card := emulator.NewCard()
+	signer, err := NewMLDSASigner(NewClient(card), SlotSignature, parsed.Algorithm,
 		&OpaquePublicKey{Algorithm: parsed.Algorithm, Raw: parsed.PublicKey})
 	if err != nil {
 		t.Fatalf("NewMLDSASigner() error = %v", err)
@@ -1120,9 +1103,8 @@ func TestStdlibSpikeAndRawGate(t *testing.T) {
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().Add(time.Hour),
 	}
-	if _, err := x509.CreateCertificate(nil, template, template, signer.Public(), signer); err == nil ||
-		!strings.Contains(err.Error(), "only RSA, ECDSA and Ed25519") {
-		t.Fatalf("stdlib CreateCertificate must reject opaque ML-DSA keys, got %v", err)
+	if _, err := x509.CreateCertificate(rand.Reader, template, template, signer.Public(), signer); err == nil || len(card.TransmittedCommands) != 0 {
+		t.Fatalf("stdlib CreateCertificate must reject opaque ML-DSA keys before signing, got %v", err)
 	}
 }
 

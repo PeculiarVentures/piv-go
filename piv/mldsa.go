@@ -10,10 +10,9 @@ package piv
 //
 // Phase B adds host-side encodings for opaque ML-DSA public keys and a
 // card-backed crypto.Signer used by the manual TBS/CSR builders. The
-// standard library x509 package parses ML-DSA DER structurally but
-// reports Unknown algorithms and x509.CreateCertificate rejects opaque
-// keys, so certificate and certification-request bytes are assembled
-// manually with encoding/asn1 instead.
+// standard library rejects the PIV opaque key representation, so
+// certificate and certification-request bytes are assembled with
+// encoding/asn1.
 //
 // Certificate import strictness is unchanged: ML-DSA slot certificates
 // still require cert import --raw-cert (see internal/cli/app/mutation.go);

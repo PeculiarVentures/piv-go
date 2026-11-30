@@ -29,8 +29,11 @@ func parsePublicObjectCertificate(data []byte) ([]byte, error) {
 		return certificate, nil
 	}
 	description := adapterslots.DescribeDataObject(data, nil)
-	if description.CertState == adapters.SlotStateAbsent {
+	if description.CertState == adapters.SlotStateAbsent && description.PublicKeyError == nil {
 		return nil, iso7816.StatusError(iso7816.SwFileNotFound)
+	}
+	if description.PublicKeyError != nil {
+		return nil, description.PublicKeyError
 	}
 	return nil, errors.Join(piv.ErrMalformedPublicObject, err)
 }

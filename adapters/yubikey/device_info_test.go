@@ -38,6 +38,35 @@ func assertManagementAppletRestoredPIV(t *testing.T, card *emulator.Card) {
 	}
 }
 
+func TestExtendedKeyMutationFirmwareBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		version     [3]byte
+		unsupported bool
+	}{
+		{[3]byte{5, 6, 9}, true},
+		{[3]byte{5, 7, 0}, false},
+		{[3]byte{5, 7, 3}, false},
+		{[3]byte{5, 7, 4}, false},
+		{[3]byte{0, 0, 1}, false},
+	} {
+		for _, algorithm := range []byte{piv.AlgRSA3072, piv.AlgRSA4096, piv.AlgEd25519, piv.AlgX25519} {
+			for _, generate := range []bool{true, false} {
+				name := fmt.Sprintf("%d.%d.%d/algorithm-%02X/generate-%t", tc.version[0], tc.version[1], tc.version[2], algorithm, generate)
+				t.Run(name, func(t *testing.T) {
+					card := emulator.NewCard()
+					card.SetSuccessResponse(0xFD, tc.version[:])
+					card.SetSuccessResponse(insGetDeviceInformation, deviceInformationFrame(iso7816.EncodeTLV(deviceTagFormFactor, []byte{0x03})))
+					err := NewAdapter().preflightKeyMutation(newYubiKeyPolicySession(card), piv.SlotKeyManagement, algorithm, 0, 0, generate)
+					if tc.unsupported && !errors.Is(err, ErrKeyMutationUnsupported) || !tc.unsupported && err != nil {
+						t.Fatalf("preflight error = %v, want unsupported=%t", err, tc.unsupported)
+					}
+					requireNoKeyMutation(t, card)
+				})
+			}
+		}
+	}
+}
+
 func TestKeyMutationPreflightDistinguishesYubiKey5FIPS(t *testing.T) {
 	for _, variant := range []struct {
 		name       string

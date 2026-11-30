@@ -688,15 +688,15 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	if !ok {
 		return Response{}, UnsupportedError("key deletion is not supported on the selected token", "inspect capabilities with piv info")
 	}
-	var present bool
+	var needed bool
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
-		description, err := inspectKeyDelete(runtime, request.Slot)
-		present = description.KeyState == adapters.SlotStatePresent
+		var err error
+		needed, err = keyDeletionNeeded(runtime, request.Slot)
 		return err
 	}); err != nil {
 		return Response{}, err
 	}
-	if !present {
+	if !needed {
 		response := Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", Changed: false, Notes: []string{"key is already absent"}}}
 		response.traceLines = target.TraceLines()
 		return response, nil
@@ -708,7 +708,7 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	plan := s.planner.Build(
 		fmt.Sprintf("delete key from slot %s", SlotName(request.Slot)),
 		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
-		[]string{fmt.Sprintf("remove key material from slot %s", SlotName(request.Slot))},
+		[]string{fmt.Sprintf("remove key material and any remaining public objects from slot %s", SlotName(request.Slot))},
 		nil,
 	)
 	if request.DryRun {
@@ -721,10 +721,11 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	}
 	changed, err := target.withMutationTransaction(ctx, "key deletion", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
-			return adapter.ApplyKeyDeletion(runtime.Session, request.Slot)
+			changed, err := adapter.ApplyKeyDeletion(runtime.Session, request.Slot)
+			return changed, keyDeletionError(err, request.Slot)
 		}
-		description, err := inspectKeyDelete(runtime, request.Slot)
-		if err != nil || description.KeyState != adapters.SlotStatePresent {
+		needed, err := keyDeletionNeeded(runtime, request.Slot)
+		if err != nil || !needed {
 			return false, err
 		}
 		if !adapterAuthenticatesManagedKeys(runtime.Adapter) {
@@ -747,29 +748,36 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	return response, err
 }
 
-func inspectKeyDelete(runtime *adapters.Runtime, slot piv.Slot) (adapters.SlotDescription, error) {
+func keyDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
+	if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
+		needed, err := adapter.KeyDeletionNeeded(runtime.Session, slot)
+		return needed, keyDeletionError(err, slot)
+	}
 	description, err := adapterslots.DescribeSlot(runtime, slot)
 	if err != nil {
-		return description, err
+		return false, err
 	}
 	if err := errors.Join(description.PublicKeyError, description.KeyError, description.CertError, description.StandaloneKeyError); err != nil {
-		return description, err
+		return false, err
 	}
 	switch description.KeyState {
 	case adapters.SlotStateAbsent:
 		if description.CertState == adapters.SlotStatePresent || description.StandaloneKeyState == adapters.SlotStatePresent || description.ManagedKeyState == adapters.SlotStatePresent {
-			return description, piv.ErrPublicKeyConflict
+			return false, piv.ErrPublicKeyConflict
 		}
-		return description, nil
+		return false, nil
 	case adapters.SlotStatePresent:
-		return description, nil
+		return true, nil
 	default:
-		return description, InternalError(
-			fmt.Sprintf("slot %s key state is unknown", SlotName(slot)),
-			"inspect slot state with piv slot show <slot>",
-			fmt.Errorf("cannot confirm key absence for slot %s: slot key state is unknown", SlotName(slot)),
-		)
+		return false, keyDeletionError(adapters.ErrKeyDeletionStateUnknown, slot)
 	}
+}
+
+func keyDeletionError(err error, slot piv.Slot) error {
+	if errors.Is(err, adapters.ErrKeyDeletionStateUnknown) {
+		return InternalError(fmt.Sprintf("slot %s key state is unknown", SlotName(slot)), "inspect slot state with piv slot show <slot>", err)
+	}
+	return err
 }
 
 // KeySign signs input data with a slot key. The --hash mode selects both

@@ -105,7 +105,16 @@ cleanup is explicitly a partial operation. Model-specific FIPS restrictions use
 read-only vendor device information. That identity check switches applets and
 requires a plaintext session. YubiKey 4 firmware from 4.2.0 through 4.3.4
 rejects RSA generation during preflight. Supported RSA import and ECC are
-available through their ordinary checks. Managed replacement invalidates
+available through their ordinary checks. Generation and import of RSA-3072,
+RSA-4096, Ed25519 and X25519 use the 5.7.0 minimum from YubiKey Manager and the
+PIV Tool release notes. The Technical Manual describes generation and import
+commands under 5.7.4. Preview applets may report version `0.0.1` and rely on the
+card command. The preflight check is independent of physical qualification.
+[YubiKey Manager](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py)
+[PIV Tool release notes](https://developers.yubico.com/yubico-piv-tool/Release_Notes.html)
+[Technical Manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-5.7.html)
+
+Managed replacement invalidates
 previous public copies and certificates before replacing the private key, then
 stores the new public component. A failed or lost key command therefore cannot
 leave the previous certificate or template advertised as belonging to the
@@ -203,6 +212,13 @@ the private key may already have changed. Read back native metadata where possib
 and explicitly repair/re-provision the selected slot. Public cleanup failures
 are also partial operations even when no private-key command ran.
 
+If YubiKey metadata confirms that the private key is absent, repeating
+`piv key delete` or `ApplyKeyDeletion` can finish public cleanup. With
+management authentication, it clears a recognized slot certificate or legacy
+template and any owned standalone record that remains. It skips MOVE KEY and
+refuses unreadable, malformed and unrecognized objects. Once cleanup succeeds,
+another deletion is a no-op.
+
 `piv.TransactionEndError` distinguishes failure to release a card transaction
 from failure of its callback. It retains the callback and End causes for
 `errors.Is`/`errors.As`, and `CallbackSucceeded` reports that the callback returned
@@ -228,10 +244,11 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
 Physical-device and third-party middleware qualification remains pending.
-Run the opt-in test once per exact model and firmware. It
-replaces one disposable slot without resetting the card, reconnects between
-steps, and requires an independent reader to export the installed standard
-certificate. For YubiKey this is `yubico-piv-tool`; argument and reader preflight
+Run the opt-in test once per exact model and firmware. It replaces one
+disposable P-256 signing-capable slot without resetting the card. After each
+reconnect, it verifies a fresh challenge signature against the public key
+recovered from the card. It also requires an independent reader to export the
+installed standard certificate. For YubiKey this is `yubico-piv-tool`. Argument and reader preflight
 run before mutation, and slot values are lowercase. SafeNet requires its own
 explicitly qualified verifier rather than assuming Yubico-specific middleware
 can select a Fusion applet:
@@ -245,6 +262,7 @@ PIV_TEST_MODEL='exact ykman model' \
 PIV_TEST_DEVICE_FIRMWARE='exact ykman firmware' \
 PIV_TEST_SLOT=9c \
 PIV_TEST_MANAGEMENT_ALGORITHM=03 \
+PIV_TEST_PIN="$TEST_CARD_PIN" \
 PIV_TEST_MANAGEMENT_KEY="$TEST_CARD_MANAGEMENT_KEY" \
 go test -tags hardware ./integration -run '^TestPublicKeyLifecycle$' -v
 ```

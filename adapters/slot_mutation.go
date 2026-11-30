@@ -1,10 +1,15 @@
 package adapters
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/piv"
 )
+
+// ErrKeyDeletionStateUnknown means inspection could not establish whether the
+// slot contains a private key.
+var ErrKeyDeletionStateUnknown = errors.New("slot key state is unknown")
 
 // SlotMutationError reports a non-atomic operation. Public storage may already
 // have changed. PrivateKeyMayHaveChanged also covers lost command responses:

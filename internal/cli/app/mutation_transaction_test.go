@@ -268,7 +268,7 @@ func TestSuccessfulReadOnlyCallbackEndFailureDoesNotClaimMutation(t *testing.T) 
 	}
 }
 
-func TestKeyDeleteRejectsRemnantsAfterNativeDeletion(t *testing.T) {
+func TestKeyDeleteClearsRemnantsAfterNativeDeletion(t *testing.T) {
 	for _, recheck := range []bool{false, true} {
 		name := "before confirmation"
 		if recheck {
@@ -278,12 +278,10 @@ func TestKeyDeleteRejectsRemnantsAfterNativeDeletion(t *testing.T) {
 			card, service, options := newCertificateMutationTestService(t, "YubiKey Test")
 			der := mustTestCertificate(t)
 			stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: certificateTestObject(der)})
-			transactions := 1
 			const envVar = "PIV_TEST_DELETE_TRANSACTION_MANAGEMENT_KEY"
+			t.Setenv(envVar, "01020304050607080102030405060708")
 			if recheck {
-				transactions++
 				stubMatchingCertificateMetadata(t, card.Card, der)
-				t.Setenv(envVar, "01020304050607080102030405060708")
 				options.NonInteractive = false
 				service.planner = NewOperationPlanner(mutationInput(func() string {
 					requireCompletedPreflight(t, card)
@@ -293,15 +291,19 @@ func TestKeyDeleteRejectsRemnantsAfterNativeDeletion(t *testing.T) {
 			} else {
 				card.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
 			}
-			_, err := service.KeyDelete(context.Background(), DeleteRequest{Global: options, Slot: piv.SlotSignature}, SecretRequest{EnvVar: envVar})
-			if !errors.Is(err, piv.ErrPublicKeyConflict) {
-				t.Fatalf("KeyDelete error = %v, want public-key conflict for stale certificate", err)
+			enqueueManagementAuthPair(card.Card, 1)
+			card.SetSuccessResponse(0xDB, nil)
+			response, err := service.KeyDelete(context.Background(), DeleteRequest{
+				Global: options, Slot: piv.SlotSignature, Yes: !recheck,
+			}, SecretRequest{EnvVar: envVar})
+			if err != nil || !response.Result.(MutationResult).Changed {
+				t.Fatalf("KeyDelete = %+v, %v", response.Result, err)
 			}
-			if hasAPDU(card.Card, 0xF6) || hasAPDU(card.Card, 0xDB) || hasAPDU(card.Card, 0x87) {
-				t.Fatal("inconsistent slot should not authenticate, move, or clear")
+			if hasAPDU(card.Card, 0xF6) || countINS(card.TransmittedCommands, 0xDB) != 1 || countINS(card.TransmittedCommands, 0x87) != 2 {
+				t.Fatal("recovery must authenticate and clear the certificate without MOVE KEY")
 			}
-			requireYubiKeyCertificateInspection(t, card.Card, transactions)
-			card.requireClosed(t, transactions)
+			requireYubiKeyCertificateInspection(t, card.Card, 2)
+			card.requireClosed(t, 2)
 		})
 	}
 }

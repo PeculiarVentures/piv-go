@@ -16,6 +16,8 @@ var ErrKeyMutationUnsupported = errors.New("unsupported YubiKey key operation")
 // either public object. Unknown or preview firmware leaves the card command
 // authoritative.
 func (a *Adapter) preflightKeyMutation(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte, generate bool) error {
+	// YubiKey Manager gates generation and import for these algorithms at
+	// 5.7.0. The Technical Manual's command examples describe 5.7.4.
 	newAlgorithm := algorithm == piv.AlgRSA3072 || algorithm == piv.AlgRSA4096 ||
 		algorithm == piv.AlgEd25519 || algorithm == piv.AlgX25519
 	pqAlgorithm := piv.IsMLDSAAlgorithm(algorithm) || piv.IsMLKEMAlgorithm(algorithm)
