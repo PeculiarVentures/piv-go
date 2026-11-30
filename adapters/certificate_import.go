@@ -47,6 +47,21 @@ func CertificateImportEvidenceError(err error) error {
 // import. It checks the encoding and supported PIV key parameters, including
 // ML-DSA, without verifying the certificate's signature, trust or revocation.
 func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
+	// Both the X.509 parser and ASN.1 struct decoding can ignore excess
+	// SEQUENCE members. Capture any fourth element to enforce the envelope.
+	var outer struct {
+		TBS                asn1.RawValue
+		SignatureAlgorithm asn1.RawValue
+		Signature          asn1.RawValue
+		Extra              asn1.RawValue `asn1:"optional"`
+	}
+	rest, err := asn1.Unmarshal(der, &outer)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
+	}
+	if len(rest) != 0 || len(outer.Extra.FullBytes) != 0 {
+		return nil, fmt.Errorf("%w: extra data after certificate signature", ErrInvalidCertificate)
+	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
@@ -55,7 +70,7 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 		Algorithm pkix.AlgorithmIdentifier
 		PublicKey asn1.BitString
 	}
-	rest, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki)
+	rest, err = asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid subject public key: %w", ErrInvalidCertificate, err)
 	}
@@ -71,15 +86,11 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 		if len(spki.Algorithm.Parameters.FullBytes) != 0 || len(spki.PublicKey.Bytes) != size {
 			return nil, fmt.Errorf("%w: invalid ML-DSA subject public key parameters or length", ErrInvalidCertificate)
 		}
-		var outer struct {
-			TBS                asn1.RawValue
-			SignatureAlgorithm pkix.AlgorithmIdentifier
-			Signature          asn1.BitString
-		}
-		if _, err := asn1.Unmarshal(cert.Raw, &outer); err != nil {
+		var signatureOID asn1.ObjectIdentifier
+		if _, err := asn1.Unmarshal(outer.SignatureAlgorithm.Bytes, &signatureOID); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
 		}
-		if _, ok := piv.MLDSAAlgorithmForOID(outer.SignatureAlgorithm.Algorithm); ok {
+		if _, ok := piv.MLDSAAlgorithmForOID(signatureOID); ok {
 			if _, err := piv.ParseMLDSACertificateDER(der); err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
 			}

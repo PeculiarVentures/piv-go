@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -22,6 +23,16 @@ func TestStandardCertificateImportAndHistoricalOpaqueRemoval(t *testing.T) {
 	options := GlobalOptions{Reader: "Standard Token", Adapter: "standard", NonInteractive: true}
 	initial := []byte{0xF0, 0x12, 0x20}
 	valid := mustTestCertificate(t)
+	var outer asn1.RawValue
+	if _, err := asn1.Unmarshal(valid, &outer); err != nil {
+		t.Fatal(err)
+	}
+	outer.FullBytes = nil
+	outer.Bytes = append(bytes.Clone(outer.Bytes), asn1.NullBytes...)
+	withExtraField, err := asn1.Marshal(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	setup := func(t *testing.T, current []byte) (*emulator.Card, *MutationService, *InfoService) {
 		t.Helper()
 		h := newNEOHarness(t)
@@ -38,6 +49,7 @@ func TestStandardCertificateImportAndHistoricalOpaqueRemoval(t *testing.T) {
 		want          error
 	}{
 		{name: "malformed", data: initial, want: adapters.ErrInvalidCertificate},
+		{name: "extra field after signature", data: withExtraField, want: adapters.ErrInvalidCertificate},
 		{name: "same malformed bytes", current: certificateTestObject(initial), data: initial, want: adapters.ErrInvalidCertificate},
 		{name: "no evidence", data: mustTestCertificate(t), want: adapters.ErrCertificateKeyUnavailable},
 		{name: "certificate alone", current: certificateTestObject(valid), data: valid, want: adapters.ErrCertificateKeyUnavailable},

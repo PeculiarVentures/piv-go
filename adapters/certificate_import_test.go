@@ -138,6 +138,14 @@ func TestCertificateImportMatchesMLDSAParameters(t *testing.T) {
 			if err := d.ValidateCertificateKey(certKey); !errors.Is(err, ErrCertificateKeyMismatch) {
 				t.Fatalf("different ML-DSA key error = %v", err)
 			}
+			var outer asn1.RawValue
+			if _, err := asn1.Unmarshal(der, &outer); err != nil {
+				t.Fatal(err)
+			}
+			withExtraField := certificateTestSequence(t, append(bytes.Clone(outer.Bytes), asn1.NullBytes...))
+			if _, err := ParseCertificateImportKey(withExtraField); !errors.Is(err, ErrInvalidCertificate) {
+				t.Fatalf("extra certificate field error = %v", err)
+			}
 		})
 	}
 }
