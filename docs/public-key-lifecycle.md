@@ -239,7 +239,7 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | YubiKey NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata, rejected undefined objects and legacy fallback | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
 | YubiKey 4, PIV applet and device firmware 4.2.8 | No metadata and protected standalone storage | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
 | YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
-| YubiKey 5, modeled version 5.4.3 | Native metadata, stored-copy conflict checks | Pending |
+| YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Native metadata and stored-copy conflict detection qualified on physical hardware for P-256 in slot `9C`. |
 | YubiKey 5, modeled version 5.7.4 and preview firmware | P-256 lifecycle with 5.7.4; separate opaque/PQC encoding and capacity tests | Pending; the P-256 lifecycle test is not a full algorithm/firmware matrix, and PQC behavior is vendor-specific |
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
@@ -274,6 +274,26 @@ signature against the key recovered from the certificate after reconnecting.
 Managed certificate removal restored the same public key to `5FFF9C` and a
 fresh signature verified after another reconnect. The adapter rejected
 private-key deletion as unsupported, leaving both public objects unchanged.
+
+### YubiKey 5C NFC hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed over PC/SC on a YubiKey 5C NFC
+with device firmware and PIV applet version `5.4.3`, using revision
+`3a27150`. In slot `9C`, the test covered P-256 key generation, replacement
+and import, certificate installation and removal, and signatures after
+reconnects. `yubico-piv-tool` 2.7.3 exported the standard certificate with
+an exact DER match.
+
+GET METADATA returned `9000` and supplied the public key that verified the
+card's signature. GET DATA for `5FFF9C` returned `6A82` with native storage.
+A matching marked copy remained consistent with metadata. A marked copy
+with a different key triggered `ErrPublicKeyConflict` in `ReadPublicKey`
+and in `SlotDescription.PublicKeyError`. Slot inspection retained the metadata
+key as authoritative. After the matching copy was restored, managed
+replacement cleared it and the new metadata key verified a fresh signature.
+The installed certificate's public key also matched the metadata key.
+The adapter rejected key deletion as unsupported on 5.4.3, leaving the
+objects and metadata key unchanged and the key usable.
 
 ### Running hardware qualification
 
