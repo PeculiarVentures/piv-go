@@ -400,7 +400,19 @@ func certificateDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, 
 		return err == nil, err
 	}
 	description, err := inspectCertificateMutation(runtime, slot, true)
-	return description.CertState == adapters.SlotStatePresent, err
+	if err != nil || description.CertState == adapters.SlotStateAbsent {
+		return false, err
+	}
+	// Standard PUT DATA clears the whole certificate object. Only an
+	// independently readable native key can survive that write.
+	if description.CertSource == adapters.CertificateSourceStandard && description.KeyState == adapters.SlotStatePresent &&
+		description.PublicKeySource == adapters.PublicKeySourceMetadata && !description.PublicKeyRecovered {
+		if _, err := piv.PublicKeyAlgorithm(description.PublicKey); err == nil {
+			return true, nil
+		}
+	}
+	return false, UnsupportedError("certificate deletion cannot preserve the slot public key with the selected adapter",
+		"select an adapter that supports the token's certificate lifecycle with --adapter")
 }
 
 // KeyGenerate generates a new slot key, including ML-KEM decapsulation keys

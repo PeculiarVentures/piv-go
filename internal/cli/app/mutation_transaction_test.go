@@ -66,7 +66,9 @@ func TestCertDeleteRechecksSlotAfterConfirmation(t *testing.T) {
 			defer cancel()
 			card, service, options := newCertificateMutationTestService(t, "Standard Token")
 			options.NonInteractive = false
-			card.SetSuccessResponse(0xCB, certificateTestObject(mustTestCertificate(t)))
+			der := mustTestCertificate(t)
+			registerNativeCertificateInspector(t, service, der)
+			card.SetSuccessResponse(0xCB, certificateTestObject(der))
 			service.planner = NewOperationPlanner(mutationInput(func() string {
 				requireCompletedPreflight(t, card)
 				if tc.cancel {
@@ -163,7 +165,9 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 				stubMatchingCertificateMetadata(t, card.Card, der)
 				response, err = service.CertImport(ctx, CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, der), ManagementKey: credential})
 			case "cert-delete":
-				card.SetSuccessResponse(0xCB, certificateTestObject(mustTestCertificate(t)))
+				der := mustTestCertificate(t)
+				registerNativeCertificateInspector(t, service, der)
+				card.SetSuccessResponse(0xCB, certificateTestObject(der))
 				response, err = service.CertDelete(ctx, DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true})
 			case "key-delete":
 				der := mustTestCertificate(t)
@@ -252,6 +256,7 @@ func TestSuccessfulReadOnlyCallbackEndFailureDoesNotClaimMutation(t *testing.T) 
 				card.SetSuccessResponse(0xCB, testMixedCertificateObject(t, der))
 				response, err = service.CertImport(context.Background(), CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, der)})
 			} else {
+				registerNativeCertificateInspector(t, service, der)
 				options.NonInteractive = false
 				service.planner = NewOperationPlanner(mutationInput(func() string {
 					requireCompletedPreflight(t, card)

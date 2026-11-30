@@ -19,7 +19,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func TestStandardCertificateImportAndHistoricalOpaqueRemoval(t *testing.T) {
+func TestStandardCertificateImportRequiresMatchingEvidence(t *testing.T) {
 	options := GlobalOptions{Reader: "Standard Token", Adapter: "standard", NonInteractive: true}
 	initial := []byte{0xF0, 0x12, 0x20}
 	valid := mustTestCertificate(t)
@@ -32,16 +32,6 @@ func TestStandardCertificateImportAndHistoricalOpaqueRemoval(t *testing.T) {
 	withExtraField, err := asn1.Marshal(outer)
 	if err != nil {
 		t.Fatal(err)
-	}
-	setup := func(t *testing.T, current []byte) (*emulator.Card, *MutationService, *InfoService) {
-		t.Helper()
-		h := newNEOHarness(t)
-		if current != nil {
-			h.objects[piv.ObjectCertDigitalSig] = certificateTestObject(current)
-		}
-		targets := newPQCResolver(h.card, options.Reader)
-		operations := NewMutationService(targets, NewOperationPlanner(bytes.NewReader(nil), io.Discard), bytes.NewReader(nil), io.Discard)
-		return h.card, operations, NewInfoService(targets)
 	}
 	for _, tc := range []struct {
 		name          string
@@ -78,16 +68,6 @@ func TestStandardCertificateImportAndHistoricalOpaqueRemoval(t *testing.T) {
 				}
 			})
 		}
-	}
-	_, operations, info := setup(t, initial)
-	for _, wantChanged := range []bool{true, false} {
-		response, err := operations.CertDelete(context.Background(), DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true})
-		if err != nil || response.Result.(MutationResult).Changed != wantChanged {
-			t.Fatalf("raw certificate deletion = %+v, %v", response.Result, err)
-		}
-	}
-	if _, err := info.CertExport(context.Background(), ExportRequest{Global: options, Slot: piv.SlotSignature}); err == nil || (&ErrorMapper{}).Map(err).Code != "not-found" {
-		t.Fatalf("deleted certificate export error = %v, want not-found", err)
 	}
 }
 

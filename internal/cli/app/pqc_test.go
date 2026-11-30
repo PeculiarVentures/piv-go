@@ -994,35 +994,3 @@ func TestX25519SignMapsToUnsupported(t *testing.T) {
 		t.Fatalf("rejection must send no APDU, got %d", len(card.TransmittedCommands))
 	}
 }
-
-// F1 regression guard: standard-token cert delete stays credential-free.
-func TestCertDeleteStandardNoManagementKey(t *testing.T) {
-	der := mustTestCertificate(t)
-	certObj := iso7816.EncodeTLV(0x53, append(
-		iso7816.EncodeTLV(0x70, der),
-		append(iso7816.EncodeTLV(0x71, []byte{0x00}), iso7816.EncodeTLV(0xFE, nil)...)...,
-	))
-	card := emulator.NewCard()
-	stubSelect(card)
-	card.SetSuccessResponse(0xCB, certObj)
-	card.SetSuccessResponse(0xDB, nil)
-	targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
-		"Standard Token": func() piv.Card { return card },
-	}}, nil, bytes.NewReader(nil), &bytes.Buffer{})
-	service := NewMutationService(targets, NewOperationPlanner(bytes.NewReader(nil), &bytes.Buffer{}), bytes.NewReader(nil), &bytes.Buffer{})
-	resp, err := service.CertDelete(context.Background(), DeleteRequest{
-		Global: GlobalOptions{Reader: "Standard Token", NonInteractive: true},
-		Slot:   piv.SlotSignature,
-		Yes:    true,
-	})
-	if err != nil {
-		t.Fatalf("CertDelete() error = %v", err)
-	}
-	mutation, ok := resp.Result.(MutationResult)
-	if !ok || !mutation.Changed {
-		t.Fatalf("expected changed cert-delete, got %+v", resp.Result)
-	}
-	if hasAPDU(card, 0x87) {
-		t.Fatal("standard cert delete must not authenticate")
-	}
-}

@@ -197,7 +197,10 @@ import skips authentication and writing after validating the match. SafeNet eTok
 Fusion NFC PIV also accepts the existing certificate's public key for comparison
 when both tags expose the same certificate. Independent public-key evidence is
 required by default on YubiKey. Explicit `--adapter standard` refuses a write
-that would replace the slot's only public-key template.
+that would replace the slot's only public-key template. In standard mode,
+`cert delete` succeeds unchanged for a confirmed absent certificate. For a
+present certificate, select an adapter that can preserve the slot's public key
+during deletion.
 
 On YubiKey, `cert import --trust-installed-cert-key` can renew a certificate
 when native metadata and stored templates supply no public key. Enable it when

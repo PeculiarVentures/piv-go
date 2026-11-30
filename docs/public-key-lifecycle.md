@@ -243,13 +243,18 @@ for an unrecognized reader report an unsupported operation. Use the matching
 vendor adapter for a supported device. SafeNet key import is unavailable.
 
 The CLI validates the input in normal and `--raw-cert` modes. Use `--raw-cert`
-for supported ML-DSA certificates. Opaque raw payloads can still be exported or
-removed through the standard CLI when their storage container is readable.
-Explicit `--adapter standard` has no qualified standalone public-key storage.
-A generic import that would overwrite the only template is refused. An identical
+for supported ML-DSA certificates. Opaque raw payloads remain exportable through
+the standard CLI when their storage container is readable. Explicit
+`--adapter standard` has no qualified standalone public-key storage. A generic
+import that would overwrite the only template is refused. An identical
 certificate with a matching historical template in the same readable object can
-return unchanged. Select the appropriate managed adapter to install a certificate
-using native metadata or qualified public-key storage.
+return unchanged.
+
+The CLI treats confirmed certificate absence as a no-op. Removing a present
+certificate requires a lifecycle adapter or independently readable native public
+metadata for a standard certificate object. Clearing that object also erases
+any legacy template it contains.
+`piv.Client.DeleteCertificate` remains the direct standard object operation.
 
 No read migrates or overwrites card data. Existing `7F49`-only objects and SafeNet
 mirror certificates remain readable. Certificate removal preserves the public key
