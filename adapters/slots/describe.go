@@ -180,13 +180,13 @@ func describeCertificateObject(d *adapters.SlotDescription, data []byte) error {
 		}
 		seen[field.Tag] = true
 		switch field.Tag {
-		case 0x7F49, 0x70, 0x72:
+		case 0x7F49, 0x70, 0x72, 0x82:
 		case 0x80:
 			if len(field.Value) != 1 {
 				return fmt.Errorf("piv: invalid public object algorithm")
 			}
 		case 0x71:
-			if cert == nil && (len(field.Value) != 1 || field.Value[0] > 1) {
+			if len(field.Value) != 1 || field.Value[0] > 1 {
 				return fmt.Errorf("piv: unsupported certificate CertInfo %X", field.Value)
 			}
 		case 0xFE:
@@ -204,12 +204,13 @@ func describeCertificateObject(d *adapters.SlotDescription, data []byte) error {
 		}
 		d.SetKeyState(adapters.SlotStateError, err)
 	}
-	if seen[0x7F49] {
-		key, keyErr := piv.ParsePublicKeyObject(data)
+	if seen[0x7F49] || seen[0x82] {
+		key, recovered, keyErr := piv.ParsePublicKeyObjectWithProvenance(data)
 		if keyErr != nil {
 			d.SetKeyState(adapters.SlotStateError, keyErr)
 		} else {
 			setStoredPublicKey(d, key)
+			d.PublicKeyRecovered = recovered
 		}
 	}
 	if cert == nil {
@@ -219,12 +220,14 @@ func describeCertificateObject(d *adapters.SlotDescription, data []byte) error {
 	der, err := piv.ParseCertificateObjectDER(data)
 	if err != nil {
 		d.SetCertState(adapters.SlotStateError, err)
+		d.InvalidCertificatePayload = d.KeyError == nil
 		return nil
 	}
 	d.CertDER = der
 	certKey, certLabel, err := certificatePublicKeyAndLabel(der)
 	if err != nil {
 		d.SetCertState(adapters.SlotStateError, err)
+		d.InvalidCertificatePayload = d.KeyError == nil
 		return nil
 	}
 	d.SetCertState(adapters.SlotStatePresent, nil)
@@ -265,10 +268,11 @@ func DescribeStandaloneDataObject(data []byte, readErr error) (d adapters.SlotDe
 		}
 		return d
 	}
-	key, err := piv.ParseManagedPublicKeyObject(data)
+	key, recovered, err := piv.ParseManagedPublicKeyObjectWithProvenance(data)
 	switch {
 	case err == nil:
 		setStoredPublicKey(&d, key)
+		d.PublicKeyRecovered = recovered
 	case errors.Is(err, piv.ErrPublicKeyNotFound):
 		d.ManagedKeyState = adapters.SlotStateAbsent
 	default:

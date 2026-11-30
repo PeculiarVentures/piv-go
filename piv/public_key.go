@@ -22,7 +22,10 @@ var (
 	ErrMalformedPublicObject = errors.New("piv: malformed public object")
 )
 
-const managedPublicKeyObjectMarker = "piv-go:public-key:1"
+const (
+	managedPublicKeyObjectMarker   = "piv-go:public-key:1"
+	recoveredPublicKeyObjectMarker = "piv-go:public-key:cert:1"
+)
 
 type publicKeyEncoding interface {
 	Bytes() []byte
@@ -76,6 +79,40 @@ func PublicKeyAlgorithm(key crypto.PublicKey) (byte, error) {
 // a qualified vendor storage location. Tag 0x80 preserves algorithm context
 // for otherwise indistinguishable Ed25519 and X25519 templates.
 func EncodePublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
+	return encodeStandalonePublicKeyObject(algorithm, publicKey, managedPublicKeyObjectMarker)
+}
+
+// EncodeRecoveredPublicKeyObject stores a certificate-derived key with
+// replaceable provenance in the library's standalone namespace.
+func EncodeRecoveredPublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
+	return encodeStandalonePublicKeyObject(algorithm, publicKey, recoveredPublicKeyObjectMarker)
+}
+
+// EncodeRecoveredPublicKeyTemplateObject stores a certificate-derived key in
+// a vendor mirror or a legacy shared slot without adding a certificate field.
+func EncodeRecoveredPublicKeyTemplateObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
+	template, err := encodeManagedPublicKeyTemplate(algorithm, publicKey)
+	if err != nil {
+		return nil, err
+	}
+	data := append(template, iso7816.EncodeTLV(0x71, []byte{0})...)
+	data = append(data, iso7816.EncodeTLV(0xFE, nil)...)
+	marker := append([]byte(recoveredPublicKeyObjectMarker), algorithm)
+	data = append(data, iso7816.EncodeTLV(0x82, marker)...)
+	return iso7816.EncodeTLV(0x53, data), nil
+}
+
+func encodeStandalonePublicKeyObject(algorithm byte, publicKey crypto.PublicKey, marker string) ([]byte, error) {
+	template, err := encodeManagedPublicKeyTemplate(algorithm, publicKey)
+	if err != nil {
+		return nil, err
+	}
+	data := iso7816.EncodeTLV(0x80, []byte{algorithm})
+	data = append(data, iso7816.EncodeTLV(0x81, []byte(marker))...)
+	return iso7816.EncodeTLV(0x53, append(data, template...)), nil
+}
+
+func encodeManagedPublicKeyTemplate(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
 	actual, err := PublicKeyAlgorithm(publicKey)
 	if err != nil {
 		return nil, err
@@ -93,13 +130,7 @@ func EncodePublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, 
 			publicKey = &OpaquePublicKey{Algorithm: algorithm, Raw: key.Bytes()}
 		}
 	}
-	template, err := encodeGeneratedPublicKeyTemplate(algorithm, publicKey)
-	if err != nil {
-		return nil, err
-	}
-	data := iso7816.EncodeTLV(0x80, []byte{algorithm})
-	data = append(data, iso7816.EncodeTLV(0x81, []byte(managedPublicKeyObjectMarker))...)
-	return iso7816.EncodeTLV(0x53, append(data, template...)), nil
+	return encodeGeneratedPublicKeyTemplate(algorithm, publicKey)
 }
 
 // CertificatePublicKey returns certificate public material. ML-DSA public keys

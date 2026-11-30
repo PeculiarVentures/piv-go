@@ -95,9 +95,12 @@ type SlotDescription struct {
 	// PublicKeySource is empty when no public key could be read. Callers must
 	// inspect KeyState separately before asserting private-key presence.
 	PublicKeySource PublicKeySource
-	CertState       SlotState
-	CertPresent     bool
-	CertLabel       string
+	// PublicKeyRecovered marks a stored public key derived from a certificate
+	// without independent evidence that it matches the private key.
+	PublicKeyRecovered bool
+	CertState          SlotState
+	CertPresent        bool
+	CertLabel          string
 	// CertUnknown reports that certificate absence could not be confirmed:
 	// the certificate read failed with an ambiguous error rather than a
 	// definitive not-found status. CertError carries that error.
@@ -110,6 +113,9 @@ type SlotDescription struct {
 	// CertError carries a certificate read or parse error. It is nil when
 	// the certificate parsed successfully or was definitively absent.
 	CertError error
+	// InvalidCertificatePayload identifies a certificate decoding error in a
+	// structurally understood object. It excludes storage and transport errors.
+	InvalidCertificatePayload bool
 	// Metadata carries the normalized vendor metadata when the adapter
 	// could read it; nil when metadata is unavailable for the slot.
 	Metadata *KeyMetadata

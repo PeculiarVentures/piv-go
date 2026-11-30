@@ -18,9 +18,12 @@ func MergePublicObjects(first, second adapters.SlotDescription) adapters.SlotDes
 	if first.PublicKey != nil && second.PublicKey != nil && !compatible {
 		d.PublicKeyError = errors.Join(d.PublicKeyError, piv.ErrPublicKeyConflict)
 	}
-	preferSecond := second.PublicKey != nil && (d.PublicKey == nil || d.PublicKeySource == adapters.PublicKeySourceCertificate && second.PublicKeySource == adapters.PublicKeySourceStoredTemplate)
+	preferSecond := second.PublicKey != nil && (d.PublicKey == nil ||
+		second.PublicKeySource == adapters.PublicKeySourceStoredTemplate &&
+			(d.PublicKeySource == adapters.PublicKeySourceCertificate || d.PublicKeyRecovered && !second.PublicKeyRecovered))
 	if preferSecond {
 		d.PublicKey, d.PublicKeySource, d.KeyAlgorithm = second.PublicKey, second.PublicKeySource, second.KeyAlgorithm
+		d.PublicKeyRecovered = second.PublicKeyRecovered
 	}
 	if compatible {
 		otherKey := second.PublicKey
@@ -43,6 +46,7 @@ func MergePublicObjects(first, second adapters.SlotDescription) adapters.SlotDes
 		d.CertDER, d.CertLabel = second.CertDER, second.CertLabel
 		d.CertRaw, d.CertSource = second.CertRaw, second.CertSource
 		d.SetCertState(second.CertState, second.CertError)
+		d.InvalidCertificatePayload = second.InvalidCertificatePayload
 	}
 	if d.KeyState == adapters.SlotStateUnknown {
 		d.KeyUnknownReason = adapters.KeyUnknownReasonUnobservable

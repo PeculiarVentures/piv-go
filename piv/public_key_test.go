@@ -108,6 +108,63 @@ func TestParseManagedPublicKeyObjectRequiresVersionedRecord(t *testing.T) {
 	}
 }
 
+func TestRecoveredPublicKeyObjectProvenance(t *testing.T) {
+	curve := elliptic.P256()
+	key := &ecdsa.PublicKey{Curve: curve, X: curve.Params().Gx, Y: curve.Params().Gy}
+	tests := []struct {
+		name      string
+		encode    func(byte, crypto.PublicKey) ([]byte, error)
+		parse     func([]byte) (crypto.PublicKey, bool, error)
+		recovered bool
+	}{
+		{"existing standalone", EncodePublicKeyObject, ParseManagedPublicKeyObjectWithProvenance, false},
+		{"recovered standalone", EncodeRecoveredPublicKeyObject, ParseManagedPublicKeyObjectWithProvenance, true},
+		{"recovered legacy", EncodeRecoveredPublicKeyTemplateObject, ParsePublicKeyObjectWithProvenance, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			object, err := tc.encode(AlgECCP256, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, recovered, err := tc.parse(object)
+			if err != nil || recovered != tc.recovered || !PublicKeysEqual(got, key) {
+				t.Fatalf("recovered=%t, key=%T, error=%v", recovered, got, err)
+			}
+		})
+	}
+
+	template, err := encodeGeneratedPublicKeyTemplate(AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := append(template, iso7816.EncodeTLV(0x71, []byte{0})...)
+	legacy = append(legacy, iso7816.EncodeTLV(0xFE, nil)...)
+	got, recovered, err := ParsePublicKeyObjectWithProvenance(iso7816.EncodeTLV(0x53, legacy))
+	if err != nil || recovered || !PublicKeysEqual(got, key) {
+		t.Fatalf("unmarked template changed meaning: recovered=%t, error=%v", recovered, err)
+	}
+	foreign := append(bytes.Clone(legacy), iso7816.EncodeTLV(0x82, []byte("unknown"))...)
+	marker := append([]byte(recoveredPublicKeyObjectMarker), AlgECCP256)
+	mixed := append(legacy, iso7816.EncodeTLV(0x82, marker)...)
+	mixed = append(mixed, iso7816.EncodeTLV(0x70, []byte{0x30, 0})...)
+	for _, fields := range [][]byte{foreign, mixed} {
+		_, recovered, err := ParsePublicKeyObjectWithProvenance(iso7816.EncodeTLV(0x53, fields))
+		if recovered || !errors.Is(err, ErrMalformedPublicObject) {
+			t.Fatalf("ambiguous template recognized as recovered: %t, %v", recovered, err)
+		}
+	}
+	ed := &OpaquePublicKey{Algorithm: AlgEd25519, Raw: bytes.Repeat([]byte{0x42}, 32)}
+	object, err := EncodeRecoveredPublicKeyTemplateObject(AlgEd25519, ed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, recovered, err = ParsePublicKeyObjectWithProvenance(object)
+	if err != nil || !recovered || !PublicKeysEqual(got, ed) {
+		t.Fatalf("recovered legacy template lost algorithm context: %v", err)
+	}
+}
+
 func TestPublicKeyObjectUsesNominalRSAModulusWidth(t *testing.T) {
 	for _, tc := range []struct {
 		algorithm byte

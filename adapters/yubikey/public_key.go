@@ -143,20 +143,3 @@ func storePublicKey(client *piv.Client, tag uint, slot piv.Slot, algorithm byte,
 	}
 	return client.PutData(tag, data)
 }
-
-// preservePublicKey returns true only for the adapter's legacy shared-object
-// path. The caller must already have inspected the standalone object.
-func preservePublicKey(session *adapters.Session, slot piv.Slot, algorithm byte, key crypto.PublicKey) (bool, error) {
-	tag, err := PublicKeyObjectID(slot)
-	if err != nil {
-		return false, err
-	}
-	err = storePublicKey(session.Client, tag, slot, algorithm, key)
-	if err == nil {
-		return false, nil
-	}
-	if legacyStorage(session.Client, err) {
-		return true, nil
-	}
-	return false, err
-}

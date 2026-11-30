@@ -32,7 +32,7 @@ raw-payload contract; `ParseCertificateObjectDER` explicitly requests decoding.
 | YubiKey requiring standalone public storage | `5FFF00 OR slot`, e.g. `5FFF9C`; `53 { 80 01 <algorithm> 81 <piv-go:public-key:1> 7F49 <template> }` | Version-marked piv-go convention in Yubico's documented undefined-object namespace; not a NIST assignment. Read before writing; only missing/empty objects or recognized managed records may be changed. |
 | YubiKey with authoritative native public metadata | Native GET METADATA | Preferred without allocating a duplicate standalone record. The new metadata public key is checked after generation/import; an existing owned copy is invalidated during replacement. |
 | Identified NEO/4 applet rejecting undefined objects | Legacy `7F49`-only public object in the slot certificate location | Explicit nonstandard compatibility convention. Only `6A82`/`6A80` rejection plus PIV GET VERSION `1.x`, `3.x` or `4.x` enables it. While a certificate is installed it becomes the public representation; removal restores the template. Middleware may reject a template-only certificate location. |
-| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Retains the vendor mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`) seen in repository traces. Standard certificate objects hold certificates or are empty. No new arbitrary SafeNet identifiers are assumed writable. |
+| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated keys retain the vendor mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
 
 [Yubico documents undefined DataTags](https://docs.yubico.com/yesdk/users-manual/application-piv/piv-objects.html)
 and their approximate 3,052-byte per-object capacity. The supported public-key
@@ -72,6 +72,10 @@ recognized empty encodings remain valid absence states.
   (`metadata`, `stored_template`, or `certificate`). Native metadata wins even
   when another copy disagrees; stale material is withheld when metadata proves
   physical absence.
+- `PublicKeyRecovered`: the selected stored template was recovered from a
+  certificate. It remains useful for public-key reads and can be replaced by
+  a new certificate when independent slot evidence does not contradict it.
+  Previously stored templates without a recovery marker retain their meaning.
 - `PublicKeyError`: malformed objects, contradictions, authorization failures or
   transport errors, retained even if native metadata provides a key.
 - `PublicKeyConsistent`: native metadata confirmed the selected key without a
@@ -91,8 +95,8 @@ reported as a conflict. Attestation slot F9 uses its vendor metadata/certificate
 path rather than a nonexistent standard slot mapping.
 
 The CLI JSON exposes `key_state`, `managed_key_state`, `public_key_source`,
-`public_key_error` and `public_key_consistent`. Public-key export no longer maps
-every failure to "not found". Conflicts use `public-key-conflict` (exit 6), malformed
+`public_key_recovered`, `public_key_error` and `public_key_consistent`.
+Conflicts use `public-key-conflict` (exit 6), malformed
 objects `invalid-public-object` (exit 7), and partial mutations `partial-failure`
 (exit 7); authorization and transport failures keep their normal mappings.
 
@@ -124,27 +128,40 @@ ECDSA import, including the low-level `piv.Client.ImportKey` call, requires a
 complete, self-consistent Go `*ecdsa.PrivateKey`. Callers constructing keys
 manually must supply both public coordinates matching the private scalar.
 
-Certificate installation checks DER, public-key consistency and the native
-algorithm before writing. Native confirmation of an empty private-key slot refuses
-installation. A matching DER alone cannot suppress a conflicting inspection, and
-a certificate available only in a vendor mirror still requires standard-object
-installation. A matching SafeNet standard certificate is a no-op when the
-mirror is empty or holds only the canonical key template. If a partial migration
-left a certificate in the mirror, repeating the import rewrites that mirror
-even if the standard DER already matches. A mixed legacy standard object
-is also rewritten.
-Certificate removal recovers certificate-only public material before clearing it.
+Certificate installation checks DER against independent public-key evidence
+and any native algorithm before writing. Native confirmation of an empty
+private-key slot refuses installation. Complete YubiKey metadata allows
+installation of a matching certificate or deletion of an old certificate after
+external key replacement. Ordinary inspection continues to report stale
+public copies.
+
+An installed certificate alone supplies the public key until removal. Removal
+preserves that material with a provenance marker before clearing the certificate.
+On YubiKey standalone storage the marker is `piv-go:public-key:cert:1` in tag
+`81`. On the legacy shared-object path and in SafeNet mirrors tag `82`
+holds the marker followed by the algorithm byte. The public template, CertInfo,
+and error detection code retain their existing fields.
+A new certificate can supersede certificate-derived evidence. Existing unmarked
+templates and generated or imported keys still constrain certificate changes.
+
+A matching SafeNet standard certificate is a no-op when the mirror is empty
+or holds only an independent matching key template. Repeating installation
+can finish clearing a stale mirror certificate after a partial migration.
+Deletion can clear an invalid DER or GZIP payload in a recognized container
+when independent public-key evidence is available. Unreadable or unrecognized
+objects still stop the operation.
+
 SafeNet key deletion clears the standard and mirror public copies before
 changing private state. The vendor-only SafeNet `ResetSlot` refuses a slot whose
 standard object still contains a certificate or legacy template, or whose state
 cannot be read. Once the check passes, it clears the vendor mirror before the
 private state and reports partial or ambiguous writes by stage. Full key deletion
 includes the standard object.
-Malformed, inaccessible or contradictory evidence stops these operations before
-destructive writes. Without native metadata the consistency checks compare public
-copies only; they cannot detect an externally changed private key if all public
-copies still agree. Proving possession would require an active cryptographic
-operation, which passive inspection does not perform.
+Unrecognized or inaccessible objects and conflicts in independent key evidence
+stop these operations before destructive writes. Without native metadata,
+consistency checks compare public copies and can miss an externally changed
+private key when all copies agree. Proving possession requires an active
+cryptographic operation.
 
 Managed key and certificate mutations run within a card transaction so that
 ownership checks, private-key commands and public writes cannot interleave with
@@ -197,9 +214,9 @@ parseable, consistent certificate key. Standard CLI certificate export decodes
 CertInfo while the low-level client's raw-payload API remains unchanged.
 
 No read migrates or overwrites card data. Existing `7F49`-only objects and SafeNet
-mirror certificates remain readable. Installing/removing a matching certificate
-migrates its key to qualified standalone storage; generation/import replaces old
-records. On the legacy path, removing a certificate restores the old convention.
+mirror certificates remain readable. Certificate removal preserves the public key
+in qualified storage when it needs to survive independently of the certificate.
+Generation and import replace old records.
 `piv.Client.StoreGeneratedPublicKey` remains available for source compatibility,
 but is deprecated because it writes that nonstandard convention.
 

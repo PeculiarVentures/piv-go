@@ -175,50 +175,19 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if err != nil {
 			return err
 		}
-		description := inspection.describe()
-		if err := description.ValidateCertificateMutation(slot); err != nil {
-			return err
-		}
-
 		operation, standardStage := "install certificate", "write standard certificate"
-		key := certKey
-		var standardObject []byte
+		var standardObject, mirrorObject []byte
 		if certData == nil {
 			operation, standardStage = "remove certificate", "clear standard certificate"
-			if description.CertState == adapters.SlotStateAbsent {
-				return nil
-			}
-			key = description.PublicKey
-			if inspection.standard.CertState == adapters.SlotStatePresent || inspection.standard.PublicKey != nil {
-				standardObject = iso7816.EncodeTLV(0x53, nil)
-			}
+			standardObject, mirrorObject, err = inspection.certificateDeletionObjects(slot)
 		} else {
-			if err := description.ValidateCertificateKey(certKey); err != nil {
-				return err
-			}
-			matchingStandard := bytes.Equal(inspection.standard.CertDER, certData) &&
-				inspection.standard.PublicKeySource != adapters.PublicKeySourceStoredTemplate
-			if !matchingStandard {
-				standardObject = buildCertificateObject(certData)
-			} else if inspection.mirror.CertState == adapters.SlotStateAbsent && inspection.mirror.PublicKey == nil {
-				// An unchanged standard certificate may be the only public
-				// representation. Recover its key if it is later removed.
-				return nil
-			}
+			standardObject, mirrorObject, err = inspection.certificateInstallationObjects(slot, certData, certKey)
 		}
-		mirrorObject := iso7816.EncodeTLV(0x53, nil)
-		if key != nil {
-			algorithm, err := algorithmForPublicKey(key)
-			if err != nil {
-				return err
-			}
-			mirrorObject, err = encodePublicObject(algorithm, key)
-			if err != nil {
-				return err
-			}
+		if err != nil {
+			return err
 		}
 		writeStandard := standardObject != nil && !bytes.Equal(inspection.standardData, standardObject)
-		writeMirror := !bytes.Equal(inspection.mirrorData, mirrorObject)
+		writeMirror := mirrorObject != nil && !bytes.Equal(inspection.mirrorData, mirrorObject)
 		if !writeStandard && !writeMirror {
 			return nil
 		}
@@ -230,7 +199,10 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			return fmt.Errorf("authenticate management key: %w", err)
 		}
 
-		const mirrorStage = "preserve mirror public key"
+		mirrorStage := "preserve mirror public key"
+		if bytes.Equal(mirrorObject, iso7816.EncodeTLV(0x53, nil)) {
+			mirrorStage = "clear stale mirror public object"
+		}
 		var wrote bool
 		write := func(tag uint, object []byte, stage string) error {
 			if err := scoped.Client.PutData(tag, object); err != nil {
@@ -239,8 +211,9 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			wrote = true
 			return nil
 		}
-		// Preserve a sole mirror certificate until the replacement exists.
-		standardFirst := certData != nil && inspection.standard.CertState == adapters.SlotStateAbsent && inspection.mirror.CertState == adapters.SlotStatePresent
+		// Install the certificate before clearing any certificate-derived copy.
+		// Move independent standard templates to the mirror before replacing them.
+		standardFirst := certData != nil && !hasIndependentTemplate(inspection.standard)
 		if writeStandard && standardFirst {
 			if err := write(inspection.standardTag, standardObject, standardStage); err != nil {
 				return err
@@ -260,6 +233,125 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		return nil
 	})
 	return changed, err
+}
+
+func (s slotInspection) certificateInstallationObjects(slot piv.Slot, der []byte, key crypto.PublicKey) (standardObject, mirrorObject []byte, err error) {
+	if err := s.validateCertificateInstallation(slot, key); err != nil {
+		return nil, nil, err
+	}
+	if !bytes.Equal(s.standard.CertDER, der) || s.standard.PublicKeySource == adapters.PublicKeySourceStoredTemplate {
+		standardObject = buildCertificateObject(der)
+	}
+	switch {
+	case hasIndependentTemplate(s.mirror):
+		if s.mirror.CertState == adapters.SlotStatePresent {
+			mirrorObject, err = mirrorTemplateFromObject(s.mirrorData)
+		}
+	case hasIndependentTemplate(s.standard):
+		mirrorObject, err = mirrorTemplateFromObject(s.standardData)
+	case s.mirror.CertState == adapters.SlotStatePresent,
+		s.mirror.PublicKeyRecovered && !piv.PublicKeysEqual(s.mirror.PublicKey, key):
+		mirrorObject = iso7816.EncodeTLV(0x53, nil)
+	}
+	return standardObject, mirrorObject, err
+}
+
+func (s slotInspection) validateCertificateInstallation(slot piv.Slot, key crypto.PublicKey) error {
+	if err := errors.Join(s.standard.ValidateCertificateMutation(slot), s.mirror.ValidateCertificateMutation(slot)); err != nil {
+		return err
+	}
+	if _, err := algorithmForPublicKey(key); err != nil {
+		return err
+	}
+	if !hasIndependentTemplate(s.standard) && !hasIndependentTemplate(s.mirror) {
+		// Certificates and explicitly recovered templates are replaceable.
+		return nil
+	}
+	// Compare independent templates with the incoming key and any readable
+	// existing certificate. Recovered mirrors may be stale after a failed PUT.
+	if s.standard.PublicKeyRecovered {
+		s.standard.PublicKey = nil
+	}
+	if s.mirror.PublicKeyRecovered {
+		s.mirror.PublicKey = nil
+	}
+	description := s.describe()
+	if err := description.ValidateCertificateMutation(slot); err != nil {
+		return err
+	}
+	return description.ValidateCertificateKey(key)
+}
+
+func (s slotInspection) certificateDeletionObjects(slot piv.Slot) (standardObject, mirrorObject []byte, err error) {
+	if hasIndependentTemplate(s.standard) || hasIndependentTemplate(s.mirror) {
+		allowInvalidCertificateRemoval(&s.standard)
+		allowInvalidCertificateRemoval(&s.mirror)
+	}
+	description := s.describe()
+	if err := description.ValidateCertificateMutation(slot); err != nil {
+		return nil, nil, err
+	}
+	if description.CertState == adapters.SlotStateAbsent {
+		return nil, nil, nil
+	}
+	if s.standard.CertState == adapters.SlotStatePresent {
+		standardObject = iso7816.EncodeTLV(0x53, nil)
+	}
+	switch {
+	case hasIndependentTemplate(s.mirror):
+		if s.mirror.CertState == adapters.SlotStatePresent {
+			mirrorObject, err = mirrorTemplateFromObject(s.mirrorData)
+		}
+	case hasIndependentTemplate(s.standard) && standardObject != nil:
+		mirrorObject, err = mirrorTemplateFromObject(s.standardData)
+	case s.standard.PublicKeySource == adapters.PublicKeySourceStoredTemplate:
+		// A key-only standard object survives deletion of a mirror certificate.
+		mirrorObject = iso7816.EncodeTLV(0x53, nil)
+	case !s.mirror.PublicKeyRecovered:
+		algorithm, algorithmErr := algorithmForPublicKey(description.PublicKey)
+		if algorithmErr != nil {
+			return nil, nil, algorithmErr
+		}
+		mirrorObject, err = piv.EncodeRecoveredPublicKeyTemplateObject(algorithm, description.PublicKey)
+	}
+	return standardObject, mirrorObject, err
+}
+
+func allowInvalidCertificateRemoval(d *adapters.SlotDescription) {
+	if d.InvalidCertificatePayload && d.CertState == adapters.SlotStateError && d.KeyError == nil && d.KeyState != adapters.SlotStateError {
+		// A recognized, readable object has a tag-70 field to clear. The
+		// parser reported only its certificate decoding error for this copy.
+		d.PublicKeyError = nil
+		d.SetCertState(adapters.SlotStatePresent, nil)
+	}
+}
+
+func hasIndependentTemplate(d adapters.SlotDescription) bool {
+	return d.PublicKeySource == adapters.PublicKeySourceStoredTemplate && !d.PublicKeyRecovered && d.PublicKey != nil && d.KeyError == nil
+}
+
+// mirrorTemplateFromObject moves a previously validated template to the
+// SafeNet mirror while dropping certificate fields and keeping its key bytes.
+func mirrorTemplateFromObject(data []byte) ([]byte, error) {
+	outer, _, err := iso7816.ParseTLV(data)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := iso7816.ParseAllTLV(outer.Value)
+	if err != nil {
+		return nil, err
+	}
+	template := iso7816.FindTag(fields, 0x7F49)
+	if template == nil {
+		return nil, piv.ErrPublicKeyNotFound
+	}
+	object := iso7816.EncodeTLV(template.Tag, template.Value)
+	if algorithm := iso7816.FindTag(fields, 0x80); algorithm != nil {
+		object = append(object, iso7816.EncodeTLV(algorithm.Tag, algorithm.Value)...)
+	}
+	object = append(object, iso7816.EncodeTLV(0x71, []byte{0})...)
+	object = append(object, iso7816.EncodeTLV(0xFE, nil)...)
+	return iso7816.EncodeTLV(0x53, object), nil
 }
 
 func safeNetMutation(slot piv.Slot, operation, stage string, keyChanged bool, err error) error {

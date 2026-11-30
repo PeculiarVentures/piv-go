@@ -143,16 +143,30 @@ func parseCertificateObjectFields(data []byte) ([]*iso7816.TLV, error) {
 
 // ParsePublicKeyObject extracts a public key from a stored PIV data object.
 func ParsePublicKeyObject(data []byte) (crypto.PublicKey, error) {
-	return parsePublicKeyObject(data, false)
+	return parsePublicKeyObject(data, false, nil)
 }
 
 // ParseManagedPublicKeyObject extracts a key from a version-marked piv-go
 // standalone object. An empty 0x53 is treated as an absent public key.
 func ParseManagedPublicKeyObject(data []byte) (crypto.PublicKey, error) {
-	return parsePublicKeyObject(data, true)
+	return parsePublicKeyObject(data, true, nil)
 }
 
-func parsePublicKeyObject(data []byte, requireMarker bool) (publicKey crypto.PublicKey, parseErr error) {
+// ParsePublicKeyObjectWithProvenance also reports whether the object explicitly
+// marks the key as recovered from a certificate.
+func ParsePublicKeyObjectWithProvenance(data []byte) (key crypto.PublicKey, recovered bool, err error) {
+	key, err = parsePublicKeyObject(data, false, &recovered)
+	return key, err == nil && recovered, err
+}
+
+// ParseManagedPublicKeyObjectWithProvenance reports provenance for a marked
+// standalone key. Unmarked or foreign objects are rejected.
+func ParseManagedPublicKeyObjectWithProvenance(data []byte) (key crypto.PublicKey, recovered bool, err error) {
+	key, err = parsePublicKeyObject(data, true, &recovered)
+	return key, err == nil && recovered, err
+}
+
+func parsePublicKeyObject(data []byte, requireMarker bool, recovered *bool) (publicKey crypto.PublicKey, parseErr error) {
 	defer func() {
 		if parseErr != nil && !errors.Is(parseErr, ErrPublicKeyNotFound) {
 			parseErr = errors.Join(ErrMalformedPublicObject, parseErr)
@@ -177,8 +191,35 @@ func parsePublicKeyObject(data []byte, requireMarker bool) (publicKey crypto.Pub
 	}
 	marker := iso7816.FindTag(templateTLVs, 0x81)
 	managed := requireMarker || marker != nil
-	if managed && (marker == nil || string(marker.Value) != managedPublicKeyObjectMarker) {
-		return nil, fmt.Errorf("piv: missing or unsupported library public key object version")
+	certificateDerived := false
+	if managed {
+		if marker == nil {
+			return nil, fmt.Errorf("piv: missing library public key object version")
+		}
+		switch string(marker.Value) {
+		case managedPublicKeyObjectMarker:
+		case recoveredPublicKeyObjectMarker:
+			certificateDerived = true
+		default:
+			return nil, fmt.Errorf("piv: unsupported library public key object version")
+		}
+	}
+	recoveryMarker := iso7816.FindTag(templateTLVs, 0x82)
+	if recoveryMarker != nil {
+		info := iso7816.FindTag(templateTLVs, 0x71)
+		edc := iso7816.FindTag(templateTLVs, 0xFE)
+		marker := recoveryMarker.Value
+		if managed || len(marker) != len(recoveredPublicKeyObjectMarker)+1 ||
+			string(marker[:len(recoveredPublicKeyObjectMarker)]) != recoveredPublicKeyObjectMarker ||
+			len(templateTLVs) != 4 || iso7816.FindTag(templateTLVs, 0x7F49) == nil ||
+			info == nil || len(info.Value) != 1 || info.Value[0] != 0 ||
+			edc == nil || len(edc.Value) != 0 {
+			return nil, fmt.Errorf("piv: invalid recovered public key template object")
+		}
+		certificateDerived = true
+	}
+	if recovered != nil {
+		*recovered = certificateDerived
 	}
 	seen := map[uint]bool{}
 	for _, field := range templateTLVs {
@@ -187,7 +228,7 @@ func parsePublicKeyObject(data []byte, requireMarker bool) (publicKey crypto.Pub
 		}
 		seen[field.Tag] = true
 		switch field.Tag {
-		case 0x7F49, 0x80, 0x81:
+		case 0x7F49, 0x80, 0x81, 0x82:
 		case 0x70, 0x71, 0x72, 0xFE:
 			if managed {
 				return nil, fmt.Errorf("piv: unexpected library public key object tag %X", field.Tag)
@@ -223,14 +264,20 @@ func parsePublicKeyObject(data []byte, requireMarker bool) (publicKey crypto.Pub
 	if (seenInner[0x86] || seenInner[0x87] || seenInner[0x88]) && len(innerTLVs) != 1 {
 		return nil, fmt.Errorf("piv: ambiguous public key template")
 	}
+	var algorithmValue []byte
 	if algorithm != nil {
 		if len(algorithm.Value) != 1 {
 			return nil, fmt.Errorf("piv: invalid public object algorithm")
 		}
-		if _, isRSA := rsaModulusLength(algorithm.Value[0]); isRSA {
-			return parseStoredRSAPublicKey(innerTLVs, algorithm.Value[0])
+		algorithmValue = algorithm.Value
+	} else if recoveryMarker != nil {
+		algorithmValue = recoveryMarker.Value[len(recoveredPublicKeyObjectMarker):]
+	}
+	if len(algorithmValue) != 0 {
+		if _, isRSA := rsaModulusLength(algorithmValue[0]); isRSA {
+			return parseStoredRSAPublicKey(innerTLVs, algorithmValue[0])
 		}
-		return parseGeneratedPublicKey(algorithm.Value[0], iso7816.EncodeTLV(0x7F49, keyTLV.Value))
+		return parseGeneratedPublicKey(algorithmValue[0], iso7816.EncodeTLV(0x7F49, keyTLV.Value))
 	}
 
 	if pointTLV := iso7816.FindTag(innerTLVs, 0x86); pointTLV != nil {

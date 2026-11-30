@@ -81,6 +81,59 @@ func TestCertificateMutationsPropagateInspectionErrors(t *testing.T) {
 	}
 }
 
+func TestCertDeleteRevalidatesIndependentKeyForDamagedCertificate(t *testing.T) {
+	const env = "PIV_TEST_DAMAGED_CERT_MANAGEMENT_KEY"
+	t.Setenv(env, "01020304050607080102030405060708")
+	for _, tc := range []struct {
+		name       string
+		dryRun     bool
+		keyRemoved bool
+	}{
+		{name: "dry run", dryRun: true},
+		{name: "clear certificate only"},
+		{name: "key disappears during confirmation", keyRemoved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card, service, options := newCertificateMutationTestService(t, "YubiKey Test")
+			stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: certificateTestObject([]byte{0x30, 0x00})})
+			stubMatchingCertificateMetadata(t, card.Card, mustTestCertificate(t))
+			enqueueManagementAuthPair(card.Card, 1)
+			card.SetSuccessResponse(0xDB, nil)
+			if tc.keyRemoved {
+				options.NonInteractive = false
+				service.planner = NewOperationPlanner(mutationInput(func() string {
+					requireCompletedPreflight(t, card)
+					card.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+					return "yes\n"
+				}), io.Discard)
+			}
+			response, err := service.CertDelete(context.Background(), DeleteRequest{
+				Global: options, Slot: piv.SlotSignature, Yes: !tc.keyRemoved, DryRun: tc.dryRun, ManagementKey: SecretRequest{EnvVar: env},
+			})
+			changed := !tc.dryRun && !tc.keyRemoved
+			if tc.keyRemoved {
+				if !errors.Is(err, piv.ErrMalformedPublicObject) {
+					t.Fatalf("deletion without independent key = %v", err)
+				}
+			} else if result, ok := response.Result.(MutationResult); err != nil || !ok || result.Changed != changed || result.DryRun != tc.dryRun {
+				t.Fatalf("CertDelete = %+v, %v", response.Result, err)
+			}
+			reads, writes, auth := 2, 0, 0
+			if tc.dryRun {
+				reads = 1
+			}
+			if changed {
+				writes, auth = 1, 2
+			}
+			if countINS(card.TransmittedCommands, 0xDB) != writes || countINS(card.TransmittedCommands, 0x87) != auth || hasAPDU(card.Card, 0xF6) {
+				t.Fatal("unexpected APDUs while deleting damaged certificate")
+			}
+			requireYubiKeyCertificateInspection(t, card.Card, reads)
+			card.requireClosed(t, reads)
+		})
+	}
+}
+
 func TestCertImportChecksNativeKeyBeforeUnchangedResult(t *testing.T) {
 	cert := mustTestCertificate(t)
 	path := writeCertificateTestInput(t, cert)

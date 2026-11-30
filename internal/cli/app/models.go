@@ -170,6 +170,7 @@ type SlotView struct {
 	PublicKeyConsistent bool                     `json:"public_key_consistent"`
 	KeyAlgorithm        string                   `json:"key_algorithm,omitempty"`
 	PublicKeySource     adapters.PublicKeySource `json:"public_key_source,omitempty"`
+	PublicKeyRecovered  bool                     `json:"public_key_recovered,omitempty"`
 	CertPresent         bool                     `json:"cert_present"`
 	CertLabel           string                   `json:"cert_label,omitempty"`
 }

@@ -84,7 +84,8 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 var ErrCertificateAlgorithmUnsupported = errors.New("YubiKey slot does not support certificate import")
 
 func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, certData []byte, apply bool) (bool, error) {
-	if _, err := piv.ObjectIDForSlot(slot); err != nil {
+	standaloneTag, err := PublicKeyObjectID(slot)
+	if err != nil {
 		return false, err
 	}
 	var certKey crypto.PublicKey
@@ -97,60 +98,15 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 	}
 
 	var changed bool
-	err := session.WithTransaction(func(scoped *adapters.Session) error {
+	err = session.WithTransaction(func(scoped *adapters.Session) error {
 		metadata, metaErr := readSlotMetadata(scoped.Client, slot)
 		inspection, err := a.inspectSlot(scoped, slot, metadata, metaErr)
 		if err != nil {
 			return err
 		}
-		d := inspection.description
-		if err := d.ValidateCertificateMutation(slot); err != nil {
+		write, err := inspection.planCertificateWrite(metadata, metaErr, certData, certKey)
+		if err != nil || write == nil {
 			return err
-		}
-
-		key := d.PublicKey
-		operation := "remove certificate"
-		if certData == nil {
-			if d.CertState == adapters.SlotStateAbsent {
-				return nil
-			}
-		} else {
-			operation = "install certificate"
-			algorithm := metadata.Algorithm
-			if metaErr != nil {
-				algorithm, _ = piv.PublicKeyAlgorithm(d.PublicKey)
-			}
-			switch {
-			case algorithm == piv.AlgX25519:
-				return fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w", ErrCertificateAlgorithmUnsupported)
-			case piv.IsMLKEMAlgorithm(algorithm):
-				return fmt.Errorf("certificate import for algorithm %s: %w", adapters.NormalizeKeyAlgorithm(algorithm), ErrCertificateAlgorithmUnsupported)
-			}
-			if err := d.ValidateCertificateKey(certKey); err != nil {
-				return err
-			}
-			if metaErr == nil {
-				certAlgorithm, _ := piv.PublicKeyAlgorithm(certKey)
-				if certAlgorithm != metadata.Algorithm {
-					return fmt.Errorf("yubikey: certificate algorithm does not match slot metadata 0x%02X: %w", metadata.Algorithm, piv.ErrPublicKeyConflict)
-				}
-			}
-			if bytes.Equal(d.CertDER, certData) && inspection.standard.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
-				return nil
-			}
-			key = certKey
-		}
-		preserve := key != nil && d.PublicKeySource != adapters.PublicKeySourceMetadata && d.StandaloneKeyState != adapters.SlotStatePresent
-		var algorithm byte
-		if preserve {
-			algorithm, err = piv.PublicKeyAlgorithm(key)
-			if err != nil {
-				return err
-			}
-			// Both the standalone and legacy encoders use this key format.
-			if _, err := piv.EncodePublicKeyObject(algorithm, key); err != nil {
-				return err
-			}
 		}
 		if !apply {
 			changed = true
@@ -159,31 +115,213 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if err := scoped.AuthenticateManagementKey(a); err != nil {
 			return fmt.Errorf("authenticate management key: %w", err)
 		}
-		if preserve {
-			legacy, err := preservePublicKey(scoped, slot, algorithm, key)
-			if err != nil {
-				return mutationError(slot, operation, "preserve public key", false, err)
-			}
-			if legacy && certData == nil {
-				// On legacy applets a template replaces the shared certificate.
-				if err := storePublicKey(scoped.Client, 0, slot, algorithm, key); err != nil {
-					return mutationError(slot, operation, "write legacy public template", false, err)
-				}
-				changed = true
-				return nil
-			}
-		}
-		if certData != nil {
-			if err := scoped.Client.PutCertificate(slot, certData); err != nil {
-				return mutationError(slot, operation, "write certificate", false, err)
-			}
-		} else if err := scoped.Client.DeleteCertificate(slot); err != nil {
-			return mutationError(slot, operation, "clear certificate", false, err)
+		if err := write.apply(scoped.Client, slot, standaloneTag, inspection.standalone.PublicKey == nil, certData); err != nil {
+			return err
 		}
 		changed = true
 		return nil
 	})
 	return changed, err
+}
+
+type certificateWrite struct {
+	clearStandalone bool
+	keepCertificate bool
+	preserveData    []byte
+	preserveKey     crypto.PublicKey
+	algorithm       byte
+	recovered       bool
+}
+
+func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaErr error, certData []byte, certKey crypto.PublicKey) (*certificateWrite, error) {
+	d, standard, standalone := i.description, i.standard, i.standalone
+	removing := certData == nil
+	badPayload := removing && standard.InvalidCertificatePayload
+	if d.KeyState == adapters.SlotStateAbsent || removing && d.CertState == adapters.SlotStateAbsent {
+		if err := d.ValidateCertificateMutation(d.Slot); err != nil || removing {
+			return nil, err
+		}
+	}
+	if d.KeyError != nil || standard.KeyError != nil || standalone.PublicKeyError != nil ||
+		standard.CertError != nil && !badPayload {
+		return nil, d.ValidateCertificateMutation(d.Slot)
+	}
+
+	// The certificate being replaced or removed does not establish the slot
+	// key. Keep separate track of independently stored public material.
+	key := metadata.PublicKey
+	var templateKey crypto.PublicKey
+	if standard.PublicKeySource == adapters.PublicKeySourceStoredTemplate && !standard.PublicKeyRecovered {
+		templateKey = adapterslots.RefinePublicKeyAlgorithm(standard.PublicKey, metadata.Algorithm)
+		if key != nil && !piv.PublicKeysEqual(key, templateKey) {
+			return nil, piv.ErrPublicKeyConflict
+		}
+		if key == nil {
+			key = templateKey
+		}
+	}
+	write := &certificateWrite{}
+	if standalone.PublicKey != nil {
+		if key != nil && !piv.PublicKeysEqual(key, standalone.PublicKey) {
+			if metadata.PublicKey == nil && !standalone.PublicKeyRecovered {
+				return nil, piv.ErrPublicKeyConflict
+			}
+			write.clearStandalone = true
+		}
+		if key == nil && !standalone.PublicKeyRecovered {
+			key = standalone.PublicKey
+		} else if !standalone.PublicKeyRecovered && !write.clearStandalone {
+			algorithm, _ := piv.PublicKeyAlgorithm(standalone.PublicKey)
+			key = adapterslots.RefinePublicKeyAlgorithm(key, algorithm)
+		}
+	}
+	key = adapterslots.RefinePublicKeyAlgorithm(key, metadata.Algorithm)
+	algorithm, _ := piv.PublicKeyAlgorithm(key)
+	if key != nil && metaErr == nil && algorithm != metadata.Algorithm {
+		return nil, piv.ErrPublicKeyConflict
+	}
+	if metadata.PublicKey == nil && (errors.Is(standard.PublicKeyError, piv.ErrPublicKeyConflict) ||
+		key != nil && standard.PublicKeySource == adapters.PublicKeySourceCertificate && !piv.PublicKeysEqual(key, standard.PublicKey)) {
+		return nil, piv.ErrPublicKeyConflict
+	}
+	if badPayload && key == nil {
+		return nil, d.ValidateCertificateMutation(d.Slot)
+	}
+
+	if !removing {
+		d.PublicKey = key
+		if err := validateYubiKeyCertificateKey(d, metadata, metaErr, certKey); err != nil {
+			return nil, err
+		}
+		algorithm, _ := piv.PublicKeyAlgorithm(certKey)
+		key = adapterslots.RefinePublicKeyAlgorithm(key, algorithm)
+		if standalone.PublicKeyRecovered && !piv.PublicKeysEqual(standalone.PublicKey, certKey) {
+			write.clearStandalone = true
+		}
+		if bytes.Equal(standard.CertDER, certData) && standard.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
+			if !write.clearStandalone {
+				return nil, nil
+			}
+			write.keepCertificate = true
+		}
+	}
+
+	if metadata.PublicKey == nil && templateKey != nil && (standalone.PublicKey == nil || standalone.PublicKeyRecovered) {
+		// A standard template will be overwritten. Preserve it with its
+		// independent provenance, even if a recovered copy already agrees.
+		write.preserveKey = key
+		write.clearStandalone = false
+	} else if removing && key == nil && standard.PublicKeySource == adapters.PublicKeySourceCertificate {
+		algorithm, err := piv.PublicKeyAlgorithm(standard.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		if metaErr == nil && algorithm != metadata.Algorithm ||
+			standalone.PublicKeyRecovered && !piv.PublicKeysEqual(standalone.PublicKey, standard.PublicKey) {
+			return nil, piv.ErrPublicKeyConflict
+		}
+		if standalone.PublicKey == nil {
+			write.preserveKey = standard.PublicKey
+			write.recovered = true
+		}
+	}
+	if write.preserveKey != nil {
+		if err := write.encodePreservedKey(); err != nil {
+			return nil, err
+		}
+	}
+	return write, nil
+}
+
+func validateYubiKeyCertificateKey(d adapters.SlotDescription, metadata yubiKeySlotMetadata, metaErr error, certKey crypto.PublicKey) error {
+	algorithm := metadata.Algorithm
+	if metaErr != nil {
+		algorithm, _ = piv.PublicKeyAlgorithm(d.PublicKey)
+	}
+	switch {
+	case algorithm == piv.AlgX25519:
+		return fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w", ErrCertificateAlgorithmUnsupported)
+	case piv.IsMLKEMAlgorithm(algorithm):
+		return fmt.Errorf("certificate import for algorithm %s: %w", adapters.NormalizeKeyAlgorithm(algorithm), ErrCertificateAlgorithmUnsupported)
+	}
+	if err := d.ValidateCertificateKey(certKey); err != nil {
+		return err
+	}
+	if metaErr == nil {
+		certAlgorithm, _ := piv.PublicKeyAlgorithm(certKey)
+		if certAlgorithm != metadata.Algorithm {
+			return fmt.Errorf("yubikey: certificate algorithm does not match slot metadata 0x%02X: %w", metadata.Algorithm, piv.ErrPublicKeyConflict)
+		}
+	}
+	return nil
+}
+
+func (w *certificateWrite) encodePreservedKey() error {
+	var err error
+	w.algorithm, err = piv.PublicKeyAlgorithm(w.preserveKey)
+	if err != nil {
+		return err
+	}
+	encode := piv.EncodePublicKeyObject
+	if w.recovered {
+		encode = piv.EncodeRecoveredPublicKeyObject
+	}
+	w.preserveData, err = encode(w.algorithm, w.preserveKey)
+	return err
+}
+
+func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag uint, allowLegacy bool, certData []byte) error {
+	operation := "remove certificate"
+	if certData != nil {
+		operation = "install certificate"
+	}
+	if w.preserveData != nil {
+		if err := client.PutData(standaloneTag, w.preserveData); err != nil {
+			if !allowLegacy || !legacyStorage(client, err) {
+				return mutationError(slot, operation, "preserve public key", false, err)
+			}
+			if certData == nil {
+				// On legacy applets a template replaces the shared certificate.
+				if err := w.writeLegacyTemplate(client, slot); err != nil {
+					return mutationError(slot, operation, "write legacy public template", false, err)
+				}
+				return nil
+			}
+		}
+	}
+	// Clear a superseded copy before changing the certificate so a failed
+	// clear cannot leave a new certificate paired with the old public key.
+	if w.clearStandalone {
+		if err := client.PutData(standaloneTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			return mutationError(slot, operation, "clear stale standalone public key", false, err)
+		}
+	}
+	if w.keepCertificate {
+		return nil
+	}
+	if certData != nil {
+		if err := client.PutCertificate(slot, certData); err != nil {
+			return mutationError(slot, operation, "write certificate", false, err)
+		}
+	} else if err := client.DeleteCertificate(slot); err != nil {
+		return mutationError(slot, operation, "clear certificate", false, err)
+	}
+	return nil
+}
+
+func (w certificateWrite) writeLegacyTemplate(client *piv.Client, slot piv.Slot) error {
+	if !w.recovered {
+		return storePublicKey(client, 0, slot, w.algorithm, w.preserveKey)
+	}
+	data, err := piv.EncodeRecoveredPublicKeyTemplateObject(w.algorithm, w.preserveKey)
+	if err != nil {
+		return err
+	}
+	tag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		return err
+	}
+	return client.PutData(tag, data)
 }
 
 var _ adapters.CertificateMutationAdapter = (*Adapter)(nil)

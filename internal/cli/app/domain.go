@@ -226,6 +226,7 @@ func describeSlot(runtime *adapters.Runtime, slot piv.Slot) (SlotView, error) {
 		PublicKeyConsistent: description.PublicKeyConsistent,
 		KeyAlgorithm:        description.KeyAlgorithm,
 		PublicKeySource:     description.PublicKeySource,
+		PublicKeyRecovered:  description.PublicKeyRecovered,
 		CertPresent:         description.CertPresent,
 		CertLabel:           description.CertLabel,
 	}, nil

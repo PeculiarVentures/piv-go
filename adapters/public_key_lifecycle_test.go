@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -135,6 +136,10 @@ func newLifecycleCard(t *testing.T, native, neo, fusion bool) *lifecycleCard {
 			if err := s.writeError[tag]; err != nil {
 				return nil, err
 			}
+			if s.fusion && tag == 0xFF900C && fields[1].Tag == 0x7F48 && len(fields[1].Value) == 0 {
+				s.key = nil // SafeNet Signature private-key clear.
+				return success(nil)
+			}
 			if fields[1].Tag == 0x53 && len(fields[1].Value) != 0 && s.persistError != nil {
 				return nil, s.persistError
 			}
@@ -197,6 +202,23 @@ func (s *lifecycleCard) session() *adapters.Session {
 	return adapters.NewSession(piv.NewClient(s.card), adapters.WithManagementCredentials(algorithm, key))
 }
 
+func (s *lifecycleCard) requireNoCommands(t *testing.T, start int, forbidden ...byte) {
+	t.Helper()
+	for _, command := range s.card.TransmittedCommands[start:] {
+		if slices.Contains(forbidden, command[1]) {
+			t.Fatalf("unexpected command after certificate operation: %02X", command[1])
+		}
+	}
+}
+
+func (s *lifecycleCard) requirePrivateKeyUnchanged(t *testing.T, start int, key *ecdsa.PrivateKey) {
+	t.Helper()
+	s.requireNoCommands(t, start, 0x47, 0xFE, 0xF6) // GENERATE, IMPORT, MOVE
+	if s.key == nil || !s.key.Equal(key) {
+		t.Fatal("certificate operation changed the private key")
+	}
+}
+
 func TestManagedPublicKeyLifecycle(t *testing.T) {
 	for _, profile := range []struct {
 		name                string
@@ -251,6 +273,11 @@ func TestManagedPublicKeyLifecycle(t *testing.T) {
 			}
 			key := generate()
 			check(key)
+			before := len(s.card.TransmittedCommands)
+			if err := adapter.PutCertificate(s.session(), slot, lifecycleCert(t, lifecycleKey(t))); !errors.Is(err, piv.ErrPublicKeyConflict) {
+				t.Fatalf("mismatched certificate for a generated key: %v", err)
+			}
+			s.requireNoCommands(t, before, 0x87, 0xDB)
 			cert := lifecycleCert(t, s.key)
 			if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
 				t.Fatal(err)
@@ -291,35 +318,44 @@ func TestManagedPublicKeyLifecycle(t *testing.T) {
 	}
 }
 
-func TestPublicKeyConflictsAndMutationPrevalidation(t *testing.T) {
+func TestManagedCertificateOnlyRecoveryCanBeReplaced(t *testing.T) {
 	for _, profile := range []struct {
 		name           string
 		native, fusion bool
 	}{
-		{"YubiKey without metadata", false, false},
+		{"YubiKey 5.2.7 without metadata", false, false},
 		{"YubiKey metadata without public key", true, false},
 		{"SafeNet Fusion", false, true},
 	} {
 		t.Run(profile.name, func(t *testing.T) {
+			const slot = piv.SlotSignature
 			s := newLifecycleCard(t, profile.native, false, profile.fusion)
-			s.key = lifecycleKey(t)
+			s.omitNativePublic = profile.native
+			actual, unrelated := lifecycleKey(t), lifecycleKey(t)
+			s.key = actual
 			var adapter adapters.CertificateAdapter = yubikey.NewAdapter()
+			standalone, _ := yubikey.PublicKeyObjectID(slot)
 			if profile.fusion {
 				adapter = safenet.NewAdapter()
+				standalone = 0xFFF30A // SafeNet Signature mirror
+			} else if !profile.native {
+				s.pivVersion = []byte{5, 2, 7}
 			}
-			slot := piv.SlotSignature
 			standard, _ := piv.ObjectIDForSlot(slot)
-			cert := lifecycleCert(t, s.key)
-			if err := s.session().Client.PutCertificate(slot, cert); err != nil {
+			checkStandaloneEmpty := func() {
+				t.Helper()
+				if object := s.objects[standalone]; len(object) != 0 && !bytes.Equal(object, iso7816.EncodeTLV(0x53, nil)) {
+					t.Fatalf("unexpected standalone copy: %X", object)
+				}
+			}
+			cert := lifecycleCert(t, unrelated)
+			if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
 				t.Fatal(err)
 			}
-			if len(s.objects) != 1 || len(s.objects[standard]) == 0 {
-				t.Fatalf("expected the standard object to be the only stored representation: %v", s.objects)
-			}
-			s.omitNativePublic = profile.native
+			checkStandaloneEmpty()
 			inspector := adapter.(adapters.SlotInspector)
 			d, err := inspector.DescribeSlot(s.session(), slot)
-			if err != nil || d.PublicKeyError != nil || d.PublicKeySource != adapters.PublicKeySourceCertificate {
+			if err != nil || d.PublicKeyError != nil || d.PublicKeySource != adapters.PublicKeySourceCertificate || !piv.PublicKeysEqual(d.PublicKey, &unrelated.PublicKey) {
 				t.Fatalf("expected certificate-only state, got %+v, error %v", d, err)
 			}
 			if profile.native {
@@ -342,59 +378,87 @@ func TestPublicKeyConflictsAndMutationPrevalidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			d, err = inspector.DescribeSlot(s.session(), slot)
-			if err != nil || d.PublicKeyError != nil || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate || d.CertState != adapters.SlotStateAbsent {
-				t.Fatalf("expected stored public key after certificate deletion, got %+v, error %v", d, err)
+			if err != nil || d.PublicKeyError != nil || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate || !d.PublicKeyRecovered || d.CertState != adapters.SlotStateAbsent {
+				t.Fatalf("expected recovered public key after certificate deletion, got %+v, error %v", d, err)
 			}
-			expectedSPKI, err := x509.MarshalPKIXPublicKey(&s.key.PublicKey)
-			if err != nil {
+			if got, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(got, &unrelated.PublicKey) {
+				t.Fatalf("recovered public key after reconnect = %v, %v", got, err)
+			}
+			matching := lifecycleCert(t, actual)
+			if err := adapter.PutCertificate(s.session(), slot, matching); err != nil {
 				t.Fatal(err)
 			}
-			reconnectedKey, err := adapter.ReadPublicKey(s.session(), slot)
-			if err != nil {
+			checkStandaloneEmpty()
+			if got, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(got, &actual.PublicKey) {
+				t.Fatalf("replacement public key after reconnect = %v, %v", got, err)
+			}
+			if got, err := adapter.ReadCertificate(s.session(), slot); err != nil || !bytes.Equal(got, matching) {
+				t.Fatalf("replacement certificate after reconnect = %X, %v", got, err)
+			}
+			if err := adapter.DeleteCertificate(s.session(), slot); err != nil {
 				t.Fatal(err)
 			}
-			gotSPKI, err := x509.MarshalPKIXPublicKey(reconnectedKey)
-			if err != nil || !bytes.Equal(gotSPKI, expectedSPKI) {
-				t.Fatalf("certificate-only recovery returned the wrong public key after reconnect: %v", err)
+			if got, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(got, &actual.PublicKey) {
+				t.Fatalf("recovered replacement key after reconnect = %v, %v", got, err)
 			}
-			s.omitNativePublic = false
-			wrong := lifecycleKey(t)
-			badCert := lifecycleCert(t, wrong)
-			before := len(s.card.TransmittedCommands)
-			if err := adapter.PutCertificate(s.session(), slot, badCert); !errors.Is(err, piv.ErrPublicKeyConflict) {
-				t.Fatalf("mismatched certificate: %v", err)
-			}
-			for _, command := range s.card.TransmittedCommands[before:] {
-				if command[1] == 0xDB || command[1] == 0x87 {
-					t.Fatal("prevalidation mutated/authenticated card")
-				}
-			}
-			if err := s.session().Client.PutCertificate(slot, badCert); err != nil {
-				t.Fatal(err)
-			} // external tool
-			d, err = inspector.DescribeSlot(s.session(), slot)
-			if err != nil || !errors.Is(d.PublicKeyError, piv.ErrPublicKeyConflict) {
-				t.Fatalf("conflict hidden: %+v %v", d, err)
-			}
-			if profile.native && (!piv.PublicKeysEqual(d.PublicKey, &s.key.PublicKey) || d.PublicKeySource != adapters.PublicKeySourceMetadata) {
-				t.Fatal("native metadata must win")
-			}
-			if _, err := adapter.ReadPublicKey(s.session(), slot); !errors.Is(err, piv.ErrPublicKeyConflict) {
-				t.Fatalf("read hid conflict: %v", err)
-			}
-			before = len(s.card.TransmittedCommands)
-			if err := adapter.DeleteCertificate(s.session(), slot); !errors.Is(err, piv.ErrPublicKeyConflict) {
-				t.Fatal(err)
-			}
-			for _, c := range s.card.TransmittedCommands[before:] {
-				if c[1] == 0xDB {
-					t.Fatal("deleted conflicting certificate")
-				}
-			}
+			s.requirePrivateKeyUnchanged(t, 0, actual)
 			s.readError[standard] = errors.New("card disconnected")
 			if _, err := adapter.ReadPublicKey(s.session(), slot); !errors.Is(err, s.readError[standard]) {
 				t.Fatalf("read error hidden: %v", err)
 			}
+		})
+	}
+}
+
+func TestYubiKeyCertificateRepairsAfterExternalRegeneration(t *testing.T) {
+	const slot = piv.SlotSignature
+	for _, remove := range []bool{false, true} {
+		name := "replace stale certificate"
+		if remove {
+			name = "delete stale certificate"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newLifecycleCard(t, true, false, false)
+			adapter := yubikey.NewAdapter()
+			s.key = lifecycleKey(t)
+			stale := lifecycleCert(t, s.key)
+			if err := adapter.PutCertificate(s.session(), slot, stale); err != nil {
+				t.Fatal(err)
+			}
+			actual := lifecycleKey(t)
+			s.key = actual // External regeneration leaves the previous certificate on card.
+			if d, err := adapter.DescribeSlot(s.session(), slot); err != nil || !errors.Is(d.PublicKeyError, piv.ErrPublicKeyConflict) ||
+				d.PublicKeySource != adapters.PublicKeySourceMetadata || !piv.PublicKeysEqual(d.PublicKey, &actual.PublicKey) {
+				t.Fatalf("stale certificate conflicted with native metadata: %+v, %v", d, err)
+			}
+			if _, err := adapter.ReadPublicKey(s.session(), slot); !errors.Is(err, piv.ErrPublicKeyConflict) {
+				t.Fatalf("public key read did not surface the stale certificate: %v", err)
+			}
+			before := len(s.card.TransmittedCommands)
+			if err := adapter.PutCertificate(s.session(), slot, stale); !errors.Is(err, piv.ErrPublicKeyConflict) {
+				t.Fatalf("reinstalling the stale certificate = %v", err)
+			}
+			s.requireNoCommands(t, before, 0x87, 0xDB)
+			if remove {
+				if err := adapter.DeleteCertificate(s.session(), slot); err != nil {
+					t.Fatal(err)
+				}
+				if der, err := adapter.ReadCertificate(s.session(), slot); der != nil || !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
+					t.Fatalf("certificate read after stale delete = %X, %v", der, err)
+				}
+			} else {
+				matching := lifecycleCert(t, actual)
+				if err := adapter.PutCertificate(s.session(), slot, matching); err != nil {
+					t.Fatal(err)
+				}
+				if der, err := adapter.ReadCertificate(s.session(), slot); err != nil || !bytes.Equal(der, matching) {
+					t.Fatalf("certificate read after replacement = %X, %v", der, err)
+				}
+			}
+			if key, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(key, &actual.PublicKey) {
+				t.Fatalf("public key after repair = %v, %v", key, err)
+			}
+			s.requirePrivateKeyUnchanged(t, before, actual)
 		})
 	}
 }

@@ -28,6 +28,7 @@ func (a *Adapter) DescribeSlot(session *adapters.Session, slot piv.Slot) (adapte
 type slotInspection struct {
 	description adapters.SlotDescription
 	standard    adapters.SlotDescription
+	standalone  adapters.SlotDescription
 }
 
 func validateReadableSlot(slot piv.Slot) error {
@@ -59,6 +60,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		description.CertSource = certSource
 	}
 	standard := description
+	var standalone adapters.SlotDescription
 	if slot != SlotAttestation {
 		tag, err := PublicKeyObjectID(slot)
 		if err != nil {
@@ -72,7 +74,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 			isMetadataUnsupported(readErr) && (metadata.PublicKey != nil || isNotFound(metaErr)) {
 			readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 		}
-		standalone := adapterslots.DescribeStandaloneDataObject(data, readErr)
+		standalone = adapterslots.DescribeStandaloneDataObject(data, readErr)
 		description.StandaloneKeyState = standalone.ManagedKeyState
 		description.StandaloneKeyError = standalone.PublicKeyError
 		description = adapterslots.MergePublicObjects(description, standalone)
@@ -89,6 +91,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		description.PublicKeyConsistent = description.PublicKeyError == nil
 		description.PublicKey = metadata.PublicKey
 		description.PublicKeySource = adapters.PublicKeySourceMetadata
+		description.PublicKeyRecovered = false
 		description.KeyAlgorithm = adapterslots.PublicKeyAlgorithmName(metadata.PublicKey)
 	case metaErr == nil:
 		// A successful slot metadata response establishes a key even when
@@ -114,6 +117,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		}
 		description.PublicKey = nil
 		description.PublicKeySource = ""
+		description.PublicKeyRecovered = false
 		description.KeyAlgorithm = "-"
 	default:
 		if metadataUnsupported {
@@ -140,7 +144,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		session.Observe(adapters.LogLevelDebug, a, "describe-slot", "GET METADATA is unsupported; public storage cannot establish private-key presence for %s", slot)
 	}
 
-	return slotInspection{description: description, standard: standard}, nil
+	return slotInspection{description: description, standard: standard, standalone: standalone}, nil
 }
 
 // isNotFound reports a definitive empty-slot status from GET_METADATA:

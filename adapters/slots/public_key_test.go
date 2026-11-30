@@ -59,6 +59,28 @@ func TestDescribeCompressedCertificateUsesDecodedKeyAndDER(t *testing.T) {
 	}
 }
 
+func TestInvalidCertificatePayloadRequiresRecognizedObject(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		err  error
+		want bool
+	}{
+		{"invalid DER", certificateObject([]byte{0x30, 0}, 0), nil, true},
+		{"invalid GZIP", certificateObject([]byte{0x30, 0}, 1), nil, true},
+		{"unknown CertInfo", certificateObject([]byte{0x30, 0}, 2), nil, false},
+		{"ambiguous TLV", []byte{0x53, 2, 0x70}, nil, false},
+		{"access failure", nil, iso7816.StatusError(iso7816.SwSecurityNotSatisfied), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := DescribeDataObject(tc.data, tc.err)
+			if d.CertState != adapters.SlotStateError || d.InvalidCertificatePayload != tc.want {
+				t.Fatalf("state=%s, invalid payload=%t, error=%v", d.CertState, d.InvalidCertificatePayload, d.CertError)
+			}
+		})
+	}
+}
+
 func TestStandaloneCertificateEvidenceDoesNotMerge(t *testing.T) {
 	der, public := testCertificate(t)
 	matchingKey, err := piv.EncodePublicKeyObject(piv.AlgECCP256, public)
