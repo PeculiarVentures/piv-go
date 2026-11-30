@@ -198,6 +198,13 @@ func safeNetDeletionReadObject(t *testing.T, client *piv.Client, tag uint) []byt
 	if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
 		return nil
 	}
+	// Fusion also reports 6A80 for a missing object at these four tags.
+	switch tag {
+	case piv.ObjectCertPIVAuth, piv.ObjectCertDigitalSig, 0xFFF305, 0xFFF30A:
+		if iso7816.IsStatus(err, iso7816.SwWrongData) {
+			return nil
+		}
+	}
 	if err != nil {
 		t.Fatalf("read object %06X: %v", tag, err)
 	}
