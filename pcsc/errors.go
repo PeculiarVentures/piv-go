@@ -1,6 +1,18 @@
 package pcsc
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+var (
+	// ErrCardRetired indicates that the connection no longer accepts new operations.
+	ErrCardRetired = errors.New("pcsc: card connection is retired")
+	// ErrNoTransaction indicates that End was called on a live card without an active transaction.
+	ErrNoTransaction = errors.New("pcsc: no active card transaction")
+	// ErrContextReleased indicates that release of the context has been requested.
+	ErrContextReleased = errors.New("pcsc: context release requested")
+)
 
 // Error represents a PC/SC transport error.
 type Error struct {
