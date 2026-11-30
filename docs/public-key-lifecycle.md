@@ -237,7 +237,7 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | Family/firmware | Emulator coverage | New lifecycle hardware qualification |
 | --- | --- | --- |
 | YubiKey NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata, rejected undefined objects and legacy fallback | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
-| YubiKey 4, modeled PIV version 4.2.8 | No metadata; protected standalone path | Pending; use legacy fallback only on confirmed object rejection |
+| YubiKey 4, PIV applet and device firmware 4.2.8 | No metadata and protected standalone storage | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
 | YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
 | YubiKey 5, modeled version 5.4.3 | Native metadata, stored-copy conflict checks | Pending |
 | YubiKey 5, modeled version 5.7.4 and preview firmware | P-256 lifecycle with 5.7.4; separate opaque/PQC encoding and capacity tests | Pending; the P-256 lifecycle test is not a full algorithm/firmware matrix, and PQC behavior is vendor-specific |
@@ -258,6 +258,22 @@ recovered the public key from the certificate after reconnecting. Managed
 certificate removal restored `5FFF9C` with the same key, and a fresh signature
 verified after another reconnect. Key deletion returned the expected
 unsupported-operation error, leaving both objects unchanged and the key usable.
+
+### YubiKey 4 hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed over PC/SC on a YubiKey 4
+with device firmware and PIV applet version `4.2.8`, using revision
+`09df3a9`. In slot `9C`, the test verified P-256 key generation, replacement
+and import, certificate installation and removal, and signatures after
+reconnects. `yubico-piv-tool` 2.7.3 exported the installed standard certificate
+with an exact DER match.
+
+GET METADATA returned `6D00`. The card accepted the standalone record at
+`5FFF9C`. A certificate-only test cleared that record, then verified a
+signature against the key recovered from the certificate after reconnecting.
+Managed certificate removal restored the same public key to `5FFF9C` and a
+fresh signature verified after another reconnect. The adapter rejected
+private-key deletion as unsupported, leaving both public objects unchanged.
 
 ### Running hardware qualification
 
