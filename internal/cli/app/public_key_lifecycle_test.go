@@ -36,6 +36,19 @@ func TestPublicKeyLifecycleErrorMapping(t *testing.T) {
 	}
 }
 
+func TestCertificateRecoveredKeyConflictHint(t *testing.T) {
+	mapper := &ErrorMapper{}
+	recovered := mapper.Map(adapters.ErrCertificateRecoveredKeyConflict)
+	if recovered.Code != "public-key-conflict" || recovered.ExitCode != 6 ||
+		!strings.Contains(recovered.Hint, "if the current certificate belongs to the slot key") ||
+		!strings.Contains(recovered.Hint, "reimport it into the same slot") {
+		t.Fatalf("unexpected recovery hint: %+v", recovered)
+	}
+	if generic := mapper.Map(piv.ErrPublicKeyConflict); strings.Contains(generic.Hint, "reimport") {
+		t.Fatalf("generic conflict suggests reimport: %+v", generic)
+	}
+}
+
 func TestCertificateMutationsPropagateInspectionErrors(t *testing.T) {
 	disconnected := errors.New("disconnected test card")
 	for _, tc := range []struct {

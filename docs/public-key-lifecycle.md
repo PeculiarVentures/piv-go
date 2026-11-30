@@ -139,10 +139,13 @@ An installed certificate alone supplies the public key until removal. Removal
 preserves that material with a provenance marker before clearing the certificate.
 On YubiKey standalone storage the marker is `piv-go:public-key:cert:1` in tag
 `81`. On the legacy shared-object path and in SafeNet mirrors tag `82`
-holds the marker followed by the algorithm byte. The public template, CertInfo,
-and error detection code retain their existing fields.
+holds the marker followed by the algorithm byte. These objects use the field
+order `7F49 82 71 FE`, with the error detection code last.
 A new certificate can supersede certificate-derived evidence. Existing unmarked
 templates and generated or imported keys still constrain certificate changes.
+If deletion reports a conflict with a recovered record, confirm that the
+current certificate belongs to the slot key, then export and reimport that
+certificate into the same slot before retrying deletion.
 
 A matching SafeNet standard certificate is a no-op when the mirror is empty
 or holds only an independent matching key template. Repeating installation
@@ -411,7 +414,10 @@ go test -count=1 -tags hardware ./integration -run '^TestPublicKeyLifecycle$' -v
 
 For SafeNet use `PIV_TEST_ADAPTER=safenet`, the hardware serial as hexadecimal,
 and the actual management algorithm/key (normally AES-128, `08`). Its serial
-is checked in the transaction before each mutation. Model and firmware labels
+is checked in the transaction before each mutation. The SafeNet run also
+clears the test key's generated mirror with its certificate installed, then
+removes the certificate and checks the recovered mirror's field order and
+the original key's signature after reconnecting. Model and firmware labels
 are recorded as supplied and must be independently inventoried. YubiKey inventory
 uses reader-bound `ykman info` and verifies the expected serial in each mutation
 transaction, including NEO through the PIV/OTP fallback and PIV restore. `PIV_TEST_PIV_TOOL` can select the YubiKey reader

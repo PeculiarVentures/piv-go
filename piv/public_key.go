@@ -95,10 +95,10 @@ func EncodeRecoveredPublicKeyTemplateObject(algorithm byte, publicKey crypto.Pub
 	if err != nil {
 		return nil, err
 	}
-	data := append(template, iso7816.EncodeTLV(0x71, []byte{0})...)
-	data = append(data, iso7816.EncodeTLV(0xFE, nil)...)
 	marker := append([]byte(recoveredPublicKeyObjectMarker), algorithm)
-	data = append(data, iso7816.EncodeTLV(0x82, marker)...)
+	data := append(template, iso7816.EncodeTLV(0x82, marker)...)
+	data = append(data, iso7816.EncodeTLV(0x71, []byte{0})...)
+	data = append(data, iso7816.EncodeTLV(0xFE, nil)...)
 	return iso7816.EncodeTLV(0x53, data), nil
 }
 

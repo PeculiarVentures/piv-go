@@ -8,6 +8,11 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// ErrCertificateRecoveredKeyConflict reports a certificate deletion refused
+// because a replaceable key recovered from a prior certificate differs from
+// the slot's current certificate.
+var ErrCertificateRecoveredKeyConflict = fmt.Errorf("current certificate conflicts with a recovered public key: %w", piv.ErrPublicKeyConflict)
+
 // ValidateCertificateMutation reports whether the described slot state is
 // consistent enough to consider a certificate change. Adapters independently
 // inspect the current card before writing.

@@ -86,7 +86,11 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 		return newCLIError("partial-failure", partial.Error(), "inspect the slot before retrying; public storage may already have changed", 7, err)
 	}
 	if errors.Is(err, piv.ErrPublicKeyConflict) {
-		return newCLIError("public-key-conflict", "the slot contains conflicting public key material", "inspect the native key metadata, stored public key and certificate", 6, err)
+		hint := "inspect the native key metadata, stored public key and certificate"
+		if errors.Is(err, adapters.ErrCertificateRecoveredKeyConflict) {
+			hint = "if the current certificate belongs to the slot key, export and reimport it into the same slot, then retry certificate deletion"
+		}
+		return newCLIError("public-key-conflict", "the slot contains conflicting public key material", hint, 6, err)
 	}
 	if errors.Is(err, piv.ErrMalformedPublicObject) {
 		return newCLIError("invalid-public-object", "the slot contains malformed public data", "inspect the slot data objects before replacing them", 7, err)

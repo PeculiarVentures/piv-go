@@ -385,6 +385,15 @@ func TestManagedCertificateOnlyRecoveryCanBeReplaced(t *testing.T) {
 				t.Fatalf("recovered public key after reconnect = %v, %v", got, err)
 			}
 			matching := lifecycleCert(t, actual)
+			// External middleware can install a certificate while leaving the
+			// older certificate-derived template in place.
+			s.objects[standard] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, matching))
+			start := len(s.card.TransmittedCommands)
+			if err := adapter.DeleteCertificate(s.session(), slot); !errors.Is(err, adapters.ErrCertificateRecoveredKeyConflict) ||
+				!errors.Is(err, piv.ErrPublicKeyConflict) {
+				t.Fatalf("deletion failed without recovered-key conflict detail: %v", err)
+			}
+			s.requireNoCommands(t, start, 0x87, 0xDB)
 			if err := adapter.PutCertificate(s.session(), slot, matching); err != nil {
 				t.Fatal(err)
 			}

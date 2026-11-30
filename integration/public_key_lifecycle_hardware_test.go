@@ -23,6 +23,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/pcsc"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -211,4 +212,88 @@ func TestPublicKeyLifecycle(t *testing.T) {
 	} else {
 		t.Log("private key import is unsupported by this adapter")
 	}
+	if fusionAdapter, ok := adapter.(*safenet.Adapter); ok {
+		template.SerialNumber = big.NewInt(30)
+		recoveryDER, err := x509.CreateCertificate(rand.Reader, template, template, generated, issuer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSafeNetCertificateOnlyRecovery(t, fusionAdapter, withSession, slot, generated, recoveryDER)
+		check("SafeNet certificate-only recovery", generated)
+		t.Log("SafeNet certificate-only recovery verified after reconnect")
+	}
+}
+
+func checkSafeNetCertificateOnlyRecovery(t *testing.T, adapter *safenet.Adapter, withSession func(func(*adapters.Session)), slot piv.Slot, key crypto.PublicKey, der []byte) {
+	t.Helper()
+	mirrorTag := map[piv.Slot]uint{
+		piv.SlotAuthentication: 0xFFF305,
+		piv.SlotSignature:      0xFFF30A,
+		piv.SlotKeyManagement:  0xFFF30B,
+		piv.SlotCardAuth:       0xFFF301,
+	}[slot]
+	if mirrorTag == 0 {
+		t.Fatalf("no SafeNet mirror for slot %s", slot)
+	}
+	withSession(func(s *adapters.Session) {
+		if err := adapter.PutCertificate(s, slot, der); err != nil {
+			t.Fatalf("install certificate for recovery check: %v", err)
+		}
+		stored, err := s.Client.GetData(mirrorTag)
+		if err != nil {
+			t.Fatalf("read generated key from mirror before clearing: %v", err)
+		}
+		got, recovered, err := piv.ParsePublicKeyObjectWithProvenance(stored)
+		if err != nil || recovered || !piv.PublicKeysEqual(got, key) {
+			t.Fatalf("refusing to clear a mirror that does not hold the generated key: %v", err)
+		}
+		if err := s.AuthenticateManagementKey(adapter); err != nil {
+			t.Fatalf("authenticate before clearing the generated test mirror: %v", err)
+		}
+		if err := s.Client.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			t.Fatalf("clear generated test mirror: %v", err)
+		}
+	})
+	withSession(func(s *adapters.Session) {
+		d, err := adapter.DescribeSlot(s, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ValidateCertificateMutation(slot); err != nil {
+			t.Fatal(err)
+		}
+		if d.PublicKeySource != adapters.PublicKeySourceCertificate || d.CertSource != adapters.CertificateSourceStandard ||
+			d.PublicKeyRecovered || !bytes.Equal(d.CertDER, der) || !piv.PublicKeysEqual(d.PublicKey, key) {
+			t.Fatal("standard certificate is not the sole source of the expected public key")
+		}
+		if err := adapter.DeleteCertificate(s, slot); err != nil {
+			t.Fatalf("delete certificate and recover its public key: %v", err)
+		}
+	})
+	withSession(func(s *adapters.Session) {
+		d, err := adapter.DescribeSlot(s, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ValidateCertificateMutation(slot); err != nil {
+			t.Fatal(err)
+		}
+		if d.CertState != adapters.SlotStateAbsent || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate ||
+			!d.PublicKeyRecovered || !piv.PublicKeysEqual(d.PublicKey, key) {
+			t.Fatal("certificate and recovered mirror state differ from expectations after reconnect")
+		}
+		stored, err := s.Client.GetData(mirrorTag)
+		if err != nil {
+			t.Fatalf("read recovered mirror %06X after reconnect: %v", mirrorTag, err)
+		}
+		outer, rest, err := iso7816.ParseTLV(stored)
+		if err != nil || len(rest) != 0 || outer.Tag != 0x53 {
+			t.Fatalf("invalid recovered mirror envelope: %v", err)
+		}
+		fields, err := iso7816.ParseAllTLV(outer.Value)
+		if err != nil || len(fields) != 4 || fields[0].Tag != 0x7F49 || fields[1].Tag != 0x82 ||
+			fields[2].Tag != 0x71 || fields[3].Tag != 0xFE {
+			t.Fatalf("recovered mirror %06X does not contain 7F49, 82, 71 and FE in order: %v", mirrorTag, err)
+		}
+	})
 }

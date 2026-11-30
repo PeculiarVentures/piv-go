@@ -165,6 +165,42 @@ func TestRecoveredPublicKeyObjectProvenance(t *testing.T) {
 	}
 }
 
+func TestRecoveredPublicKeyTemplateKeepsErrorDetectionCodeLast(t *testing.T) {
+	curve := elliptic.P256()
+	key := &ecdsa.PublicKey{Curve: curve, X: curve.Params().Gx, Y: curve.Params().Gy}
+	object, err := EncodeRecoveredPublicKeyTemplateObject(AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer, rest, err := iso7816.ParseTLV(object)
+	if err != nil || len(rest) != 0 || outer.Tag != 0x53 {
+		t.Fatalf("invalid recovered object envelope: %v", err)
+	}
+	fields, err := iso7816.ParseAllTLV(outer.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []uint{0x7F49, 0x82, 0x71, 0xFE}
+	if len(fields) != len(want) {
+		t.Fatalf("expected %d fields, got %d", len(want), len(fields))
+	}
+	for i, tag := range want {
+		if fields[i].Tag != tag {
+			t.Fatalf("field %d: expected %X, got %X", i, tag, fields[i].Tag)
+		}
+	}
+
+	// Draft revisions put the recovery marker after FE.
+	var previous []byte
+	for _, i := range []int{0, 2, 3, 1} {
+		previous = append(previous, iso7816.EncodeTLV(fields[i].Tag, fields[i].Value)...)
+	}
+	got, recovered, err := ParsePublicKeyObjectWithProvenance(iso7816.EncodeTLV(0x53, previous))
+	if err != nil || !recovered || !PublicKeysEqual(got, key) {
+		t.Fatalf("previous field order lost the recovered key: %v", err)
+	}
+}
+
 func TestPublicKeyObjectUsesNominalRSAModulusWidth(t *testing.T) {
 	for _, tc := range []struct {
 		algorithm byte

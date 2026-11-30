@@ -289,6 +289,10 @@ func (s slotInspection) certificateDeletionObjects(slot piv.Slot) (standardObjec
 	}
 	description := s.describe()
 	if err := description.ValidateCertificateMutation(slot); err != nil {
+		if errors.Is(err, piv.ErrPublicKeyConflict) && s.standard.PublicKeyError == nil && s.mirror.PublicKeyError == nil &&
+			s.standard.PublicKeySource == adapters.PublicKeySourceCertificate && s.mirror.PublicKeyRecovered {
+			return nil, nil, adapters.ErrCertificateRecoveredKeyConflict
+		}
 		return nil, nil, err
 	}
 	if description.CertState == adapters.SlotStateAbsent {

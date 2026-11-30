@@ -70,6 +70,8 @@ func preservePIVSelection(card Card) (bool, error) {
 // WithTransaction serializes transaction scopes on this client and runs fn
 // with a scoped client. Calls on the scoped client reuse the transaction.
 // Use the scoped client for all commands in fn and finish them before fn returns.
+// Calling a method that acquires the original client's lock from fn can
+// deadlock because the transaction holds that lock until fn returns.
 // The callback controls applet selection and manages its own cancellation.
 // Context always controls waiting for the client lock. Canceling an in-flight
 // transport acquisition requires support from the underlying card.

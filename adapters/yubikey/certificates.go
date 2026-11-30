@@ -216,9 +216,11 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 		if err != nil {
 			return nil, err
 		}
-		if metaErr == nil && algorithm != metadata.Algorithm ||
-			standalone.PublicKeyRecovered && !piv.PublicKeysEqual(standalone.PublicKey, standard.PublicKey) {
+		if metaErr == nil && algorithm != metadata.Algorithm {
 			return nil, piv.ErrPublicKeyConflict
+		}
+		if standalone.PublicKeyRecovered && !piv.PublicKeysEqual(standalone.PublicKey, standard.PublicKey) {
+			return nil, adapters.ErrCertificateRecoveredKeyConflict
 		}
 		if standalone.PublicKey == nil {
 			write.preserveKey = standard.PublicKey
