@@ -103,20 +103,14 @@ func (c *Context) Connect(reader string) (*Card, error) {
 // Release retires the context and its connections. When they are idle, it
 // disconnects the cards and releases the context before returning any cleanup
 // errors. In-flight native calls and active transactions defer cleanup. Use
-// WaitReleased to obtain the result after deferred cleanup. Another Release
-// retries a failed native release if the context handle may still be live.
+// WaitReleased to obtain the result after deferred cleanup. Native release is
+// attempted once. Later calls return the stored result after it completes.
 func (c *Context) Release() error {
 	state := c.state
 	state.mu.Lock()
 	if state.releaseRequested {
-		result := state.releaseResult
-		if result.retryable {
-			state.releaseResult = newCleanupResult()
-			state.mu.Unlock()
-			return state.releaseNative()
-		}
-		// While an attempt is running, result.err is nil.
-		err := result.err
+		// While release is pending, the result error is nil.
+		err := state.releaseResult.err
 		state.mu.Unlock()
 		return err
 	}
@@ -152,8 +146,8 @@ func (c *Context) Release() error {
 }
 
 // WaitReleased waits for cleanup requested by Release and returns its result.
-// It observes the cleanup attempt current when it is called, or the first
-// attempt if none has been requested. The context limits only the wait.
+// It can start waiting before release is requested. The context limits only
+// the wait.
 func (c *Context) WaitReleased(ctx context.Context) error {
 	state := c.state
 	state.mu.Lock()
@@ -199,7 +193,7 @@ func (c *contextState) cardClosed(card *cardState, nativeErr error) error {
 	if card.lateEndErr != nil {
 		err = errors.Join(card.lateEndErr, err)
 	}
-	retryable := !c.releaseRequested && mayStillOwnHandle(nativeErr)
+	retryable := !c.releaseRequested && nativeErr != nil && !errors.Is(nativeErr, scard.ErrInvalidHandle)
 	card.disconnecting = false
 	card.closeResult.complete(err, retryable)
 	if !retryable {
@@ -231,15 +225,13 @@ func (c *contextState) releaseNative() error {
 	if nativeErr != nil {
 		releaseErr = wrapError("release context", nativeErr)
 	}
-	retryable := mayStillOwnHandle(nativeErr)
 	c.mu.Lock()
 	if len(c.cardCleanupErrs) != 0 {
 		releaseErr = errors.Join(append(c.cardCleanupErrs, releaseErr)...)
-	}
-	if !retryable {
 		c.cardCleanupErrs = nil
 	}
-	c.releaseResult.complete(releaseErr, retryable)
+	// PC/SC Lite can discard the local context even if release returns an error.
+	c.releaseResult.complete(releaseErr, false)
 	c.mu.Unlock()
 	return releaseErr
 }

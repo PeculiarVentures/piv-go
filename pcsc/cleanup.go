@@ -1,11 +1,6 @@
 package pcsc
 
-import (
-	"context"
-	"errors"
-
-	"github.com/ebfe/scard"
-)
+import "context"
 
 // Each cleanup attempt publishes its own result so waiters keep observing the
 // same attempt when another caller requests a retry.
@@ -41,8 +36,4 @@ func (r *cleanupResult) wait(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func mayStillOwnHandle(err error) bool {
-	return err != nil && !errors.Is(err, scard.ErrInvalidHandle)
 }

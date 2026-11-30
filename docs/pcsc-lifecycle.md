@@ -52,22 +52,25 @@ was requested, its Disconnect must finish first. If it fails, both the Connect
 result and the context cleanup result include that error.
 
 A deferred return acknowledges the cleanup request. Use
-`card.WaitClosed(ctx)` or `resource.WaitReleased(ctx)` to wait for the current
-attempt and read its result. A wait started before cleanup is requested
-observes the first attempt. The wait context limits the wait only. A blocked
-middleware call or a transaction whose owner never calls End can delay
-cleanup indefinitely. If ending a late transaction fails, the card cleanup
-result includes that error. If the card is cleaned up during context shutdown,
-the context cleanup result includes it as well.
+`card.WaitClosed(ctx)` for the current card cleanup attempt and
+`resource.WaitReleased(ctx)` for context cleanup. A wait started before
+cleanup is requested observes the first attempt. The context limits the wait.
+A blocked middleware call or a transaction whose owner never calls End can
+delay cleanup indefinitely. If ending a late transaction fails, the card
+cleanup result includes that error. If the card is cleaned up during context
+shutdown, the context cleanup result includes it as well.
 
-Successful native cleanup and `SCARD_E_INVALID_HANDLE` are terminal. The latter
+For Disconnect, success and `SCARD_E_INVALID_HANDLE` are terminal. The latter
 is still reported as an error. After another Disconnect error, the context
 retains the retired card. Another Close can retry Disconnect while the context
-is live. Release attempts Disconnect once for a card with a previously failed
-attempt and calls native Release even if one or more Disconnect attempts fail.
-Another Release can retry a failed native release while its result leaves the
-handle's state uncertain. The retry starts a new attempt for subsequent
-waiters. Concurrent requests share any attempt already in progress.
+is live. The retry starts a new attempt for subsequent waiters. Concurrent
+requests share any attempt already in progress. Release attempts Disconnect
+once for a card with a previously failed attempt and calls native Release
+even if one or more Disconnect attempts fail.
+
+Native Release is attempted once because PC/SC Lite can discard the local
+context even after a communication error. Once cleanup completes, subsequent
+calls to Release or WaitReleased return the original cleanup result.
 
 ## Lifecycle errors
 

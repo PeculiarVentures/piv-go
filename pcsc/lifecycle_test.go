@@ -71,6 +71,9 @@ func TestReleaseCompletesIdleCardCleanupBeforeReturning(t *testing.T) {
 		if again := resource.WaitReleased(t.Context()); again != err {
 			t.Fatalf("WaitReleased = %v, want the original result %v", again, err)
 		}
+		if again := resource.Release(); again != err {
+			t.Fatalf("repeated Release = %v, want the original result %v", again, err)
+		}
 		if err := first.Close(); !errors.Is(err, firstErr) {
 			t.Errorf("first Close = %v, want %v", err, firstErr)
 		}
@@ -356,40 +359,44 @@ func TestReleaseCleansUpAfterFailedDisconnect(t *testing.T) {
 	}
 }
 
-func TestReleaseRetriesNativeContextUntilTerminalResult(t *testing.T) {
+func TestReleasePreservesNativeFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		events := make(chan string, 10)
-		releaseErr := errors.New("native release failed")
-		native := &testContextHandle{events: events, releaseErr: releaseErr}
+		native := &testContextHandle{
+			events:        events,
+			finishRelease: make(chan struct{}),
+			releaseErr:    scard.ErrCommError,
+		}
 		resource := newTestContext(native)
-		if err := resource.Release(); !errors.Is(err, releaseErr) {
-			t.Fatalf("Release = %v, want %v", err, releaseErr)
-		}
+		copied := *resource
+		released := runAsync(resource.Release)
 		requireEvents(t, events, "release")
-		if err := resource.WaitReleased(t.Context()); !errors.Is(err, releaseErr) {
-			t.Fatalf("WaitReleased = %v, want %v", err, releaseErr)
+		if err := copied.Release(); err != nil {
+			t.Fatalf("Release while native Release is running = %v", err)
 		}
-		native.finishRelease = make(chan struct{})
-		native.releaseErr = scard.ErrInvalidHandle
-		retry := runAsync(resource.Release)
-		requireEvents(t, events, "release")
-		if err := resource.Release(); err != nil {
-			t.Fatalf("Release while retrying = %v", err)
-		}
-		if _, err := resource.Connect("test reader"); !errors.Is(err, ErrContextReleased) {
-			t.Fatalf("Connect while retrying = %v, want ErrContextReleased", err)
-		}
-		waited := runAsync(func() error { return resource.WaitReleased(t.Context()) })
+		waited := runAsync(func() error { return copied.WaitReleased(t.Context()) })
 		synctest.Wait()
 		if len(waited) != 0 {
-			t.Fatal("WaitReleased returned before the retry finished")
+			t.Fatal("WaitReleased returned before native Release completed")
 		}
 		requireNoEvents(t, events)
 		close(native.finishRelease)
-		for _, err := range []error{waitFor(t, retry), waitFor(t, waited), resource.Release()} {
-			if !errors.Is(err, scard.ErrInvalidHandle) {
-				t.Fatalf("Release result = %v, want terminal invalid handle error", err)
-			}
+
+		first := waitFor(t, released)
+		if !errors.Is(first, scard.ErrCommError) {
+			t.Fatalf("Release = %v, want communication error", first)
+		}
+		if err := waitFor(t, waited); err != first {
+			t.Fatalf("WaitReleased = %v, want original result %v", err, first)
+		}
+
+		// PC/SC Lite drops the local context even after a communication error.
+		native.releaseErr = scard.ErrInvalidHandle
+		if err := copied.Release(); err != first {
+			t.Errorf("repeated Release = %v, want original result %v", err, first)
+		}
+		if err := resource.WaitReleased(t.Context()); err != first {
+			t.Errorf("WaitReleased after repeated Release = %v, want original result %v", err, first)
 		}
 		requireNoEvents(t, events)
 	})
