@@ -56,6 +56,7 @@ func TestP384NEORejectsBeforeManagementAndMutation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := emulator.NewCard()
+			card.SetSuccessResponse(0xFD, []byte{1, 0, 4})
 			card.SetSuccessResponse(0xA4, nil)
 			card.SetSuccessResponse(0x03, []byte{3, 4, 1, 0, 0, 0})
 			err := tc.call(NewAdapter(), card)
@@ -64,7 +65,7 @@ func TestP384NEORejectsBeforeManagementAndMutation(t *testing.T) {
 			}
 			assertOTPSelectAndPIVRestore(t, card)
 			for _, raw := range card.TransmittedCommands {
-				if len(raw) < 2 || raw[1] != 0xA4 && raw[1] != 0x03 {
+				if len(raw) < 2 || raw[1] != 0xFD && raw[1] != 0xA4 && raw[1] != 0x03 {
 					t.Fatalf("preflight sent authentication or mutation APDU: %X", raw)
 				}
 			}
@@ -109,8 +110,10 @@ func TestP384FallsBackToCardWhenOTPStatusUnavailable(t *testing.T) {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetResponse(0x03, nil, uint16(iso7816.SwInsNotSupported))
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	enqueueManagementAuth(card)
 	card.SetResponse(0x47, nil, uint16(iso7816.SwWrongData))
+	card.SetSuccessResponse(0xDB, nil)
 	_, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(card), piv.SlotSignature, piv.AlgECCP384, 0, 0)
 	if !iso7816.IsStatus(err, iso7816.SwWrongData) || findCommand(card, 0x47) == nil {
 		t.Fatalf("unavailable OTP status must let GENERATE decide, got %v", err)
@@ -121,8 +124,10 @@ func TestP384PreviewContinuesToCard(t *testing.T) {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetSuccessResponse(0x03, []byte{0, 0, 1, 0, 0, 0})
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	enqueueManagementAuth(card)
 	card.SetResponse(0x47, nil, uint16(iso7816.SwWrongData))
+	card.SetSuccessResponse(0xDB, nil)
 	_, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(card), piv.SlotSignature, piv.AlgECCP384, 0, 0)
 	if !iso7816.IsStatus(err, iso7816.SwWrongData) || findCommand(card, 0x47) == nil {
 		t.Fatalf("preview status must let GENERATE decide, got %v", err)
@@ -131,6 +136,7 @@ func TestP384PreviewContinuesToCard(t *testing.T) {
 
 func TestP384StopsOnPIVRestoreFailure(t *testing.T) {
 	card := emulator.NewCard()
+	card.EnqueueResponse(0xA4, nil, iso7816.SwSuccess) // initial PIV SELECT
 	card.EnqueueResponse(0xA4, nil, uint16(iso7816.SwSuccess))
 	card.EnqueueResponse(0xA4, nil, uint16(iso7816.SwFileNotFound))
 	card.SetSuccessResponse(0x03, []byte{5, 7, 0, 0, 0, 0})
@@ -225,6 +231,7 @@ func TestOTPStatusVersionRestoreFailureDiscardsData(t *testing.T) {
 
 func TestDeleteKeyStopsWhenPIVRestoreFails(t *testing.T) {
 	card := emulator.NewCard()
+	card.EnqueueResponse(0xA4, nil, iso7816.SwSuccess) // initial PIV SELECT
 	card.EnqueueResponse(0xA4, nil, uint16(iso7816.SwSuccess))
 	card.EnqueueResponse(0xA4, nil, uint16(iso7816.SwFileNotFound))
 	card.SetSuccessResponse(0x03, []byte{5, 7, 0, 0, 0, 0})

@@ -4,17 +4,63 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rsa"
 	"fmt"
+	"math/big"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-// PrepareGenerateKey runs the SafeNet-specific pre-generation sequence.
+// GenerateKey provides the complete managed lifecycle and reports failures
+// after preparation or a lost generation response as partial mutations.
+func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte) (crypto.PublicKey, error) {
+	if pinPolicy != 0 || touchPolicy != 0 {
+		return nil, fmt.Errorf("SafeNet does not support PIN/touch policies")
+	}
+	var key crypto.PublicKey
+	err := session.WithTransaction(func(session *adapters.Session) error {
+		var err error
+		key, err = a.generateKey(session, slot, algorithm)
+		return err
+	})
+	return key, err
+}
+
+func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
+	if err := a.PrepareGenerateKey(session, slot, algorithm); err != nil {
+		return nil, err
+	}
+	key, err := session.Client.GenerateKeyPair(slot, algorithm)
+	if err != nil {
+		return nil, safeNetMutation(slot, "generate key", "generate command", writeMayHaveChangedCard(err), err)
+	}
+	if err := a.FinalizeGenerateKey(session, slot, algorithm, key); err != nil {
+		return key, err
+	}
+	return key, nil
+}
+
+// PrepareGenerateKey runs the SafeNet-specific pre-generation sequence. Hold
+// the same Session.WithTransaction scope through generation and finalization.
 func (a *Adapter) PrepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
+	if err := requireSessionClient(session); err != nil {
+		return err
+	}
+	generationTag, err := generationObjectTag(slot)
+	if err != nil {
+		return err
+	}
+	mirrorTag, err := mirrorObjectTag(slot)
+	if err != nil {
+		return err
+	}
+	switch algorithm {
+	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
+	default:
+		return fmt.Errorf("unsupported SafeNet generation algorithm %02X", algorithm)
+	}
 	if err := session.AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate management key: %w", err)
 	}
@@ -27,16 +73,32 @@ func (a *Adapter) PrepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	if err := readMetadata(session.Client, slot); err != nil {
 		return err
 	}
-	if algorithm == piv.AlgECCP256 {
-		if err := loadECCP256Parameters(session.Client, slot, algorithm); err != nil {
+	parametersLoaded := algorithm == piv.AlgECCP256
+	if parametersLoaded {
+		if err := loadECCP256Parameters(session.Client, slot, generationTag, algorithm); err != nil {
 			return err
 		}
+	}
+	if err := session.Client.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		return safeNetWriteError(slot, "generate key", "clear previous mirror", parametersLoaded, err)
+	}
+	if err := session.Client.DeleteCertificate(slot); err != nil {
+		return safeNetMutation(slot, "generate key", "clear previous certificate", false, err)
 	}
 	return nil
 }
 
-// FinalizeGenerateKey stores the generated key metadata in SafeNet-specific and standard objects.
-func (a *Adapter) FinalizeGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, publicKey crypto.PublicKey) error {
+// FinalizeGenerateKey stores and verifies the new mirror after generation. Use
+// the transaction-scoped session that performed preparation and generation.
+func (a *Adapter) FinalizeGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, publicKey crypto.PublicKey) (finalErr error) {
+	if err := requireSessionClient(session); err != nil {
+		return err
+	}
+	defer func() {
+		if finalErr != nil {
+			finalErr = safeNetMutation(slot, "generate key", "finalize public storage", true, finalErr)
+		}
+	}()
 	privateTag, err := mirrorObjectTag(slot)
 	if err != nil {
 		return fmt.Errorf("resolve SafeNet mirror object for slot %s: %w", slot, err)
@@ -64,16 +126,6 @@ func (a *Adapter) FinalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 		return fmt.Errorf("verify SafeNet generation metadata for slot %s: %w", slot, err)
 	}
 
-	present, err := a.hasStandardPublicKeyObject(session.Client, slot)
-	if err != nil {
-		return err
-	}
-	if !present {
-		if err := session.Client.StoreGeneratedPublicKey(slot, algorithm, publicKey); err != nil {
-			return fmt.Errorf("store standard generated public key for slot %s: %w", slot, err)
-		}
-	}
-
 	stored, err := session.Client.GetData(privateTag)
 	if err != nil {
 		return fmt.Errorf("verify SafeNet mirror object for slot %s: %w", slot, err)
@@ -83,28 +135,6 @@ func (a *Adapter) FinalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 	}
 
 	return nil
-}
-
-func (a *Adapter) hasStandardPublicKeyObject(client *piv.Client, slot piv.Slot) (bool, error) {
-	tag, err := piv.ObjectIDForSlot(slot)
-	if err != nil {
-		return false, err
-	}
-	data, err := client.GetData(tag)
-	if err != nil {
-		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwWrongData) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-
-	if _, err := piv.ParsePublicKeyObject(data); err == nil {
-		return true, nil
-	}
-	if _, err := piv.ParseCertificateObject(data); err == nil {
-		return false, fmt.Errorf("standard slot object %s already contains a certificate", slot)
-	}
-	return false, fmt.Errorf("standard slot object %s contains unsupported data", slot)
 }
 
 func verifyGenerationMetadata(data []byte, algorithm byte) error {
@@ -142,47 +172,54 @@ func verifyGenerationMetadata(data []byte, algorithm byte) error {
 
 // DeleteKey clears SafeNet vendor objects and the associated public data object for the slot.
 func (a *Adapter) DeleteKey(session *adapters.Session, slot piv.Slot) error {
-	if err := session.AuthenticateManagementKey(a); err != nil {
-		return fmt.Errorf("authenticate management key: %w", err)
-	}
+	return session.WithTransaction(func(session *adapters.Session) error {
+		return a.deleteKey(session, slot)
+	})
+}
 
+func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot) error {
 	vendorTag, err := generationObjectTag(slot)
 	if err != nil {
 		return err
 	}
-	if err := session.Client.PutData(vendorTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
-		return fmt.Errorf("clear SafeNet 7F48 for slot %s: %w", slot, err)
-	}
-	if err := session.Client.PutData(vendorTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
-		return fmt.Errorf("clear SafeNet 7F49 for slot %s: %w", slot, err)
-	}
-
-	if privateTag, err := mirrorObjectTag(slot); err == nil {
-		if err := session.Client.PutData(privateTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return fmt.Errorf("clear SafeNet mirror object for slot %s: %w", slot, err)
-		}
-	}
-
-	dataTag, err := piv.ObjectIDForSlot(slot)
+	mirrorTag, err := mirrorObjectTag(slot)
 	if err != nil {
 		return err
 	}
-	if err := session.Client.PutData(dataTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-		return fmt.Errorf("clear standard slot object for slot %s: %w", slot, err)
+	standardTag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		return err
+	}
+	if err := session.AuthenticateManagementKey(a); err != nil {
+		return fmt.Errorf("authenticate management key: %w", err)
+	}
+	const operation = "delete key"
+	empty := iso7816.EncodeTLV(0x53, nil)
+	if err := session.Client.PutData(standardTag, empty); err != nil {
+		return safeNetWriteError(slot, operation, "clear standard slot object", false, err)
+	}
+	return clearManagedVendorSlot(session.Client, slot, vendorTag, mirrorTag, operation, true)
+}
+
+func clearManagedVendorSlot(client *piv.Client, slot piv.Slot, vendorTag, mirrorTag uint, operation string, priorMutation bool) error {
+	if err := client.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		return safeNetWriteError(slot, operation, "clear mirror public object", priorMutation, err)
+	}
+	if err := client.PutData(vendorTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
+		return safeNetMutation(slot, operation, "clear private key", writeMayHaveChangedCard(err), err)
+	}
+	if err := client.PutData(vendorTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
+		return safeNetMutation(slot, operation, "clear generation public object", true, err)
 	}
 	return nil
 }
 
-func loadECCP256Parameters(client *piv.Client, slot piv.Slot, algorithm byte) error {
-	tag, err := generationObjectTag(slot)
-	if err != nil {
-		return err
-	}
-	for _, parameter := range eccP256Parameters {
+func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
+	for index, parameter := range eccP256Parameters {
 		inner := iso7816.EncodeTLV(0x80, []byte{algorithm})
 		inner = append(inner, iso7816.EncodeTLV(parameter.tag, parameter.value)...)
 		if err := client.PutData(tag, iso7816.EncodeTLV(0x7F49, inner)); err != nil {
-			return fmt.Errorf("prepare SafeNet ECC parameters for slot %s: %w", slot, err)
+			return safeNetWriteError(slot, "generate key", "load ECC parameters", index > 0, err)
 		}
 	}
 	return nil
@@ -211,6 +248,13 @@ func (a *Adapter) resetSlot(client *piv.Client, slot piv.Slot) error {
 }
 
 func encodePublicObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
+	actual, err := algorithmForPublicKey(publicKey)
+	if err != nil {
+		return nil, err
+	}
+	if actual != algorithm {
+		return nil, fmt.Errorf("SafeNet public key algorithm mismatch")
+	}
 	template, err := encodePublicKeyTemplate(algorithm, publicKey)
 	if err != nil {
 		return nil, err
@@ -229,7 +273,7 @@ func encodePublicKeyTemplate(algorithm byte, publicKey crypto.PublicKey) ([]byte
 			return nil, fmt.Errorf("expected RSA public key, got %T", publicKey)
 		}
 		template := iso7816.EncodeTLV(0x81, rsaKey.N.Bytes())
-		template = append(template, iso7816.EncodeTLV(0x82, bigIntBytes(rsaKey.E))...)
+		template = append(template, iso7816.EncodeTLV(0x82, big.NewInt(int64(rsaKey.E)).Bytes())...)
 		return iso7816.EncodeTLV(0x7F49, template), nil
 	case piv.AlgECCP256, piv.AlgECCP384:
 		ecdsaKey, ok := publicKey.(*ecdsa.PublicKey)
@@ -247,26 +291,13 @@ func encodePublicKeyTemplate(algorithm byte, publicKey crypto.PublicKey) ([]byte
 }
 
 func algorithmForPublicKey(publicKey crypto.PublicKey) (byte, error) {
-	switch key := publicKey.(type) {
-	case *ecdsa.PublicKey:
-		switch key.Curve {
-		case elliptic.P256():
-			return piv.AlgECCP256, nil
-		case elliptic.P384():
-			return piv.AlgECCP384, nil
-		default:
-			return 0, fmt.Errorf("unsupported ECDSA curve")
-		}
-	case *rsa.PublicKey:
-		if key.N.BitLen() <= 1024 {
-			return piv.AlgRSA1024, nil
-		}
-		return piv.AlgRSA2048, nil
-	default:
-		return 0, fmt.Errorf("unsupported public key type %T", publicKey)
+	algorithm, err := piv.PublicKeyAlgorithm(publicKey)
+	if err != nil {
+		return 0, err
 	}
-}
-
-func bigIntBytes(value int) []byte {
-	return []byte{byte(value >> 16), byte(value >> 8), byte(value)}
+	switch algorithm {
+	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
+		return algorithm, nil
+	}
+	return 0, fmt.Errorf("unsupported SafeNet public key algorithm %02X", algorithm)
 }

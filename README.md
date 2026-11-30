@@ -23,6 +23,7 @@ The repository is intended for developers and operators who need to inspect toke
 Additional public documentation:
 
 - [docs/architecture.md](docs/architecture.md)
+- [docs/public-key-lifecycle.md](docs/public-key-lifecycle.md)
 - [docs/CLI.md](docs/CLI.md)
 - [docs/signing.md](docs/signing.md)
 
@@ -208,9 +209,17 @@ The CLI's existing unknown-state guard also refuses `key delete` on cards
 whose private-key presence cannot be established from metadata. A saved public
 template alone does not authorize that operation.
 
-YubiKey generation and import still save a public template for later reads.
-Installing a certificate replaces that template in the shared slot object.
-Changing a private key through another tool can leave a saved template stale.
+Managed generation/import invalidates old public copies and certificates before
+replacing a key. Certificate installation/removal preserves its public component
+through the selected adapter. The CLI requires an adapter that implements the
+requested managed key operation. Standard mode and unmatched readers retain
+standard PIV inspection and certificate commands. SafeNet Fusion supports
+managed generation and has no managed key import capability.
+`ManagedKeyState` distinguishes saved logical
+records from physical key state; `PublicKeyError` exposes contradictory or
+unreadable evidence even when metadata provides the key. See
+[public-key lifecycle and compatibility](docs/public-key-lifecycle.md) for storage
+formats, legacy limitations, partial-failure handling and hardware qualification.
 On YubiKey NEO, unsupported `GET METADATA` permits public-object and PIN status
 fallbacks. PUK retries can remain unknown, while management-key retries are
 unlimited. Real metadata read or parse failures are returned as errors.

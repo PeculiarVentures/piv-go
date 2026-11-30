@@ -35,3 +35,11 @@ For a real token workflow, the typical sequence is:
 4. Run standard or vendor-specific operations through the `piv` client and adapters.
 
 The repository also contains emulator-backed tests so that core flows can be validated without physical hardware, but the emulator does not promise exact parity with every token family or firmware revision.
+
+Managed public-key persistence belongs to the vendor adapters. Slot inspection
+shares one parser/merge contract for physical key state, logical managed records,
+public material and consistency errors. Adapters read related objects in one
+transaction and inspect the current card state before each mutation. The CLI
+keeps confirmation and credential input outside that scope. See
+[public-key lifecycle](public-key-lifecycle.md) for storage formats, mutation
+and transaction contracts, and the qualification matrix.

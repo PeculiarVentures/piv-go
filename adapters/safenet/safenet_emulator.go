@@ -19,6 +19,7 @@ type safeNetScenarioEmulator struct {
 // delete-key flow used by CLI and integration-style tooling.
 func NewDeleteKeyEmulatorCard() *emulator.Card {
 	card := emulator.NewCard()
+	card.SetSuccessResponse(0xA4, nil)
 	card.SetSuccessResponse(0xDB, nil)
 	enqueueManagementAuthenticate(card)
 	return card
@@ -65,7 +66,6 @@ func NewGenerateKeyEmulatorCard(slot piv.Slot) *emulator.Card {
 		0x9D, 0x01, 0x55,
 	}
 	card.EnqueueResponse(0xCB, generationMetadataResponse, uint16(iso7816.SwSuccess))
-	card.EnqueueResponse(0xCB, nil, uint16(iso7816.SwFileNotFound))
 
 	return card
 }

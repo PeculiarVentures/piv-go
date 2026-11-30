@@ -1,0 +1,148 @@
+package piv
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/x509"
+	"errors"
+	"fmt"
+
+	"github.com/PeculiarVentures/piv-go/iso7816"
+)
+
+var (
+	ErrPublicKeyNotFound     = errors.New("piv: public key not found")
+	ErrPublicKeyConflict     = errors.New("piv: conflicting public key evidence")
+	ErrMalformedPublicObject = errors.New("piv: malformed public object")
+)
+
+const managedPublicKeyObjectMarker = "piv-go:public-key:1"
+
+// PublicKeyAlgorithm returns the supported PIV algorithm for public material.
+func PublicKeyAlgorithm(key crypto.PublicKey) (byte, error) {
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		if k != nil && k.N != nil && k.N.Sign() > 0 && k.E >= 3 && k.E%2 == 1 {
+			for _, algorithm := range []byte{AlgRSA1024, AlgRSA2048, AlgRSA3072, AlgRSA4096} {
+				length, _ := rsaModulusLength(algorithm)
+				if k.Size() == length {
+					return algorithm, nil
+				}
+			}
+		}
+	case *ecdsa.PublicKey:
+		if k != nil && k.Curve != nil && k.X != nil && k.Y != nil && k.Curve.IsOnCurve(k.X, k.Y) {
+			switch k.Curve {
+			case elliptic.P256():
+				return AlgECCP256, nil
+			case elliptic.P384():
+				return AlgECCP384, nil
+			}
+		}
+	case ed25519.PublicKey:
+		if len(k) == ed25519.PublicKeySize {
+			return AlgEd25519, nil
+		}
+	case *ecdh.PublicKey:
+		if k != nil && k.Curve() == ecdh.X25519() {
+			return AlgX25519, nil
+		}
+	case *OpaquePublicKey:
+		if k != nil {
+			if size, ok := yubiKey6PublicKeyLength(k.Algorithm); ok && len(k.Raw) == size {
+				return k.Algorithm, nil
+			}
+		}
+	case OpaquePublicKey:
+		return PublicKeyAlgorithm(&k)
+	}
+	return 0, fmt.Errorf("piv: invalid or unsupported public key %T (algorithm context required)", key)
+}
+
+// EncodePublicKeyObject encodes a version-marked standalone public object for
+// a qualified vendor storage location. Tag 0x80 preserves algorithm context
+// for otherwise indistinguishable Ed25519 and X25519 templates.
+func EncodePublicKeyObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
+	actual, err := PublicKeyAlgorithm(publicKey)
+	if err != nil {
+		return nil, err
+	}
+	if actual != algorithm {
+		return nil, fmt.Errorf("piv: public key algorithm %02X does not match %02X", actual, algorithm)
+	}
+	switch k := publicKey.(type) {
+	case ed25519.PublicKey:
+		publicKey = &OpaquePublicKey{Algorithm: algorithm, Raw: k}
+	case *ecdh.PublicKey:
+		publicKey = &OpaquePublicKey{Algorithm: algorithm, Raw: k.Bytes()}
+	}
+	template, err := encodeGeneratedPublicKeyTemplate(algorithm, publicKey)
+	if err != nil {
+		return nil, err
+	}
+	data := iso7816.EncodeTLV(0x80, []byte{algorithm})
+	data = append(data, iso7816.EncodeTLV(0x81, []byte(managedPublicKeyObjectMarker))...)
+	return iso7816.EncodeTLV(0x53, append(data, template...)), nil
+}
+
+// CertificatePublicKey also supports ML-DSA certificates on Go versions whose
+// x509 parser does not expose their public keys.
+func CertificatePublicKey(der []byte) (crypto.PublicKey, error) {
+	cert, err := x509.ParseCertificate(der)
+	if err == nil && cert.PublicKey != nil {
+		return cert.PublicKey, nil
+	}
+	if pq, pqErr := ParseMLDSACertificateDER(der); pqErr == nil {
+		return &OpaquePublicKey{Algorithm: pq.Algorithm, Raw: append([]byte(nil), pq.PublicKey...)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("piv: unsupported certificate public key")
+}
+
+// PublicKeysEqual compares mathematical public material, including legacy
+// opaque templates whose algorithm context is missing.
+func PublicKeysEqual(a, b crypto.PublicKey) bool {
+	raw := func(key crypto.PublicKey) (byte, []byte, bool) {
+		switch k := key.(type) {
+		case *OpaquePublicKey:
+			if k != nil {
+				return k.Algorithm, k.Raw, true
+			}
+		case OpaquePublicKey:
+			return k.Algorithm, k.Raw, true
+		case ed25519.PublicKey:
+			return AlgEd25519, k, true
+		case *ecdh.PublicKey:
+			if k != nil && k.Curve() == ecdh.X25519() {
+				return AlgX25519, k.Bytes(), true
+			}
+		}
+		return 0, nil, false
+	}
+	aa, ar, ao := raw(a)
+	ba, br, bo := raw(b)
+	if ao || bo {
+		return ao && bo && len(ar) > 0 && (aa == 0 || ba == 0 || aa == ba) && bytes.Equal(ar, br)
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	switch key := a.(type) {
+	case *rsa.PublicKey:
+		other, ok := b.(*rsa.PublicKey)
+		return ok && key != nil && other != nil && key.N != nil && other.N != nil && key.E == other.E && key.N.Cmp(other.N) == 0
+	case *ecdsa.PublicKey:
+		other, ok := b.(*ecdsa.PublicKey)
+		return ok && key != nil && other != nil && key.Curve != nil && key.Curve == other.Curve && key.X != nil && key.Y != nil && other.X != nil && other.Y != nil && key.X.Cmp(other.X) == 0 && key.Y.Cmp(other.Y) == 0
+	}
+	ad, ae := x509.MarshalPKIXPublicKey(a)
+	bd, be := x509.MarshalPKIXPublicKey(b)
+	return ae == nil && be == nil && bytes.Equal(ad, bd)
+}

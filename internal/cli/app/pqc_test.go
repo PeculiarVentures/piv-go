@@ -40,6 +40,7 @@ func stubSelect(card *emulator.Card) {
 }
 
 func stubSlotMetadata(card *emulator.Card, algorithm byte, inner []byte) {
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	data := iso7816.EncodeTLV(0x01, []byte{algorithm})
 	data = append(data, iso7816.EncodeTLV(0x02, []byte{0x02, 0x01})...)
 	data = append(data, iso7816.EncodeTLV(0x03, []byte{0x01})...)
@@ -178,7 +179,8 @@ func TestKeyGenerateMLKEM768(t *testing.T) {
 	ek := bytes.Repeat([]byte{0x47}, 1184)
 	card := emulator.NewCard()
 	stubSelect(card)
-	enqueueManagementAuthPair(card, 2)
+	stubYubiKeyManagedStorage(card)
+	enqueueManagementAuthPair(card, 1)
 	card.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x88, ek)))
 	card.SetSuccessResponse(0xDB, nil)
 	targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
@@ -255,7 +257,8 @@ func TestKeyImportMLKEM768Seed(t *testing.T) {
 	}
 	card := emulator.NewCard()
 	stubSelect(card)
-	enqueueManagementAuthPair(card, 2)
+	stubYubiKeyManagedStorage(card)
+	enqueueManagementAuthPair(card, 1)
 	card.SetSuccessResponse(0xFE, nil)
 	card.SetSuccessResponse(0xDB, nil)
 	targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
@@ -328,7 +331,8 @@ func TestKeyImportMLKEM512Seed(t *testing.T) {
 	}
 	card := emulator.NewCard()
 	stubSelect(card)
-	enqueueManagementAuthPair(card, 2)
+	stubYubiKeyManagedStorage(card)
+	enqueueManagementAuthPair(card, 1)
 	card.SetSuccessResponse(0xFE, nil)
 	card.SetSuccessResponse(0xDB, nil)
 	targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
@@ -503,7 +507,7 @@ func TestKeyImportEd25519RawSeed(t *testing.T) {
 	}
 	card := emulator.NewCard()
 	stubSelect(card)
-	stubSlotMetadata(card, piv.AlgEd25519, iso7816.EncodeTLV(0x86, seed))
+	stubYubiKeyManagedStorage(card)
 	// Management auth stubs (AES-128, 16-byte challenge). KeyImport
 	// authenticates once in the service and once in the YubiKey adapter.
 	challenge := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, bytes.Repeat([]byte{0x10}, 16)))
@@ -777,9 +781,8 @@ func enqueueManagementAuthPair(card *emulator.Card, pairs int) {
 	}
 }
 
-// F1: cert import on a YubiKey token must authenticate the management key
-// (service auth plus adapter auth) instead of failing with "management key
-// is required".
+// Certificate import resolves credentials in the service and authenticates
+// once in the YubiKey adapter.
 func TestCertImportYubiKeyAuthenticatesManagementKey(t *testing.T) {
 	der := mustTestCertificate(t)
 	path := filepath.Join(t.TempDir(), "cert.pem")
@@ -788,7 +791,9 @@ func TestCertImportYubiKeyAuthenticatesManagementKey(t *testing.T) {
 	}
 	card := emulator.NewCard()
 	stubSelect(card)
-	enqueueManagementAuthPair(card, 2)
+	stubCertificateObjects(card, nil)
+	stubMatchingCertificateMetadata(t, card, der)
+	enqueueManagementAuthPair(card, 1)
 	card.SetSuccessResponse(0xDB, nil)
 	service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
 	t.Setenv("PIV_MANAGEMENT_KEY", "01020304050607080102030405060708")
@@ -811,6 +816,7 @@ func TestCertImportYubiKeyAuthenticatesManagementKey(t *testing.T) {
 	if !hasAPDU(card, 0xDB) {
 		t.Fatal("expected PUT DATA certificate write")
 	}
+	requireYubiKeyCertificateInspection(t, card, 2)
 }
 
 // F1: cert import without management credentials on a YubiKey token reports
@@ -841,14 +847,11 @@ func TestCertImportYubiKeyRequiresManagementKey(t *testing.T) {
 // F1: cert delete on a YubiKey token authenticates before clearing.
 func TestCertDeleteYubiKeyAuthenticatesManagementKey(t *testing.T) {
 	der := mustTestCertificate(t)
-	certObj := iso7816.EncodeTLV(0x53, append(
-		iso7816.EncodeTLV(0x70, der),
-		append(iso7816.EncodeTLV(0x71, []byte{0x00}), iso7816.EncodeTLV(0xFE, nil)...)...,
-	))
 	card := emulator.NewCard()
 	stubSelect(card)
-	card.SetSuccessResponse(0xCB, certObj)
-	enqueueManagementAuthPair(card, 2)
+	stubCertificateObjects(card, map[uint][]byte{piv.ObjectCertDigitalSig: certificateTestObject(der)})
+	stubMatchingCertificateMetadata(t, card, der)
+	enqueueManagementAuthPair(card, 1)
 	card.SetSuccessResponse(0xDB, nil)
 	targets := newPQCResolver(card, "")
 	service := NewMutationService(targets, NewOperationPlanner(bytes.NewReader(nil), &bytes.Buffer{}), bytes.NewReader(nil), &bytes.Buffer{})
@@ -872,6 +875,25 @@ func TestCertDeleteYubiKeyAuthenticatesManagementKey(t *testing.T) {
 	if !hasAPDU(card, 0xDB) {
 		t.Fatal("expected PUT DATA certificate clear")
 	}
+	requireYubiKeyCertificateInspection(t, card, 2)
+}
+
+func stubYubiKeyManagedStorage(card *emulator.Card) {
+	card.SetSuccessResponse(0xFD, []byte{0, 0, 1})
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+}
+
+func stubMatchingCertificateMetadata(t *testing.T, card *emulator.Card, der []byte) {
+	t.Helper()
+	key, err := piv.CertificatePublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := key.(*ecdsa.PublicKey).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	card.SetSuccessResponse(0xF7, encodeYubiKeySlotMetadata(0x02, point))
 }
 
 // O1: Ed25519 opaque keys export standard PEM/DER; X25519 keeps the gap

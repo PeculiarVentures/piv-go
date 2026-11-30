@@ -97,6 +97,17 @@ func (c *Client) GenerateKeyPairWithPolicies(slot Slot, algorithm byte, pinPolic
 	return publicKey, nil
 }
 
+// ValidateKeyGeneration validates the command before any slot mutation.
+func ValidateKeyGeneration(slot Slot, algorithm, pinPolicy, touchPolicy byte) error {
+	switch algorithm {
+	case AlgRSA1024, AlgRSA2048, AlgRSA3072, AlgRSA4096, AlgECCP256, AlgECCP384, AlgEd25519, AlgX25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87, AlgMLKEM512, AlgMLKEM768, AlgMLKEM1024:
+	default:
+		return fmt.Errorf("piv: unsupported key generation algorithm 0x%02X", algorithm)
+	}
+	_, err := generateAsymmetricKeyPairWithPoliciesCommand(slot, algorithm, pinPolicy, touchPolicy)
+	return err
+}
+
 func managementAlgorithmFromKey(key []byte) (byte, error) {
 	switch len(key) {
 	case 16:
@@ -236,6 +247,8 @@ func parseOpaquePublicKey(algorithm byte, tlvs []*iso7816.TLV, tag uint) (crypto
 // data object using the same 0x53 wrapper shape used by SafeNet's PKCS#11
 // interface after on-device key generation. YubiKey 6 RSA-3072/4096,
 // Ed25519/X25519, ML-DSA, and ML-KEM keys are supported.
+// Deprecated: this legacy convention is not a standard certificate encoding.
+// Use a device adapter to select a qualified standalone storage location.
 func (c *Client) StoreGeneratedPublicKey(slot Slot, algorithm byte, publicKey crypto.PublicKey) error {
 	tag, err := ObjectIDForSlot(slot)
 	if err != nil {

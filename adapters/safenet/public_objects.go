@@ -2,6 +2,7 @@ package safenet
 
 import (
 	"crypto"
+	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -20,31 +21,18 @@ func readPublicObject(client *piv.Client, tag uint) ([]byte, error) {
 }
 
 func parsePublicObjectCertificate(data []byte) ([]byte, error) {
-	certificate, err := piv.ParseCertificateObject(data)
+	certificate, err := piv.ParseCertificateObjectDER(data)
 	if err == nil {
+		if len(certificate) == 0 {
+			return nil, fmt.Errorf("safenet: empty certificate payload: %w", piv.ErrMalformedPublicObject)
+		}
 		return certificate, nil
 	}
 	description := adapterslots.DescribeDataObject(data, nil)
 	if description.CertState == adapters.SlotStateAbsent {
 		return nil, iso7816.StatusError(iso7816.SwFileNotFound)
 	}
-	return nil, err
-}
-
-func preferredPublicObjectError(candidates ...error) error {
-	var firstNotFound error
-	for _, err := range candidates {
-		if err == nil {
-			continue
-		}
-		if !isKeyNotFound(err) {
-			return err
-		}
-		if firstNotFound == nil {
-			firstNotFound = err
-		}
-	}
-	return firstNotFound
+	return nil, errors.Join(piv.ErrMalformedPublicObject, err)
 }
 
 func parsePublicObjectStoredKey(data []byte) (crypto.PublicKey, error) {

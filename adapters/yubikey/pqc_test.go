@@ -11,6 +11,13 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+func newYubiKeyPreviewStorageCard() *emulator.Card {
+	mock := emulator.NewCard()
+	mock.SetSuccessResponse(0xFD, []byte{0, 0, 1})
+	mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	return mock
+}
+
 func TestYubiKeyAdapterGenerateKeyPQC(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -32,7 +39,7 @@ func TestYubiKeyAdapterGenerateKeyPQC(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			mock := emulator.NewCard()
+			mock := newYubiKeyPreviewStorageCard()
 			enqueueManagementAuth(mock)
 			mock.SetSuccessResponse(0x47, test.response)
 			mock.SetSuccessResponse(0xDB, nil)
@@ -52,7 +59,7 @@ func TestYubiKeyAdapterGenerateKeyPQC(t *testing.T) {
 func TestYubiKeyAdapterImportKeyPQC(t *testing.T) {
 	t.Run("ed25519 raw seed tag 07", func(t *testing.T) {
 		seed := bytes.Repeat([]byte{0xAB}, 32)
-		mock := emulator.NewCard()
+		mock := newYubiKeyPreviewStorageCard()
 		enqueueManagementAuth(mock)
 		mock.SetSuccessResponse(InsImportKey, nil)
 		mock.SetSuccessResponse(0xDB, nil)
@@ -69,7 +76,7 @@ func TestYubiKeyAdapterImportKeyPQC(t *testing.T) {
 	})
 	t.Run("x25519 raw seed tag 08", func(t *testing.T) {
 		seed := bytes.Repeat([]byte{0xCD}, 32)
-		mock := emulator.NewCard()
+		mock := newYubiKeyPreviewStorageCard()
 		enqueueManagementAuth(mock)
 		mock.SetSuccessResponse(InsImportKey, nil)
 		mock.SetSuccessResponse(0xDB, nil)
@@ -87,7 +94,7 @@ func TestYubiKeyAdapterImportKeyPQC(t *testing.T) {
 		}
 		seed := dk.Bytes()
 		wantEK := dk.EncapsulationKey().Bytes()
-		mock := emulator.NewCard()
+		mock := newYubiKeyPreviewStorageCard()
 		enqueueManagementAuth(mock)
 		mock.SetSuccessResponse(InsImportKey, nil)
 		mock.SetSuccessResponse(0xDB, nil)
@@ -156,7 +163,7 @@ func TestYubiKeyAdapterImportKeyDerivesPublicKey(t *testing.T) {
 			if bytes.Equal(test.seed, test.wantPub) {
 				t.Fatal("vector seed must differ from public key")
 			}
-			mock := emulator.NewCard()
+			mock := newYubiKeyPreviewStorageCard()
 			enqueueManagementAuth(mock)
 			mock.SetSuccessResponse(InsImportKey, nil)
 			mock.SetSuccessResponse(0xDB, nil)
@@ -254,13 +261,37 @@ func TestYubiKeyAdapterDeleteKeyClearsStaleTemplate(t *testing.T) {
 	// object; delete must clear it so later inspection reports the slot
 	// empty and key public reports absent instead of stale bytes.
 	seed := bytes.Repeat([]byte{0xA5}, 32)
-	mock := emulator.NewCard()
+	mock := newYubiKeyPreviewStorageCard()
 	enqueueManagementAuth(mock)
 	mock.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, seed)))
-	mock.SetSuccessResponse(0xDB, nil)
 	mock.SetSuccessResponse(0xA4, nil)
+	tag, err := PublicKeyObjectID(piv.SlotSignature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(tag))
+	var publicObject []byte
+	mock.RegisterPrefixHandler(yubiKeyGetDataPrefix(tag), func(_ *emulator.Card, _ []byte) ([]byte, error) {
+		if publicObject == nil {
+			return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
+		}
+		return emulator.BuildSuccessResponse(publicObject), nil
+	})
+	mock.RegisterINSHandler(0xDB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+		cmd, err := iso7816.ParseCommand(raw)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.HasPrefix(cmd.Data, prefix) {
+			publicObject = append([]byte(nil), cmd.Data[len(prefix):]...)
+		}
+		return emulator.BuildSuccessResponse(nil), nil
+	})
 	if _, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(mock), piv.SlotSignature, piv.AlgEd25519, 0x00, 0x00); err != nil {
 		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	if key, err := piv.ParseManagedPublicKeyObject(publicObject); err != nil || !piv.PublicKeysEqual(key, &piv.OpaquePublicKey{Algorithm: piv.AlgEd25519, Raw: seed}) {
+		t.Fatalf("generated standalone object must contain the new key: %v", err)
 	}
 
 	enqueueManagementAuth(mock)
@@ -271,10 +302,11 @@ func TestYubiKeyAdapterDeleteKeyClearsStaleTemplate(t *testing.T) {
 
 	// The card now holds an empty slot object and metadata reports the slot
 	// empty (GET METADATA 0xF7 answers "not found").
-	cleared := emulator.NewCard()
-	cleared.SetResponse(0xF7, nil, uint16(iso7816.SwFileNotFound))
-	cleared.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, nil))
-	session := newYubiKeyPolicySession(cleared)
+	if !bytes.Equal(publicObject, iso7816.EncodeTLV(0x53, nil)) {
+		t.Fatalf("standalone key object was not cleared: %X", publicObject)
+	}
+	mock.SetResponse(0xF7, nil, uint16(iso7816.SwFileNotFound))
+	session := newYubiKeyPolicySession(mock)
 	description, err := NewAdapter().DescribeSlot(session, piv.SlotSignature)
 	if err != nil {
 		t.Fatalf("DescribeSlot() error = %v", err)

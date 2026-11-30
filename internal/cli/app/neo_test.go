@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -252,6 +253,9 @@ func (h *neoHarness) handlePut(_ *emulator.Card, command []byte) ([]byte, error)
 	tag := uint(0)
 	for _, b := range name.Value {
 		tag = tag<<8 | uint(b)
+	}
+	if tag&0xFFFF00 == 0x5FFF00 {
+		return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
 	}
 	h.objects[tag] = iso7816.EncodeTLV(0x53, object.Value)
 	return emulator.BuildSuccessResponse(nil), nil
@@ -495,40 +499,20 @@ func TestNEOGenerateCertSignDeleteFlow(t *testing.T) {
 		t.Fatalf("CertDelete() error = %v", err)
 	}
 
-	_, err = info.KeyPublic(context.Background(), ExportRequest{Global: neoGlobal(), Slot: piv.SlotSignature, Format: "pem"})
-	mapped := mapExitCode(t, err)
-	if mapped.ExitCode != 5 || mapped.Code != "not-found" {
-		t.Fatalf("key public after delete = %+v, want not-found exit 5", mapped)
+	if _, err := info.KeyPublic(context.Background(), ExportRequest{Global: neoGlobal(), Slot: piv.SlotSignature, Format: "pem"}); err != nil {
+		t.Fatalf("key must survive certificate removal: %v", err)
 	}
-	if mapped.Message != "the requested public key is not present" {
-		t.Fatalf("unexpected message %q", mapped.Message)
-	}
-	if mapped.Hint != "inspect slot state with piv slot show <slot>" {
-		t.Fatalf("unexpected hint %q", mapped.Hint)
-	}
-	if len(TraceLinesFromError(err)) == 0 {
-		t.Fatal("key public failure must carry trace lines")
-	}
-
 	_, err = info.CertExport(context.Background(), ExportRequest{Global: neoGlobal(), Slot: piv.SlotSignature, Format: "pem"})
-	mapped = mapExitCode(t, err)
-	if mapped.ExitCode != 5 {
-		t.Fatalf("cert export after delete = %+v, want exit 5", mapped)
+	if mapped := mapExitCode(t, err); mapped.ExitCode != 5 {
+		t.Fatalf("certificate export after removal: %+v", mapped)
 	}
-
 	slotResp, err := info.SlotShow(context.Background(), SlotRequest{Global: neoGlobal(), Slot: piv.SlotSignature})
 	if err != nil {
-		t.Fatalf("SlotShow() error = %v", err)
+		t.Fatal(err)
 	}
-	shown, ok := slotResp.Result.(SlotShowResult)
-	if !ok {
-		t.Fatalf("unexpected result %+v", slotResp.Result)
-	}
-	if shown.Slot.KeyPresent || shown.Slot.CertPresent {
-		t.Fatalf("slot must show empty/empty after delete, got %+v", shown.Slot)
-	}
-	if shown.Slot.KeyAlgorithm != "" && shown.Slot.KeyAlgorithm != "-" {
-		t.Fatalf("no stale key algorithm allowed, got %q", shown.Slot.KeyAlgorithm)
+	shown := slotResp.Result.(SlotShowResult).Slot
+	if shown.KeyPresent || !shown.KeyUnknown || shown.CertPresent || shown.ManagedKeyState != adapters.SlotStatePresent || shown.KeyAlgorithm != "eccp256" || shown.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
+		t.Fatalf("public record must survive without proving physical presence: %+v", shown)
 	}
 }
 

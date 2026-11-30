@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersall "github.com/PeculiarVentures/piv-go/adapters/all"
@@ -99,6 +100,18 @@ func NewTargetResolver(factory CardContextFactory, registry *adapters.Registry, 
 
 // Discover enumerates visible readers and safely probes them for PIV readiness.
 func (r *TargetResolver) Discover(ctx context.Context) ([]DeviceInfo, error) {
+	completed := startTargetJob(ctx, func() ([]DeviceInfo, error) {
+		return r.discover(ctx)
+	}, nil)
+	select {
+	case result := <-completed:
+		return result.value, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (r *TargetResolver) discover(ctx context.Context) ([]DeviceInfo, error) {
 	cardContext, err := r.factory.NewContext()
 	if err != nil {
 		return nil, err
@@ -107,20 +120,65 @@ func (r *TargetResolver) Discover(ctx context.Context) ([]DeviceInfo, error) {
 		_ = cardContext.Release()
 	}()
 
-	readers, err := callWithContext(ctx, cardContext.ListReaders)
+	readers, err := listTargetReaders(ctx, cardContext)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(readers)
 	devices := make([]DeviceInfo, 0, len(readers))
 	for _, reader := range readers {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		devices = append(devices, r.probeReader(ctx, cardContext, reader))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return devices, nil
 }
 
 // Resolve selects one reader, connects to it, and returns a runtime.
 func (r *TargetResolver) Resolve(ctx context.Context, options GlobalOptions) (*ResolvedTarget, error) {
+	type readerChoice struct {
+		reader string
+		err    error
+	}
+	prompts, choices := make(chan []string), make(chan readerChoice)
+	completed := startTargetJob(ctx, func() (*ResolvedTarget, error) {
+		return r.resolve(ctx, options, func(readers []string) (string, error) {
+			select {
+			case prompts <- readers:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			select {
+			case choice := <-choices:
+				return choice.reader, choice.err
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		})
+	}, func(target *ResolvedTarget) { _ = target.Close() })
+	for {
+		select {
+		case result := <-completed:
+			return result.value, result.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case readers := <-prompts:
+			// Only the caller reads stdin. The worker holds an idle context
+			// while waiting and can release it on cancellation.
+			reader, err := r.promptReaderChoice(ctx, readers)
+			select {
+			case choices <- readerChoice{reader, err}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+}
+
+func (r *TargetResolver) resolve(ctx context.Context, options GlobalOptions, choose func([]string) (string, error)) (*ResolvedTarget, error) {
 	cardContext, err := r.factory.NewContext()
 	if err != nil {
 		return nil, err
@@ -132,11 +190,10 @@ func (r *TargetResolver) Resolve(ctx context.Context, options GlobalOptions) (*R
 		}
 	}()
 
-	readers, err := callWithContext(ctx, cardContext.ListReaders)
+	readers, err := listTargetReaders(ctx, cardContext)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(readers)
 	if len(readers) == 0 {
 		return nil, TargetError("no-reader", "no PC/SC readers are available", "connect a reader and rerun piv devices")
 	}
@@ -150,6 +207,9 @@ func (r *TargetResolver) Resolve(ctx context.Context, options GlobalOptions) (*R
 	} else {
 		readyReaders := make([]string, 0)
 		for _, reader := range readers {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			probe := r.probeReader(ctx, cardContext, reader)
 			if probe.PIVReady {
 				readyReaders = append(readyReaders, reader)
@@ -165,7 +225,7 @@ func (r *TargetResolver) Resolve(ctx context.Context, options GlobalOptions) (*R
 			if options.NonInteractive {
 				return nil, TargetError("ambiguous-target", "multiple PIV tokens are available and no default reader is configured", "rerun with --reader <name> or set one with piv config set default-reader <name>")
 			}
-			selectedReader, err = r.promptReaderChoice(readyReaders)
+			selectedReader, err = choose(readyReaders)
 			if err != nil {
 				return nil, err
 			}
@@ -182,13 +242,16 @@ func (r *TargetResolver) Resolve(ctx context.Context, options GlobalOptions) (*R
 }
 
 func (r *TargetResolver) openTarget(ctx context.Context, cardContext CardContext, reader string, selectionOrigin string, options GlobalOptions) (*ResolvedTarget, error) {
-	card, err := callWithContext(ctx, func() (piv.Card, error) {
-		return cardContext.Connect(reader)
-	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	card, err := cardContext.Connect(reader)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, TargetError("reader-unavailable", fmt.Sprintf("unable to open reader %q", reader), "rerun piv devices or choose another reader")
 	}
-
 	var collector *adapters.TraceCollector
 	wrappedCard := card
 	sessionOptions := []adapters.SessionOption{adapters.WithReaderName(reader)}
@@ -208,9 +271,9 @@ func (r *TargetResolver) openTarget(ctx context.Context, cardContext CardContext
 
 	client := piv.NewClient(wrappedCard)
 	session := adapters.NewSession(client, sessionOptions...)
-	if err := runWithContext(ctx, client.Select); err != nil {
+	if err := selectTargetPIV(ctx, client, reader); err != nil {
 		_ = card.Close()
-		return nil, TargetError("token-not-ready", fmt.Sprintf("reader %q does not contain a ready PIV token", reader), "rerun piv doctor or choose another reader")
+		return nil, err
 	}
 
 	runtime, err := r.resolveRuntime(session, options)
@@ -228,14 +291,14 @@ func (r *TargetResolver) openTarget(ctx context.Context, cardContext CardContext
 		Session:   session,
 		Runtime:   runtime,
 		collector: collector,
-		closeFn: func() error {
+		closeFn: sync.OnceValue(func() error {
 			closeErr := card.Close()
 			releaseErr := cardContext.Release()
 			if closeErr != nil {
 				return closeErr
 			}
 			return releaseErr
-		},
+		}),
 	}, nil
 }
 
@@ -255,9 +318,7 @@ func (r *TargetResolver) resolveRuntime(session *adapters.Session, options Globa
 
 func (r *TargetResolver) probeReader(ctx context.Context, cardContext CardContext, reader string) DeviceInfo {
 	device := DeviceInfo{Reader: reader, Status: "unavailable"}
-	card, err := callWithContext(ctx, func() (piv.Card, error) {
-		return cardContext.Connect(reader)
-	})
+	card, err := cardContext.Connect(reader)
 	if err != nil {
 		device.Message = "reader is present but no card session is available"
 		return device
@@ -268,7 +329,7 @@ func (r *TargetResolver) probeReader(ctx context.Context, cardContext CardContex
 	}()
 
 	client := piv.NewClient(card)
-	if err := runWithContext(ctx, client.Select); err != nil {
+	if err := selectTargetPIV(ctx, client, reader); err != nil {
 		device.Status = "card-present"
 		device.Message = "PIV application is not selectable"
 		return device
@@ -279,9 +340,37 @@ func (r *TargetResolver) probeReader(ctx context.Context, cardContext CardContex
 	return device
 }
 
-func (r *TargetResolver) promptReaderChoice(readers []string) (string, error) {
+func listTargetReaders(ctx context.Context, cardContext CardContext) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	readers, err := cardContext.ListReaders()
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(readers)
+	return readers, ctx.Err()
+}
+
+func selectTargetPIV(ctx context.Context, client *piv.Client, reader string) error {
+	// Acquire the reader transaction before SELECT. A foreign transaction can
+	// otherwise block the first APDU without going through BeginContext.
+	return client.WithTransaction(ctx, func(scoped *piv.Client) error {
+		if err := scoped.SelectForTransaction(); err != nil {
+			targetErr := TargetError("token-not-ready", fmt.Sprintf("reader %q does not contain a ready PIV token", reader), "rerun piv doctor or choose another reader")
+			targetErr.Cause = err
+			return targetErr
+		}
+		return nil
+	})
+}
+
+func (r *TargetResolver) promptReaderChoice(ctx context.Context, readers []string) (string, error) {
 	reader := bufio.NewReader(r.input)
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if r.stderr != nil {
 			_, _ = fmt.Fprintln(r.stderr, "Multiple PIV tokens are available:")
 			for index, item := range readers {
@@ -290,6 +379,9 @@ func (r *TargetResolver) promptReaderChoice(readers []string) (string, error) {
 			_, _ = fmt.Fprint(r.stderr, "Select a reader by number: ")
 		}
 		line, err := reader.ReadString('\n')
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
 		if err != nil && err != io.EOF {
 			return "", IOError("unable to read the selected reader", "rerun with --reader <name> or --non-interactive", err)
 		}
@@ -319,28 +411,32 @@ func containsString(values []string, candidate string) bool {
 	return false
 }
 
-func callWithContext[T any](ctx context.Context, fn func() (T, error)) (T, error) {
-	type result struct {
-		value T
-		err   error
-	}
-	channel := make(chan result, 1)
-	go func() {
-		value, err := fn()
-		channel <- result{value: value, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		var zero T
-		return zero, ctx.Err()
-	case result := <-channel:
-		return result.value, result.err
-	}
+type targetJobResult[T any] struct {
+	value T
+	err   error
 }
 
-func runWithContext(ctx context.Context, fn func() error) error {
-	_, err := callWithContext(ctx, func() (struct{}, error) {
-		return struct{}{}, fn()
-	})
-	return err
+// startTargetJob keeps acquisition and cleanup on one worker. The unbuffered
+// result channel transfers ownership only if the caller receives the result.
+// Cancellation lets the caller return while the worker completes native calls
+// and disposes of any target it could not hand off.
+func startTargetJob[T any](ctx context.Context, job func() (T, error), discard func(T)) <-chan targetJobResult[T] {
+	if ctx.Err() != nil {
+		return nil
+	}
+	completed := make(chan targetJobResult[T])
+	go func() {
+		if ctx.Err() != nil {
+			return
+		}
+		value, err := job()
+		select {
+		case completed <- targetJobResult[T]{value: value, err: err}:
+		case <-ctx.Done():
+			if discard != nil {
+				discard(value)
+			}
+		}
+	}()
+	return completed
 }

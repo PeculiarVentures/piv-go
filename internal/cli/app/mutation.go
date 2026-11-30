@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
+	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -209,52 +212,121 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 	}()
 	defer func() { _ = target.Close() }()
 
-	if algorithm, ok := bestEffortSlotAlgorithm(target.Runtime, request.Slot); ok {
-		if algorithm == piv.AlgX25519 {
-			return Response{}, UnsupportedError("x25519 certificate import is not supported: no X.509 profile", "use a slot backed by rsa, ecdsa, ed25519, or ml-dsa")
-		}
-		if piv.IsMLKEMAlgorithm(algorithm) {
-			return Response{}, UnsupportedError(fmt.Sprintf("certificate import for algorithm %s is not supported by this release", AlgorithmName(algorithm)), "inspect capabilities with piv info")
-		}
-		if piv.IsMLDSAAlgorithm(algorithm) && !request.Raw {
-			return Response{}, UnsupportedError("post-quantum certificate requires --raw: ml-dsa certificates have no strict X.509 profile", "rerun with --raw-cert to store raw certificate bytes")
-		}
-	}
-	var certData []byte
-	if request.Raw {
-		if algorithm, ok := bestEffortSlotAlgorithm(target.Runtime, request.Slot); ok && algorithm == piv.AlgX25519 {
-			return Response{}, UnsupportedError("x25519 certificate import is not supported: no X.509 profile", "use a slot backed by rsa, ecdsa, ed25519, or ml-dsa")
-		}
-		certData, err = ParseCertificateDataRaw(inputData)
-	} else {
-		certData, err = ParseCertificateData(inputData)
-	}
-	if err != nil {
+	certData, parseErr := parseCertificateImport(inputData, request.Raw)
+	var needed bool
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		needed, err = certificateImportNeeded(runtime, request, certData, parseErr)
+		return err
+	}); err != nil {
 		return Response{}, err
 	}
-
-	if installed, readErr := readCertificate(target.Runtime, request.Slot); readErr == nil && bytes.Equal(installed, certData) {
-		response := Response{
-			Command: "cert-import",
-			Target:  target.Summary,
-			Result:  MutationResult{Action: "cert-import", Changed: false, Notes: []string{"certificate already matches slot contents"}},
+	changed := false
+	if needed {
+		if err := s.resolveCertificateCredentials(target.Runtime, request.Global, request.ManagementKey); err != nil {
+			return Response{}, err
 		}
-		response.traceLines = target.TraceLines()
-		return response, nil
+		changed, err = target.withMutationTransaction(ctx, "certificate import", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+			if adapter, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
+				return adapter.ApplyCertificateChange(runtime.Session, request.Slot, certData)
+			}
+			needed, err := certificateImportNeeded(runtime, request, certData, nil)
+			if err != nil || !needed {
+				return false, err
+			}
+			if err := authenticateCertificateMutation(runtime); err != nil {
+				return false, err
+			}
+			err = writeCertificate(runtime, request.Slot, certData)
+			return err == nil, err
+		})
+		if err != nil && !changed {
+			return Response{}, err
+		}
 	}
-	if err := s.authenticateForCertificateWrite(target.Runtime, request.Global, request.ManagementKey); err != nil {
-		return Response{}, err
-	}
-	if err := writeCertificate(target.Runtime, request.Slot, certData); err != nil {
-		return Response{}, err
+	note := "certificate already matches slot contents"
+	if changed {
+		note = fmt.Sprintf("installed certificate into slot %s", SlotName(request.Slot))
 	}
 	response = Response{
 		Command: "cert-import",
 		Target:  target.Summary,
-		Result:  MutationResult{Action: "cert-import", Changed: true, Notes: []string{fmt.Sprintf("installed certificate into slot %s", SlotName(request.Slot))}},
+		Result:  MutationResult{Action: "cert-import", Changed: changed, Notes: []string{note}},
 	}
 	response.traceLines = target.TraceLines()
-	return response, nil
+	return response, err
+}
+
+func parseCertificateImport(input []byte, raw bool) ([]byte, error) {
+	if raw {
+		return ParseCertificateDataRaw(input)
+	}
+	der, err := ParseCertificateData(input)
+	if err != nil {
+		return nil, err
+	}
+	if key, err := piv.CertificatePublicKey(der); err == nil {
+		if algorithm, err := piv.PublicKeyAlgorithm(key); err == nil && piv.IsMLDSAAlgorithm(algorithm) {
+			return nil, postQuantumCertificateRequiresRaw()
+		}
+	}
+	return der, nil
+}
+
+func certificateImportNeeded(runtime *adapters.Runtime, request CertImportRequest, der []byte, parseErr error) (bool, error) {
+	if adapter, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
+		if parseErr == nil {
+			return adapter.CertificateChangeNeeded(runtime.Session, request.Slot, der)
+		}
+	} else if _, legacy := runtime.Adapter.(adapters.CertificateAdapter); legacy {
+		// A legacy adapter owns the write and may have other storage to update.
+		return parseErr == nil, parseErr
+	}
+	description, err := inspectCertificateImport(runtime, request)
+	if err != nil {
+		return false, err
+	}
+	if parseErr != nil {
+		return false, parseErr
+	}
+	key, err := piv.CertificatePublicKey(der)
+	if err != nil && (!request.Raw || runtime.Adapter != nil) {
+		return false, err
+	}
+	if key != nil || description.KeyState == adapters.SlotStateAbsent {
+		if err := description.ValidateCertificateKey(key); err != nil {
+			return false, err
+		}
+	}
+	return description.CertState != adapters.SlotStatePresent ||
+		description.CertSource != adapters.CertificateSourceStandard ||
+		!bytes.Equal(description.CertDER, der), nil
+}
+
+func inspectCertificateImport(runtime *adapters.Runtime, request CertImportRequest) (adapters.SlotDescription, error) {
+	description, err := inspectCertificateMutation(runtime, request.Slot, request.Raw)
+	if err != nil {
+		return description, err
+	}
+	algorithm := description.KeyAlgorithm
+	if description.Metadata != nil && description.Metadata.Algorithm != adapters.KeyAlgorithmUnknown && description.Metadata.Algorithm != "" {
+		algorithm = string(description.Metadata.Algorithm)
+	}
+	switch adapters.KeyAlgorithm(algorithm) {
+	case adapters.KeyAlgorithmX25519:
+		return description, UnsupportedError("x25519 certificate import is not supported: no X.509 profile", "use a slot backed by rsa, ecdsa, ed25519, or ml-dsa")
+	case adapters.KeyAlgorithmMLKEM512, adapters.KeyAlgorithmMLKEM768, adapters.KeyAlgorithmMLKEM1024:
+		return description, UnsupportedError(fmt.Sprintf("certificate import for algorithm %s is not supported by this release", algorithm), "inspect capabilities with piv info")
+	case adapters.KeyAlgorithmMLDSA44, adapters.KeyAlgorithmMLDSA65, adapters.KeyAlgorithmMLDSA87:
+		if !request.Raw {
+			return description, postQuantumCertificateRequiresRaw()
+		}
+	}
+	return description, nil
+}
+
+func postQuantumCertificateRequiresRaw() error {
+	return UnsupportedError("post-quantum certificate requires --raw: ml-dsa certificates have no strict X.509 profile", "rerun with --raw-cert to store raw certificate bytes")
 }
 
 // CertDelete deletes a certificate from a slot.
@@ -276,8 +348,12 @@ func (s *MutationService) CertDelete(ctx context.Context, request DeleteRequest)
 	}()
 	defer func() { _ = target.Close() }()
 
-	slotView, err := describeSlot(target.Runtime, request.Slot)
-	if err != nil {
+	var needed bool
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		needed, err = certificateDeletionNeeded(runtime, request.Slot)
+		return err
+	}); err != nil {
 		return Response{}, err
 	}
 	plan := s.planner.Build(
@@ -286,7 +362,7 @@ func (s *MutationService) CertDelete(ctx context.Context, request DeleteRequest)
 		[]string{fmt.Sprintf("remove the certificate stored in slot %s", SlotName(request.Slot))},
 		nil,
 	)
-	if !slotView.CertPresent {
+	if !needed {
 		response := Response{Command: "cert-delete", Target: target.Summary, Result: MutationResult{Action: "cert-delete", Changed: false, Notes: []string{"certificate is already absent"}}}
 		response.traceLines = target.TraceLines()
 		return response, nil
@@ -299,15 +375,48 @@ func (s *MutationService) CertDelete(ctx context.Context, request DeleteRequest)
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
-	if err := s.authenticateForCertificateWrite(target.Runtime, request.Global, request.ManagementKey); err != nil {
+	if err := s.resolveCertificateCredentials(target.Runtime, request.Global, request.ManagementKey); err != nil {
 		return Response{}, err
 	}
-	if err := clearCertificate(target.Runtime, request.Slot); err != nil {
+	changed, err := target.withMutationTransaction(ctx, "certificate deletion", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		if adapter, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
+			return adapter.ApplyCertificateChange(runtime.Session, request.Slot, nil)
+		}
+		needed, err := certificateDeletionNeeded(runtime, request.Slot)
+		if err != nil || !needed {
+			return false, err
+		}
+		if err := authenticateCertificateMutation(runtime); err != nil {
+			return false, err
+		}
+		err = clearCertificate(runtime, request.Slot)
+		return err == nil, err
+	})
+	if err != nil && !changed {
 		return Response{}, err
 	}
-	response = Response{Command: "cert-delete", Target: target.Summary, Result: MutationResult{Action: "cert-delete", Changed: true}}
+	result := MutationResult{Action: "cert-delete", Changed: changed}
+	if !changed {
+		result.Notes = []string{"certificate is already absent"}
+	}
+	response = Response{Command: "cert-delete", Target: target.Summary, Result: result}
 	response.traceLines = target.TraceLines()
-	return response, nil
+	return response, err
+}
+
+func certificateDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
+	if adapter, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
+		return adapter.CertificateChangeNeeded(runtime.Session, slot, nil)
+	}
+	if adapter, ok := runtime.Adapter.(adapters.CertificateAdapter); ok {
+		_, err := adapter.ReadCertificate(runtime.Session, slot)
+		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	description, err := inspectCertificateMutation(runtime, slot, true)
+	return description.CertState == adapters.SlotStatePresent, err
 }
 
 // KeyGenerate generates a new slot key, including ML-KEM decapsulation keys
@@ -331,6 +440,9 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 	}()
 	defer func() { _ = target.Close() }()
 
+	if err := checkKeyGenerationCapability(target.Runtime.Adapter, request.PinPolicy, request.TouchPolicy); err != nil {
+		return Response{}, err
+	}
 	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
 	if err != nil {
 		return Response{}, err
@@ -346,15 +458,16 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
-	if err := target.Runtime.AuthenticateManagementKey(); err != nil {
+	changed, err := target.withMutationTransaction(ctx, "key generation", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		_, err := generateKeyPairWithPolicies(runtime, request.Slot, request.Algorithm, request.PinPolicy, request.TouchPolicy)
+		return err == nil, err
+	})
+	if err != nil && !changed {
 		return Response{}, err
 	}
-	if _, err := generateKeyPairWithPolicies(target.Runtime, request.Slot, request.Algorithm, request.PinPolicy, request.TouchPolicy); err != nil {
-		return Response{}, err
-	}
-	response = Response{Command: "key-generate", Target: target.Summary, Result: MutationResult{Action: "key-generate", Changed: true, Algorithm: request.AlgorithmName}}
+	response = Response{Command: "key-generate", Target: target.Summary, Result: MutationResult{Action: "key-generate", Changed: changed, Algorithm: request.AlgorithmName}}
 	response.traceLines = target.TraceLines()
-	return response, nil
+	return response, err
 }
 
 // KeyImport imports a private key into a slot. RSA-1024/2048/3072/4096,
@@ -379,17 +492,6 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 	default:
 		return Response{}, UsageError(fmt.Sprintf("unsupported import algorithm %q", request.AlgorithmName), "use p256, p384, rsa1024, rsa2048, rsa3072, rsa4096, ed25519, x25519, mlkem512, mlkem768, or mlkem1024")
 	}
-	inputData, err := ReadInputFile(request.Path, s.input)
-	if err != nil {
-		return Response{}, err
-	}
-	privateKey, err := ParsePrivateKeyForAlgorithm(inputData, request.Algorithm)
-	if err != nil {
-		return Response{}, err
-	}
-	if err := checkImportKeyMatch(request.Algorithm, privateKey); err != nil {
-		return Response{}, err
-	}
 	resolver := s.resolver(request.Global)
 	target, err := s.targets.Resolve(ctx, request.Global)
 	if err != nil {
@@ -405,6 +507,20 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 	}()
 	defer func() { _ = target.Close() }()
 
+	if _, ok := target.Runtime.Adapter.(adapters.KeyImportAdapter); !ok {
+		return Response{}, unsupportedManagedKeyOperation("import")
+	}
+	inputData, err := ReadInputFile(request.Path, s.input)
+	if err != nil {
+		return Response{}, err
+	}
+	privateKey, err := ParsePrivateKeyForAlgorithm(inputData, request.Algorithm)
+	if err != nil {
+		return Response{}, err
+	}
+	if err := checkImportKeyMatch(request.Algorithm, privateKey); err != nil {
+		return Response{}, err
+	}
 	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
 	if err != nil {
 		return Response{}, err
@@ -420,15 +536,16 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
-	if err := target.Runtime.AuthenticateManagementKey(); err != nil {
+	changed, err := target.withMutationTransaction(ctx, "key import", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		err := importKeyPair(runtime, request.Slot, request.Algorithm, privateKey, request.PinPolicy, request.TouchPolicy)
+		return err == nil, err
+	})
+	if err != nil && !changed {
 		return Response{}, err
 	}
-	if err := importKeyPair(target.Runtime, request.Slot, request.Algorithm, privateKey, request.PinPolicy, request.TouchPolicy); err != nil {
-		return Response{}, err
-	}
-	response = Response{Command: "key-import", Target: target.Summary, Result: MutationResult{Action: "key-import", Changed: true, Algorithm: request.AlgorithmName}}
+	response = Response{Command: "key-import", Target: target.Summary, Result: MutationResult{Action: "key-import", Changed: changed, Algorithm: request.AlgorithmName}}
 	response.traceLines = target.TraceLines()
-	return response, nil
+	return response, err
 }
 
 func checkImportKeyMatch(algorithm byte, privateKey crypto.PrivateKey) error {
@@ -547,23 +664,6 @@ func opaqueRawLength(key *piv.OpaquePrivateKey) int {
 	return len(key.Raw)
 }
 
-// bestEffortSlotAlgorithm resolves the slot key algorithm without failing
-// the caller when the slot is empty or metadata is unavailable.
-func bestEffortSlotAlgorithm(runtime *adapters.Runtime, slot piv.Slot) (byte, bool) {
-	if runtime == nil {
-		return 0, false
-	}
-	publicKey, err := readPublicKey(runtime, slot)
-	if err != nil {
-		return 0, false
-	}
-	algorithm, _, err := InferPublicKeyAlgorithm(publicKey)
-	if err != nil {
-		return 0, false
-	}
-	return algorithm, true
-}
-
 // KeyDelete deletes a slot key.
 func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, managementKey SecretRequest) (response Response, err error) {
 	if err := rejectAttestationSlot(request.Slot); err != nil {
@@ -584,18 +684,19 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	}()
 	defer func() { _ = target.Close() }()
 
-	slotView, err := describeSlot(target.Runtime, request.Slot)
-	if err != nil {
+	deleter, ok := target.Runtime.Adapter.(adapters.KeyDeletionAdapter)
+	if !ok {
+		return Response{}, UnsupportedError("key deletion is not supported on the selected token", "inspect capabilities with piv info")
+	}
+	var present bool
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		description, err := inspectKeyDelete(runtime, request.Slot)
+		present = description.KeyState == adapters.SlotStatePresent
+		return err
+	}); err != nil {
 		return Response{}, err
 	}
-	if slotView.KeyUnknown {
-		return Response{}, InternalError(
-			fmt.Sprintf("slot %s key state is unknown", SlotName(request.Slot)),
-			"inspect slot state with piv slot show <slot>",
-			fmt.Errorf("cannot confirm key absence for slot %s: slot key state is unknown", SlotName(request.Slot)),
-		)
-	}
-	if !slotView.KeyPresent {
+	if !present {
 		response := Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", Changed: false, Notes: []string{"key is already absent"}}}
 		response.traceLines = target.TraceLines()
 		return response, nil
@@ -618,15 +719,57 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
-	if err := target.Runtime.AuthenticateManagementKey(); err != nil {
+	changed, err := target.withMutationTransaction(ctx, "key deletion", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
+			return adapter.ApplyKeyDeletion(runtime.Session, request.Slot)
+		}
+		description, err := inspectKeyDelete(runtime, request.Slot)
+		if err != nil || description.KeyState != adapters.SlotStatePresent {
+			return false, err
+		}
+		if !adapterAuthenticatesManagedKeys(runtime.Adapter) {
+			if err := runtime.AuthenticateManagementKey(); err != nil {
+				return false, err
+			}
+		}
+		err = deleter.DeleteKey(runtime.Session, request.Slot)
+		return err == nil, err
+	})
+	if err != nil && !changed {
 		return Response{}, err
 	}
-	if err := deleteKeyPair(target.Runtime, request.Slot); err != nil {
-		return Response{}, err
+	result := MutationResult{Action: "key-delete", Changed: changed}
+	if !changed {
+		result.Notes = []string{"key is already absent"}
 	}
-	response = Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", Changed: true}}
+	response = Response{Command: "key-delete", Target: target.Summary, Result: result}
 	response.traceLines = target.TraceLines()
-	return response, nil
+	return response, err
+}
+
+func inspectKeyDelete(runtime *adapters.Runtime, slot piv.Slot) (adapters.SlotDescription, error) {
+	description, err := adapterslots.DescribeSlot(runtime, slot)
+	if err != nil {
+		return description, err
+	}
+	if err := errors.Join(description.PublicKeyError, description.KeyError, description.CertError, description.StandaloneKeyError); err != nil {
+		return description, err
+	}
+	switch description.KeyState {
+	case adapters.SlotStateAbsent:
+		if description.CertState == adapters.SlotStatePresent || description.StandaloneKeyState == adapters.SlotStatePresent || description.ManagedKeyState == adapters.SlotStatePresent {
+			return description, piv.ErrPublicKeyConflict
+		}
+		return description, nil
+	case adapters.SlotStatePresent:
+		return description, nil
+	default:
+		return description, InternalError(
+			fmt.Sprintf("slot %s key state is unknown", SlotName(slot)),
+			"inspect slot state with piv slot show <slot>",
+			fmt.Errorf("cannot confirm key absence for slot %s: slot key state is unknown", SlotName(slot)),
+		)
+	}
 }
 
 // KeySign signs input data with a slot key. The --hash mode selects both
@@ -937,11 +1080,18 @@ func (s *MutationService) MGMVerify(ctx context.Context, request MGMVerifyReques
 	}()
 	defer func() { _ = target.Close() }()
 
-	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.Key, request.Algorithm)
+	_, err = s.setManagementCredentials(target.Runtime, resolver, request.Key, request.Algorithm)
 	if err != nil {
 		return Response{}, err
 	}
-	if err := target.Runtime.AuthenticateManagementKey(); err != nil {
+	var algorithmName string
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		if err := runtime.AuthenticateManagementKey(); err != nil {
+			return err
+		}
+		algorithmName = AlgorithmName(runtime.Session.ManagementAlgorithm)
+		return nil
+	}); err != nil {
 		return Response{}, err
 	}
 	response = Response{Command: "mgm-verify", Target: target.Summary, Result: VerificationResult{Subject: "management-key", Verified: true, Algorithm: algorithmName}}
@@ -991,7 +1141,9 @@ func (s *MutationService) MGMRotate(ctx context.Context, request MGMRotateReques
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
-	if err := adaptersadmin.ChangeManagementKeyWithTouch(target.Runtime, request.NewAlgorithm, newKey, request.RequireTouch); err != nil {
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		return adaptersadmin.ChangeManagementKeyWithTouch(runtime, request.NewAlgorithm, newKey, request.RequireTouch)
+	}); err != nil {
 		return Response{}, err
 	}
 	response = Response{Command: "mgm-rotate", Target: target.Summary, Result: MutationResult{Action: "mgm-rotate", Changed: true, Algorithm: request.NewAlgorithmName}}
@@ -1038,8 +1190,12 @@ func (s *MutationService) SetupInit(ctx context.Context, request SetupInitReques
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
-	result, err := initializeToken(target.Runtime, adapters.InitializeTokenParams{ClearContainers: true, ProvisionIdentity: true})
-	if err != nil {
+	var result *adapters.InitializationResult
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		result, err = initializeToken(runtime, adapters.InitializeTokenParams{ClearContainers: true, ProvisionIdentity: true})
+		return err
+	}); err != nil {
 		return Response{}, err
 	}
 	response = Response{Command: "setup-init", Target: target.Summary, Result: MutationResult{Action: "setup-init", Changed: true, Steps: result.Steps, Notes: result.Notes}}
@@ -1099,7 +1255,9 @@ func (s *MutationService) SetupReset(ctx context.Context, request SetupResetRequ
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
-	if err := adaptersadmin.ResetToken(target.Runtime, params); err != nil {
+	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		return adaptersadmin.ResetToken(runtime, params)
+	}); err != nil {
 		return Response{}, err
 	}
 	result := MutationResult{Action: "setup-reset", Changed: true}
@@ -1150,15 +1308,21 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}
-	if err := target.Runtime.AuthenticateManagementKey(); err != nil {
+	changed, err := target.withMutationTransaction(ctx, "slot reset", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		if !adapterAuthenticatesManagedKeys(runtime.Adapter) {
+			if err := runtime.AuthenticateManagementKey(); err != nil {
+				return false, err
+			}
+		}
+		err := adaptersadmin.ResetSlot(runtime, request.Slot)
+		return err == nil, err
+	})
+	if err != nil && !changed {
 		return Response{}, err
 	}
-	if err := adaptersadmin.ResetSlot(target.Runtime, request.Slot); err != nil {
-		return Response{}, err
-	}
-	response = Response{Command: "setup-reset-slot", Target: target.Summary, Result: MutationResult{Action: "setup-reset-slot", Changed: true}}
+	response = Response{Command: "setup-reset-slot", Target: target.Summary, Result: MutationResult{Action: "setup-reset-slot", Changed: changed}}
 	response.traceLines = target.TraceLines()
-	return response, nil
+	return response, err
 }
 
 func (s *MutationService) setManagementCredentials(runtime *adapters.Runtime, resolver *CredentialResolver, request SecretRequest, explicitAlgorithm byte) (string, error) {
@@ -1167,8 +1331,9 @@ func (s *MutationService) setManagementCredentials(runtime *adapters.Runtime, re
 		return "", err
 	}
 	algorithm := explicitAlgorithm
-	if algorithm == 0 {
-		resolved, resolveErr := adapters.ResolveManagementKeyAlgorithm(runtime.Session, runtime.Adapter, key)
+	if algorithm == 0 && len(key) != 24 {
+		// Only unambiguous key lengths can be resolved without applet I/O.
+		resolved, resolveErr := adapters.ResolveManagementKeyAlgorithm(nil, nil, key)
 		if resolveErr != nil {
 			return "", resolveErr
 		}
@@ -1176,6 +1341,9 @@ func (s *MutationService) setManagementCredentials(runtime *adapters.Runtime, re
 	}
 	runtime.Session.ManagementAlgorithm = algorithm
 	runtime.Session.ManagementKey = append([]byte(nil), key...)
+	if algorithm == 0 {
+		return "24 bytes", nil
+	}
 	return AlgorithmName(algorithm), nil
 }
 
@@ -1263,6 +1431,9 @@ func requiresCertificateManagementAuth(runtime *adapters.Runtime) bool {
 	if runtime == nil || runtime.Adapter == nil {
 		return false
 	}
+	if _, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
+		return true
+	}
 	switch runtime.Adapter.Name() {
 	case "yubikey", "safenet":
 		return true
@@ -1271,21 +1442,20 @@ func requiresCertificateManagementAuth(runtime *adapters.Runtime) bool {
 	}
 }
 
-// authenticateForCertificateWrite resolves management credentials and
-// authenticates before a certificate import or delete on tokens whose
-// adapter requires it. Standard tokens skip authentication entirely so
-// credential-free writes keep working. Idempotent no-change and dry-run
-// paths return before this point and never touch credentials.
-func (s *MutationService) authenticateForCertificateWrite(runtime *adapters.Runtime, global GlobalOptions, request SecretRequest) error {
+// resolveCertificateCredentials runs before the transaction because credentials
+// may be read from a terminal or stdin.
+func (s *MutationService) resolveCertificateCredentials(runtime *adapters.Runtime, global GlobalOptions, request SecretRequest) error {
 	if !requiresCertificateManagementAuth(runtime) {
 		return nil
 	}
 	resolver := s.resolver(global)
-	if _, err := s.setManagementCredentials(runtime, resolver, request, 0); err != nil {
-		return err
-	}
-	if err := runtime.AuthenticateManagementKey(); err != nil {
-		return err
+	_, err := s.setManagementCredentials(runtime, resolver, request, 0)
+	return err
+}
+
+func authenticateCertificateMutation(runtime *adapters.Runtime) error {
+	if requiresCertificateManagementAuth(runtime) {
+		return runtime.AuthenticateManagementKey()
 	}
 	return nil
 }

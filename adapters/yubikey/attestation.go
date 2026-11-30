@@ -107,7 +107,7 @@ func (a *Adapter) AttestKey(session *adapters.Session, slot piv.Slot) ([]byte, e
 //
 // Like yubikit's read of OBJECT_ID.ATTESTATION, the object payload is a
 // standard PIV data object, so the DER certificate is unwrapped with
-// piv.ParseCertificateObject and returned without x509 verification.
+// piv.ParseCertificateObjectDER and returned without x509 verification.
 func (a *Adapter) AttestationCertificate(session *adapters.Session) ([]byte, error) {
 	if err := requireSessionClient(session); err != nil {
 		return nil, err
@@ -117,7 +117,7 @@ func (a *Adapter) AttestationCertificate(session *adapters.Session) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("yubikey: read attestation certificate object: %w", err)
 	}
-	cert, err := piv.ParseCertificateObject(data)
+	cert, err := parseSlotCertificate(data)
 	if err != nil {
 		return nil, fmt.Errorf("yubikey: parse attestation certificate object: %w", err)
 	}

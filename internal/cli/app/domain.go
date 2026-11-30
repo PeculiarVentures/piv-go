@@ -1,12 +1,17 @@
 package app
 
 import (
+	"context"
 	"crypto"
+	"errors"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
 	adaptersinit "github.com/PeculiarVentures/piv-go/adapters/initialization"
+	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -14,14 +19,89 @@ func readCertificate(runtime *adapters.Runtime, slot piv.Slot) ([]byte, error) {
 	if certificateAdapter, ok := runtime.Adapter.(adapters.CertificateAdapter); ok {
 		return certificateAdapter.ReadCertificate(runtime.Session, slot)
 	}
-	return runtime.Session.Client.ReadCertificate(slot)
+	tag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		return nil, err
+	}
+	data, err := runtime.Session.Client.GetData(tag)
+	if err != nil {
+		return nil, err
+	}
+	description := describeStandardCertificateObject(data, nil, true)
+	switch description.CertState {
+	case adapters.SlotStateAbsent:
+		return nil, iso7816.StatusError(iso7816.SwFileNotFound)
+	case adapters.SlotStatePresent:
+		return description.CertDER, nil
+	default:
+		return nil, errors.Join(piv.ErrMalformedPublicObject, description.CertError)
+	}
 }
 
 func readPublicKey(runtime *adapters.Runtime, slot piv.Slot) (crypto.PublicKey, error) {
 	if certificateAdapter, ok := runtime.Adapter.(adapters.CertificateAdapter); ok {
 		return certificateAdapter.ReadPublicKey(runtime.Session, slot)
 	}
-	return runtime.Session.Client.ReadPublicKey(slot)
+	description, err := adapterslots.DescribeSlot(runtime, slot)
+	if err != nil {
+		return nil, err
+	}
+	return adapterslots.ResolvedPublicKey(description)
+}
+
+// describeStandardCertificateObject accepts opaque tag 70 bytes only after the
+// container and compression passed validation. CertDER is assigned by the
+// inspector before it tries to extract an X.509 public key from the payload.
+func describeStandardCertificateObject(data []byte, readErr error, allowOpaque bool) adapters.SlotDescription {
+	description := adapterslots.DescribeDataObject(data, readErr)
+	if allowOpaque && description.CertState == adapters.SlotStateError && len(description.CertDER) > 0 {
+		description.SetCertState(adapters.SlotStatePresent, nil)
+		description.PublicKeyError = nil
+		if description.KeyError != nil {
+			description.PublicKeyError = errors.Join(piv.ErrMalformedPublicObject, description.KeyError)
+		}
+	}
+	return description
+}
+
+func inspectCertificateMutation(runtime *adapters.Runtime, slot piv.Slot, allowOpaque bool) (adapters.SlotDescription, error) {
+	if !allowOpaque || runtime.Adapter != nil {
+		description, err := adapterslots.DescribeSlot(runtime, slot)
+		if err != nil {
+			return description, err
+		}
+		return description, description.ValidateCertificateMutation(slot)
+	}
+	tag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		return adapters.SlotDescription{}, err
+	}
+	data, readErr := runtime.Session.Client.GetData(tag)
+	description := describeStandardCertificateObject(data, readErr, true)
+	description.Slot = slot
+	return description, description.ValidateCertificateMutation(slot)
+}
+
+func (target *ResolvedTarget) withTransaction(ctx context.Context, operation func(*adapters.Runtime) error) error {
+	return target.Session.WithTransactionContext(ctx, func(session *adapters.Session) error {
+		return operation(adapters.NewRuntime(session, target.Runtime.Adapter))
+	})
+}
+
+// withMutationTransaction records whether the changing callback confirmed its
+// writes. A successful read, SELECT or idempotent callback confirms no write.
+func (target *ResolvedTarget) withMutationTransaction(ctx context.Context, action string, slot piv.Slot, operation func(*adapters.Runtime) (bool, error)) (bool, error) {
+	var changed bool
+	err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		changed, err = operation(runtime)
+		return err
+	})
+	var endErr *piv.TransactionEndError
+	if changed && errors.As(err, &endErr) && endErr.CallbackSucceeded {
+		return true, &ConfirmedMutationError{Action: action, Slot: slot, Err: err}
+	}
+	return changed, err
 }
 
 func writeCertificate(runtime *adapters.Runtime, slot piv.Slot, certData []byte) error {
@@ -38,39 +118,71 @@ func clearCertificate(runtime *adapters.Runtime, slot piv.Slot) error {
 	return runtime.Session.Client.DeleteCertificate(slot)
 }
 
-func generateKeyPair(runtime *adapters.Runtime, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
-	return generateKeyPairWithPolicies(runtime, slot, algorithm, piv.PinPolicyDefault, piv.TouchPolicyDefault)
+func unsupportedManagedKeyOperation(action string) error {
+	return UnsupportedError("managed key "+action+" is not supported on the selected token", "select an adapter that supports this operation for your token model with --adapter")
+}
+
+func checkKeyGenerationCapability(adapter adapters.Adapter, pinPolicy, touchPolicy byte) error {
+	if _, ok := adapter.(adapters.KeyGenerationPolicyAdapter); ok {
+		return nil
+	}
+	if _, ok := adapter.(adapters.KeyGenerationAdapter); !ok {
+		return unsupportedManagedKeyOperation("generation")
+	}
+	if pinPolicy != piv.PinPolicyDefault || touchPolicy != piv.TouchPolicyDefault {
+		return UnsupportedError("PIN/touch policies are not supported on the selected token", "use default policies or select a YubiKey token")
+	}
+	return nil
 }
 
 func generateKeyPairWithPolicies(runtime *adapters.Runtime, slot piv.Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (crypto.PublicKey, error) {
+	if err := checkKeyGenerationCapability(runtime.Adapter, pinPolicy, touchPolicy); err != nil {
+		return nil, err
+	}
+	if !adapterAuthenticatesManagedKeys(runtime.Adapter) {
+		if err := runtime.AuthenticateManagementKey(); err != nil {
+			return nil, err
+		}
+	}
 	if generator, ok := runtime.Adapter.(adapters.KeyGenerationPolicyAdapter); ok {
 		return generator.GenerateKey(runtime.Session, slot, algorithm, pinPolicy, touchPolicy)
 	}
-	if pinPolicy != piv.PinPolicyDefault || touchPolicy != piv.TouchPolicyDefault {
-		return nil, UnsupportedError("PIN/touch policies are not supported on the selected token", "use default policies or select a YubiKey token")
-	}
-	if generator, ok := runtime.Adapter.(adapters.KeyGenerationAdapter); ok {
-		if err := generator.PrepareGenerateKey(runtime.Session, slot, algorithm); err != nil {
-			return nil, err
-		}
+	generator := runtime.Adapter.(adapters.KeyGenerationAdapter)
+	if err := generator.PrepareGenerateKey(runtime.Session, slot, algorithm); err != nil {
+		return nil, err
 	}
 	publicKey, err := runtime.Session.Client.GenerateKeyPair(slot, algorithm)
 	if err != nil {
 		return nil, err
 	}
-	if generator, ok := runtime.Adapter.(adapters.KeyGenerationAdapter); ok {
-		if err := generator.FinalizeGenerateKey(runtime.Session, slot, algorithm, publicKey); err != nil {
-			return nil, err
-		}
+	if err := generator.FinalizeGenerateKey(runtime.Session, slot, algorithm, publicKey); err != nil {
+		return nil, err
 	}
 	return publicKey, nil
 }
 
 func importKeyPair(runtime *adapters.Runtime, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
-	if importer, ok := runtime.Adapter.(adapters.KeyImportAdapter); ok {
-		return importer.ImportKey(runtime.Session, slot, algorithm, privateKey, pinPolicy, touchPolicy)
+	importer, ok := runtime.Adapter.(adapters.KeyImportAdapter)
+	if !ok {
+		return unsupportedManagedKeyOperation("import")
 	}
-	return runtime.Session.Client.ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy)
+	if !adapterAuthenticatesManagedKeys(runtime.Adapter) {
+		if err := runtime.AuthenticateManagementKey(); err != nil {
+			return err
+		}
+	}
+	return importer.ImportKey(runtime.Session, slot, algorithm, privateKey, pinPolicy, touchPolicy)
+}
+
+// Older extension hooks receive a pre-authenticated session. The built-in
+// adapters authenticate after validating their own mutation preconditions.
+func adapterAuthenticatesManagedKeys(adapter adapters.Adapter) bool {
+	switch adapter.(type) {
+	case *yubikey.Adapter, *safenet.Adapter:
+		return true
+	default:
+		return false
+	}
 }
 
 // kemDecapsulator is implemented by adapters that decapsulate ML-KEM
@@ -87,13 +199,6 @@ func decapsulateSecret(runtime *adapters.Runtime, algorithm byte, slot piv.Slot,
 	return runtime.Session.Client.Decapsulate(algorithm, slot, ciphertext)
 }
 
-func deleteKeyPair(runtime *adapters.Runtime, slot piv.Slot) error {
-	if deleter, ok := runtime.Adapter.(adapters.KeyDeletionAdapter); ok {
-		return deleter.DeleteKey(runtime.Session, slot)
-	}
-	return UnsupportedError("key deletion is not supported on the selected token", "inspect capabilities with piv info")
-}
-
 func attestKey(runtime *adapters.Runtime, slot piv.Slot) ([]byte, error) {
 	if attester, ok := runtime.Adapter.(adapters.KeyAttestationAdapter); ok {
 		return attester.AttestKey(runtime.Session, slot)
@@ -106,22 +211,40 @@ func describeSlot(runtime *adapters.Runtime, slot piv.Slot) (SlotView, error) {
 	if err != nil {
 		return SlotView{}, err
 	}
+	publicError := ""
+	if description.PublicKeyError != nil {
+		publicError = description.PublicKeyError.Error()
+	}
 	return SlotView{
-		Name:            SlotName(slot),
-		Hex:             SlotHex(slot),
-		KeyPresent:      description.KeyPresent,
-		KeyUnknown:      description.KeyUnknown,
-		KeyAlgorithm:    description.KeyAlgorithm,
-		PublicKeySource: description.PublicKeySource,
-		CertPresent:     description.CertPresent,
-		CertLabel:       description.CertLabel,
+		Name:                SlotName(slot),
+		Hex:                 SlotHex(slot),
+		KeyPresent:          description.KeyPresent,
+		KeyUnknown:          description.KeyUnknown,
+		KeyState:            description.KeyState,
+		ManagedKeyState:     description.ManagedKeyState,
+		PublicKeyError:      publicError,
+		PublicKeyConsistent: description.PublicKeyConsistent,
+		KeyAlgorithm:        description.KeyAlgorithm,
+		PublicKeySource:     description.PublicKeySource,
+		CertPresent:         description.CertPresent,
+		CertLabel:           description.CertLabel,
 	}, nil
 }
 
-func describePrimarySlots(runtime *adapters.Runtime) ([]SlotView, error) {
+func describeSelectedSlot(ctx context.Context, target *ResolvedTarget, slot piv.Slot) (SlotView, error) {
+	var result SlotView
+	err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		result, err = describeSlot(runtime, slot)
+		return err
+	})
+	return result, err
+}
+
+func describePrimarySlots(ctx context.Context, target *ResolvedTarget) ([]SlotView, error) {
 	result := make([]SlotView, 0, len(primarySlots))
 	for _, slot := range primarySlots {
-		description, err := describeSlot(runtime, slot)
+		description, err := describeSelectedSlot(ctx, target, slot)
 		if err != nil {
 			return nil, err
 		}

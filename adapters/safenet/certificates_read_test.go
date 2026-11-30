@@ -2,7 +2,8 @@ package safenet
 
 import (
 	"bytes"
-	"crypto/elliptic"
+	"compress/gzip"
+	"crypto/ecdsa"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -15,14 +16,96 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+func TestReadCertificateRequiresNonemptyPayload(t *testing.T) {
+	const slot = piv.SlotSignature
+	missing := publicObjectReply{sw: iso7816.SwFileNotFound}
+	empty := publicObjectReply{data: buildCertificateObject(nil), sw: iso7816.SwSuccess}
+	for _, tc := range []struct {
+		name     string
+		standard publicObjectReply
+		mirror   publicObjectReply
+	}{{"standard", empty, missing}, {"mirror", missing, empty}} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NewAdapter().ReadCertificate(publicObjectSession(t, slot, tc.standard, tc.mirror), slot)
+			if got != nil || !errors.Is(err, piv.ErrMalformedPublicObject) {
+				t.Fatalf("empty certificate read = %X, %v", got, err)
+			}
+		})
+	}
+	legacy := []byte{0x30, 0x01, 0x00}
+	opaque := publicObjectReply{data: buildCertificateObject(legacy), sw: iso7816.SwSuccess}
+	got, err := NewAdapter().ReadCertificate(publicObjectSession(t, slot, missing, opaque), slot)
+	if err != nil || !bytes.Equal(got, legacy) {
+		t.Fatalf("opaque legacy certificate read = %X, %v", got, err)
+	}
+}
+
+func TestReadCompressedCertificateFromStandardAndMirror(t *testing.T) {
+	cert := mustCreateSafeNetTestCertificate(t)
+	var payload bytes.Buffer
+	writer := gzip.NewWriter(&payload)
+	if _, err := writer.Write(cert); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	object := iso7816.EncodeTLV(0x70, payload.Bytes())
+	object = append(object, iso7816.EncodeTLV(0x71, []byte{1})...)
+	object = append(object, iso7816.EncodeTLV(0xFE, nil)...)
+	compressed := publicObjectReply{data: iso7816.EncodeTLV(0x53, object), sw: iso7816.SwSuccess}
+	missing := publicObjectReply{sw: iso7816.SwFileNotFound}
+	for _, tc := range []struct {
+		source   adapters.CertificateSource
+		standard publicObjectReply
+		mirror   publicObjectReply
+	}{
+		{adapters.CertificateSourceStandard, compressed, missing},
+		{adapters.CertificateSourceMirror, missing, compressed},
+	} {
+		t.Run(string(tc.source), func(t *testing.T) {
+			const slot = piv.SlotSignature
+			adapter := NewAdapter()
+			got, err := adapter.ReadCertificate(publicObjectSession(t, slot, tc.standard, tc.mirror), slot)
+			if err != nil || !bytes.Equal(got, cert) {
+				t.Fatalf("decoded certificate = %X, %v", got, err)
+			}
+			d, err := adapter.DescribeSlot(publicObjectSession(t, slot, tc.standard, tc.mirror), slot)
+			if err != nil || d.Slot != slot || d.CertSource != tc.source || d.CertState != adapters.SlotStatePresent ||
+				!bytes.Equal(d.CertDER, cert) || !bytes.Equal(d.CertRaw, payload.Bytes()) {
+				t.Fatalf("certificate description = %+v, %v", d, err)
+			}
+		})
+	}
+}
+
+func TestReadableMirrorDoesNotHideStandardCertificateFailure(t *testing.T) {
+	const slot = piv.SlotSignature
+	mirror := publicObjectReply{data: buildCertificateObject(mustCreateSafeNetTestCertificate(t)), sw: iso7816.SwSuccess}
+	adapter := NewAdapter()
+	denied := publicObjectReply{sw: iso7816.SwSecurityNotSatisfied}
+	if _, err := adapter.ReadCertificate(publicObjectSession(t, slot, denied, mirror), slot); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+		t.Fatalf("standard read error = %v, want access denied", err)
+	}
+	badGzip := iso7816.EncodeTLV(0x70, []byte{1, 2, 3})
+	badGzip = append(badGzip, iso7816.EncodeTLV(0x71, []byte{1})...)
+	malformed := publicObjectReply{data: iso7816.EncodeTLV(0x53, badGzip), sw: iso7816.SwSuccess}
+	if _, err := adapter.ReadCertificate(publicObjectSession(t, slot, malformed, mirror), slot); err == nil || isKeyNotFound(err) {
+		t.Fatalf("standard certificate decode failure was lost: %v", err)
+	}
+}
+
 func TestDirectReadersDistinguishEmptyPublicObjects(t *testing.T) {
 	certificate := mustCreateSafeNetTestCertificate(t)
 	parsedCertificate, err := x509.ParseCertificate(certificate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	curve := elliptic.P256()
-	keyObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, elliptic.Marshal(curve, curve.Params().Gx, curve.Params().Gy))))
+	point, err := parsedCertificate.PublicKey.(*ecdsa.PublicKey).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 	storedKey, err := piv.ParsePublicKeyObject(keyObject)
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +307,11 @@ func TestDirectReadersPreservePublicObjectErrorPrecedence(t *testing.T) {
 				standard, mirror := publicObjectReply{sw: tc.standardSW}, publicObjectReply{sw: tc.mirrorSW}
 				_, certErr := NewAdapter().ReadCertificate(publicObjectSession(t, slot, standard, mirror), slot)
 				_, keyErr := NewAdapter().ReadPublicKey(publicObjectSession(t, slot, standard, mirror), slot)
-				if !iso7816.IsStatus(certErr, tc.wantSW) || !iso7816.IsStatus(keyErr, tc.wantSW) {
+				keySW := tc.wantSW
+				if isKeyNotFound(certErr) {
+					keySW = iso7816.SwFileNotFound
+				}
+				if !iso7816.IsStatus(certErr, tc.wantSW) || !iso7816.IsStatus(keyErr, keySW) {
 					t.Fatalf("certificate error = %v, public key error = %v; want status %04X", certErr, keyErr, tc.wantSW)
 				}
 			})

@@ -31,6 +31,12 @@ It is designed around token tasks rather than raw APDU sequences. The default fl
 
 When `--json` is enabled, stdout is reserved for JSON only. Human-facing notes, warnings, prompts, and trace output go to stderr.
 
+During reader discovery and selection, a timeout can return control while a
+native PC/SC call is still pending. The discovery or selection worker keeps
+its handles until the call and any acquired transaction finish, then
+disconnects the card before releasing its context. A reader-choice prompt
+checks the deadline before and after reading input from the terminal.
+
 ## Common workflows
 
 List readers and PIV readiness:
@@ -109,7 +115,13 @@ SafeNet uses its own reset procedure with the current
 management key and PUK; it does not run the YubiKey credential-blocking flow.
 `setup reset --dry-run` does not block credentials or reset either provider.
 Token reset and slot reset are separate adapter capabilities; YubiKey token
-reset does not enable SafeNet's slot reset behavior for YubiKey.
+reset does not enable SafeNet's slot reset behavior for YubiKey. SafeNet
+`setup reset-slot` refuses when the standard slot object still contains a
+certificate or legacy public-key template. Inspect the slot before resetting it.
+The reset clears the mirror before changing private slot state. A
+`partial-failure` identifies the failed stage and reports whether the private
+key may have changed. If all writes finish and transaction cleanup fails, the
+CLI reports that the reset completed before the cleanup error.
 
 YubiKey slot policies: `key generate` and `key import` accept
 `--pin-policy never|once|always` and `--touch-policy never|always|cached`
@@ -125,9 +137,11 @@ to require touch confirmation for management operations.
 (preview), `mlkem512`, `mlkem768`, `mlkem1024` (preview).
 
 - Generate implements RSA-3072/4096, Ed25519, X25519, ML-DSA, and ML-KEM
-  via `00 47 00 <slot> AC{80 <alg> [+AA pin][+AB touch]}` with the generated
-  public key stored as `0x53{7F49{...} + 71 00 + FE}` (RSA `81/82`,
-  Ed/X `86`, ML-DSA `87`, ML-KEM `88` with 800/1184/1568 bytes).
+  via `00 47 00 <slot> AC{80 <alg> [+AA pin][+AB touch]}` on supported
+  YubiKey firmware. Managed public-key reads use authoritative native
+  metadata when available, then a stored public key or a suitable certificate.
+  The [public-key lifecycle](public-key-lifecycle.md) describes vendor storage
+  and legacy compatibility.
 - Import implements RSA-3072/4096 (halves 192/256 bytes, tags `01-05`,
   `e=65537`, two primes), Ed25519/X25519 (tag `07`/`08`, 32-byte raw
   seed), and ML-KEM-512/768/1024 (tag `0x0A`, 64-byte raw seed `d||z`,
@@ -168,16 +182,20 @@ to require touch confirmation for management operations.
   are opaque and keep the PEM/DER gap; export their bytes with
   `key public <slot> --format raw|base64|hex`.
 
-Attestation (`key attest`, INS `00 F9 <slot> 00`) and key/certificate
-delete work for all implemented algorithms. `key delete` also clears the
-slot object holding the stored public key template, so post-delete
-inspection reports the slot empty. The attestation slot (F9)
-stays read-only and rejects before any APDU.
+Attestation (`key attest`, INS `00 F9 <slot> 00`) and private-key deletion
+depend on the selected adapter and device firmware. Managed `key delete`
+also clears the public objects associated with the slot. The attestation slot
+(F9) stays read-only and rejects mutation before any APDU.
 
 Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
-(or `PIV_MANAGEMENT_KEY`) like the key commands. Standard-transport tokens
-write without management credentials, preserving prior behavior.
+(or `PIV_MANAGEMENT_KEY`) like the key commands. The CLI checks current
+storage before requesting credentials and checks it again before writing.
+Importing an identical certificate can repair a legacy SafeNet mirror. Once
+the objects match the intended layout, a repeat import skips authentication
+and writing. The standard certificate path writes the PIV data object
+without management credentials and provides no adapter-backed public-key
+preservation.
 
 Prefer `--dry-run` when available. Use `--yes` only when your automation already validated the target device and credentials.
 
@@ -186,3 +204,23 @@ Prefer `--dry-run` when available. Use `--yes` only when your automation already
 Credential-bearing commands accept explicit stdin or environment-variable options. Prefer those mechanisms over shell arguments so that secrets do not leak into shell history or process listings.
 
 APDU traces can contain credential material and token metadata. Route traces to a controlled destination with `--trace-file`, and redact them before sharing.
+
+## Managed public-key state
+
+`key generate` and `key import` require an adapter that implements the
+requested operation. Explicit `--adapter standard` and automatic selection
+without a matching adapter return `unsupported-capability` for both
+commands. Select a supported adapter for the token model with `--adapter`.
+SafeNet Fusion supports managed generation but does not implement managed
+private-key import. Standard PIV certificate and read commands remain
+available. Applications that intentionally need raw key commands can call
+`piv.Client` directly.
+
+Slot JSON includes `key_state` (physical observation), `managed_key_state`
+(persisted logical record), `public_key_source`, `public_key_error`, and
+`public_key_consistent`. Missing public objects do not prove private-key absence.
+Public-key export distinguishes missing keys from conflicts, malformed data,
+authorization failures and read errors. `partial-failure` means a multi-command
+mutation may already have changed card state; inspect the slot before retrying.
+See [public-key lifecycle](public-key-lifecycle.md) for formats, error codes,
+legacy-device limitations and hardware qualification.

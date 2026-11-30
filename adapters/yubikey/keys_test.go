@@ -21,6 +21,11 @@ import (
 var yubiKeyTestChallenge = []byte{0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE}
 
 func newYubiKeyPolicySession(mock *emulator.Card) *adapters.Session {
+	// Managed operations select PIV while starting their card transaction.
+	// Explicit SELECT responses and queued failures take precedence.
+	if _, ok := mock.Responses[0xA4]; !ok {
+		mock.SetSuccessResponse(0xA4, nil)
+	}
 	return &adapters.Session{
 		Client:              piv.NewClient(mock),
 		ReaderName:          "Yubico YubiKey OTP+FIDO+CCID",
@@ -33,6 +38,27 @@ func enqueueManagementAuth(mock *emulator.Card) {
 	challengeResp := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, yubiKeyTestChallenge))
 	mock.EnqueueResponse(0x87, challengeResp, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0x87, nil, uint16(iso7816.SwSuccess))
+}
+
+func yubiKeyGetDataPrefix(tag uint) []byte {
+	object := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(tag))
+	return append([]byte{0x00, 0xCB, 0x3F, 0xFF, byte(len(object))}, object...)
+}
+
+func setYubiKeyDataResponse(mock *emulator.Card, tag uint, data []byte, status uint16) {
+	mock.RegisterPrefixHandler(yubiKeyGetDataPrefix(tag), func(_ *emulator.Card, _ []byte) ([]byte, error) {
+		return emulator.BuildResponse(data, status), nil
+	})
+}
+
+func setYubiKeySlotObjectResponse(t *testing.T, mock *emulator.Card, slot piv.Slot, data []byte) {
+	t.Helper()
+	tag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	setYubiKeyDataResponse(mock, tag, data, iso7816.SwSuccess)
 }
 
 func yubiKeyTestPoint(t *testing.T) []byte {
@@ -67,6 +93,8 @@ func TestYubiKeyAdapterGenerateKeyWithPolicies(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			point := yubiKeyTestPoint(t)
 			mock := emulator.NewCard()
+			mock.SetSuccessResponse(0xFD, []byte{4, 3, 7})
+			mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 			enqueueManagementAuth(mock)
 			mock.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 			mock.SetSuccessResponse(0xDB, nil)
@@ -131,6 +159,8 @@ func TestYubiKeyAdapterGenerateKeyWithPolicies(t *testing.T) {
 func TestYubiKeyAdapterGenerateKeyMatchesTrace(t *testing.T) {
 	point := yubiKeyTestPoint(t)
 	mock := emulator.NewCard()
+	mock.SetSuccessResponse(0xFD, []byte{4, 3, 7})
+	mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	enqueueManagementAuth(mock)
 	mock.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 	mock.SetSuccessResponse(0xDB, nil)
@@ -138,7 +168,7 @@ func TestYubiKeyAdapterGenerateKeyMatchesTrace(t *testing.T) {
 	if _, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(mock), piv.SlotSignature, piv.AlgECCP256, 0x02, 0x03); err != nil {
 		t.Fatalf("GenerateKey() error = %v", err)
 	}
-	testtrace.RequireMatchFile(t, "testdata/generate_with_policies_apdu_trace.txt", mock.APDULog())
+	testtrace.RequireMatchFile(t, "testdata/managed_generate_with_policies_apdu_trace.txt", mock.APDULog())
 }
 
 func TestYubiKeyAdapterGenerateKeyRejectsUnsupportedPolicies(t *testing.T) {
@@ -156,6 +186,8 @@ func fixedScalarP256Key() *ecdsa.PrivateKey {
 
 func TestYubiKeyAdapterImportKeyMatchesTrace(t *testing.T) {
 	mock := emulator.NewCard()
+	mock.SetSuccessResponse(0xFD, []byte{4, 3, 7})
+	mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	enqueueManagementAuth(mock)
 	mock.SetSuccessResponse(InsImportKey, nil)
 	mock.SetSuccessResponse(0xDB, nil)
@@ -171,7 +203,7 @@ func TestYubiKeyAdapterImportKeyMatchesTrace(t *testing.T) {
 	if importCmd[2] != piv.AlgECCP256 || importCmd[3] != byte(piv.SlotSignature) {
 		t.Fatalf("unexpected IMPORT KEY header: %X", importCmd[:4])
 	}
-	testtrace.RequireMatchFile(t, "testdata/import_key_apdu_trace.txt", mock.APDULog())
+	testtrace.RequireMatchFile(t, "testdata/managed_import_key_apdu_trace.txt", mock.APDULog())
 }
 
 func TestYubiKeyAdapterImportKeyRejectsUnsupportedKey(t *testing.T) {
@@ -264,6 +296,7 @@ func TestChangeManagementKeyWithTouchFallsBackWithoutTouch(t *testing.T) {
 func TestYubiKeyAdapterImportKeyStoresPublicKeyForMetadataLessFirmware(t *testing.T) {
 	privateKey := fixedScalarP256Key()
 	mock := emulator.NewCard()
+	mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	enqueueManagementAuth(mock)
 	mock.SetSuccessResponse(InsImportKey, nil)
 	mock.SetSuccessResponse(0xDB, nil)
@@ -297,7 +330,7 @@ func TestYubiKeyAdapterImportKeyStoresPublicKeyForMetadataLessFirmware(t *testin
 		t.Fatal("expected PUT DATA storing the imported public key")
 	}
 
-	storedKey, err := piv.ParsePublicKeyObject(stored)
+	storedKey, err := piv.ParseManagedPublicKeyObject(stored)
 	if err != nil {
 		t.Fatalf("parse stored public key object: %v", err)
 	}
@@ -310,9 +343,13 @@ func TestYubiKeyAdapterImportKeyStoresPublicKeyForMetadataLessFirmware(t *testin
 	}
 
 	// Firmware without GET METADATA: INS 0xF7 is unstubbed, so the emulator
-	// answers 6D00 and ReadPublicKey must fall back to the standard object
+	// answers 6D00 and ReadPublicKey must fall back to the standalone object
 	// populated by the import above.
-	mock.SetSuccessResponse(0xCB, stored)
+	tag, err := PublicKeyObjectID(piv.SlotSignature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setYubiKeyDataResponse(mock, tag, stored, iso7816.SwSuccess)
 	readBack, err := NewAdapter().ReadPublicKey(newYubiKeyPolicySession(mock), piv.SlotSignature)
 	if err != nil {
 		t.Fatalf("ReadPublicKey() without metadata error = %v", err)

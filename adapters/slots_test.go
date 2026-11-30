@@ -288,9 +288,9 @@ func TestDescribeSlotMLDSACertificateOnly(t *testing.T) {
 	}
 }
 
-func TestDescribeSlotPreservesCertificatePayloadForCompressedInfo(t *testing.T) {
-	// ParseCertificateObject historically returns tag 70 verbatim even when
-	// certificate info says compressed. Inspection keeps that same payload.
+func TestDescribeSlotPreservesRawPayloadForBrokenCompressedCertificate(t *testing.T) {
+	// A truncated GZIP payload remains observable in CertRaw while CertDER
+	// is unavailable; the presence of raw data must not become unknown absence.
 	compressed := []byte{0x1f, 0x8b, 0x08, 0x00}
 	inner := append(iso7816.EncodeTLV(0x70, compressed), iso7816.EncodeTLV(0x71, []byte{0x01})...)
 	card := emulator.NewCard()
@@ -299,8 +299,8 @@ func TestDescribeSlotPreservesCertificatePayloadForCompressedInfo(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.CertState != adaptercore.SlotStateError || !bytes.Equal(d.CertDER, compressed) {
-		t.Fatalf("compressed tag 70 must remain raw and unparsed: %+v", d)
+	if d.CertState != adaptercore.SlotStateError || d.CertError == nil || d.CertUnknown || len(d.CertDER) != 0 || !bytes.Equal(d.CertRaw, compressed) {
+		t.Fatalf("broken compressed tag 70 must retain its raw payload and decode error: %+v", d)
 	}
 }
 
