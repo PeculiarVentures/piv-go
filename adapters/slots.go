@@ -92,6 +92,9 @@ type SlotDescription struct {
 	KeyError error
 	// PublicKey is the parsed public material, independent of private-key state.
 	PublicKey crypto.PublicKey
+	// StoredTemplateKey preserves the template's original algorithm context,
+	// before its public key is reconciled with a certificate or other object.
+	StoredTemplateKey crypto.PublicKey
 	// PublicKeySource is empty when no public key could be read. Callers must
 	// inspect KeyState separately before asserting private-key presence.
 	PublicKeySource PublicKeySource

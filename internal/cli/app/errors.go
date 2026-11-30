@@ -85,20 +85,32 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.As(err, &partial) {
 		return newCLIError("partial-failure", partial.Error(), "inspect the slot before retrying; public storage may already have changed", 7, err)
 	}
+	if errors.Is(err, adapters.ErrCertificateKeyMismatch) {
+		return newCLIError("certificate-key-mismatch", "the certificate public key does not match the slot key", "use a certificate issued for the slot's public key", 6, err)
+	}
 	if errors.Is(err, piv.ErrPublicKeyConflict) {
 		hint := "inspect the native key metadata, stored public key and certificate"
 		if errors.Is(err, adapters.ErrCertificateRecoveredKeyConflict) {
-			hint = "if the current certificate belongs to the slot key, export and reimport it into the same slot, then retry certificate deletion"
+			hint = "restore consistent public key evidence before retrying certificate deletion"
 		}
 		return newCLIError("public-key-conflict", "the slot contains conflicting public key material", hint, 6, err)
 	}
 	if errors.Is(err, piv.ErrMalformedPublicObject) {
 		return newCLIError("invalid-public-object", "the slot contains malformed public data", "inspect the slot data objects before replacing them", 7, err)
 	}
+	if errors.Is(err, adapters.ErrCertificateKeyInconsistent) {
+		return newCLIError("public-key-conflict", "the slot contains inconsistent public key evidence", "inspect the slot data objects before retrying", 6, err)
+	}
+	if errors.Is(err, adapters.ErrInvalidCertificate) {
+		return IOError("unable to parse certificate input", "provide a supported PEM or DER encoded X.509 certificate", err)
+	}
 	if errors.Is(err, piv.ErrPublicKeyNotFound) {
 		return NotFoundError("the slot public key is not available", "inspect slot state with piv slot show <slot>", err)
 	}
-	if errors.Is(err, yubikey.ErrCertificateAlgorithmUnsupported) {
+	if errors.Is(err, adapters.ErrCertificateKeyStorageUnavailable) {
+		return UnsupportedError(err.Error(), "use an adapter that can retain the slot public key separately", err)
+	}
+	if errors.Is(err, adapters.ErrCertificateKeyUnsupported) || errors.Is(err, yubikey.ErrCertificateAlgorithmUnsupported) {
 		return UnsupportedError(err.Error(), "use a slot backed by an algorithm that supports certificates", err)
 	}
 	if errors.Is(err, safenet.ErrSlotResetPublicObject) {
@@ -147,6 +159,9 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 		default:
 			return TransportError("card communication failed", "rerun with --trace apdu to inspect the exchange", err)
 		}
+	}
+	if errors.Is(err, adapters.ErrCertificateKeyRead) {
+		return TransportError("could not read slot evidence for certificate import", "inspect the slot with piv slot show <slot>", err)
 	}
 	lower := strings.ToLower(err.Error())
 	if match := wrongPINPattern.FindStringSubmatch(lower); len(match) == 2 {

@@ -129,7 +129,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 		writeINS     byte
 	}{
 		{"key-generate", "YubiKey Test", "key generation", 1, 0x47},
-		{"cert-import", "Standard Token", "certificate import", 2, 0xDB},
+		{"cert-import", "YubiKey Test", "certificate import", 2, 0xDB},
 		{"cert-delete", "Standard Token", "certificate deletion", 2, 0xDB},
 		{"key-delete", "YubiKey Test", "key deletion", 2, 0xF6},
 		{"setup-reset-slot", "SafeNet Fusion Test", "slot reset", 1, 0xDB},
@@ -158,8 +158,10 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 				card.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 				response, err = service.KeyGenerate(ctx, KeyGenerateRequest{Global: options, Slot: piv.SlotSignature, Algorithm: piv.AlgECCP256, AlgorithmName: "p256", ManagementKey: credential})
 			case "cert-import":
-				card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
-				response, err = service.CertImport(ctx, CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, mustTestCertificate(t))})
+				der := mustTestCertificate(t)
+				stubCertificateObjects(card.Card, nil)
+				stubMatchingCertificateMetadata(t, card.Card, der)
+				response, err = service.CertImport(ctx, CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, der), ManagementKey: credential})
 			case "cert-delete":
 				card.SetSuccessResponse(0xCB, certificateTestObject(mustTestCertificate(t)))
 				response, err = service.CertDelete(ctx, DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true})
@@ -245,6 +247,7 @@ func TestSuccessfulReadOnlyCallbackEndFailureDoesNotClaimMutation(t *testing.T) 
 			var response Response
 			var err error
 			if tc.transactions < 2 {
+				card.SetSuccessResponse(0xCB, testMixedCertificateObject(t, der))
 				response, err = service.CertImport(context.Background(), CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, der)})
 			} else {
 				options.NonInteractive = false

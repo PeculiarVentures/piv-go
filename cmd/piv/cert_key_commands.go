@@ -46,7 +46,7 @@ func (c *cli) newCertCommand() *cobra.Command {
 			})
 		},
 	}
-	importCommand.Flags().BoolVar(&importRawCert, "raw-cert", false, "Store raw certificate bytes without X.509 validation (required for ML-DSA post-quantum certificates; X25519 has no X.509 profile)")
+	importCommand.Flags().BoolVar(&importRawCert, "raw-cert", false, "Enable supported ML-DSA certificates with slot public key matching")
 	importCommand.Flags().BoolVar(&importMGMStdin, "mgm-stdin", false, "Read the management key from stdin")
 	importCommand.Flags().StringVar(&importMGMEnv, "mgm-env", "", "Read the management key from the specified environment variable")
 

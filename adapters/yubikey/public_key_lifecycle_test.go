@@ -246,8 +246,8 @@ func TestYubiKeyCertificateInstallRejectsIncompatibleNativeState(t *testing.T) {
 		want error
 	}{
 		{"empty private slot", nil, iso7816.SwReferencedDataNotFound, piv.ErrPublicKeyNotFound},
-		{"different algorithm without public data", encodeSlotMetadataTLV(piv.AlgECCP384, false, nil), iso7816.SwSuccess, piv.ErrPublicKeyConflict},
-		{"unsupported native algorithm without public data", encodeSlotMetadataTLV(0x15, false, nil), iso7816.SwSuccess, piv.ErrPublicKeyConflict},
+		{"different algorithm without public data", encodeSlotMetadataTLV(piv.AlgECCP384, false, nil), iso7816.SwSuccess, adapters.ErrCertificateKeyUnavailable},
+		{"unsupported native algorithm without public data", encodeSlotMetadataTLV(0x15, false, nil), iso7816.SwSuccess, adapters.ErrCertificateKeyUnavailable},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			card := emulator.NewCard()

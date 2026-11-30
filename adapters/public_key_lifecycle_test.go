@@ -219,6 +219,10 @@ func (s *lifecycleCard) requirePrivateKeyUnchanged(t *testing.T, start int, key 
 	}
 }
 
+func historicalCertificateObject(der []byte) []byte {
+	return iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, der))
+}
+
 func TestManagedPublicKeyLifecycle(t *testing.T) {
 	for _, profile := range []struct {
 		name                string
@@ -279,11 +283,20 @@ func TestManagedPublicKeyLifecycle(t *testing.T) {
 			}
 			s.requireNoCommands(t, before, 0x87, 0xDB)
 			cert := lifecycleCert(t, s.key)
-			if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
+			tag, _ := piv.ObjectIDForSlot(slot)
+			beforeImport := bytes.Clone(s.objects[tag])
+			err := adapter.PutCertificate(s.session(), slot, cert)
+			if profile.neo {
+				if !errors.Is(err, adapters.ErrCertificateKeyStorageUnavailable) || !bytes.Equal(s.objects[tag], beforeImport) {
+					t.Fatalf("legacy import could not preserve template: %v", err)
+				}
+				// Preserve the read and removal qualification of historical certificates.
+				fields := append(iso7816.EncodeTLV(0x70, cert), 0x71, 1, 0, 0xFE, 0)
+				s.objects[tag] = iso7816.EncodeTLV(0x53, fields)
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			check(key)
-			tag, _ := piv.ObjectIDForSlot(slot)
 			outer, _ := iso7816.ParseAllTLV(s.objects[tag])
 			fields, _ := iso7816.ParseAllTLV(outer[0].Value)
 			if len(fields) != 3 || fields[0].Tag != 0x70 || fields[1].Tag != 0x71 || fields[2].Tag != 0xFE {
@@ -293,8 +306,10 @@ func TestManagedPublicKeyLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(key)
-			if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
-				t.Fatal(err)
+			if !profile.neo {
+				if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
+					t.Fatal(err)
+				}
 			}
 			previous := key
 			key = generate()
@@ -318,7 +333,7 @@ func TestManagedPublicKeyLifecycle(t *testing.T) {
 	}
 }
 
-func TestManagedCertificateOnlyRecoveryCanBeReplaced(t *testing.T) {
+func TestManagedCertificateOnlyRecoveryRequiresStoredMatch(t *testing.T) {
 	for _, profile := range []struct {
 		name           string
 		native, fusion bool
@@ -349,9 +364,12 @@ func TestManagedCertificateOnlyRecoveryCanBeReplaced(t *testing.T) {
 				}
 			}
 			cert := lifecycleCert(t, unrelated)
-			if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
-				t.Fatal(err)
+			s.objects[standard] = historicalCertificateObject(cert)
+			start := len(s.card.TransmittedCommands)
+			if err := adapter.PutCertificate(s.session(), slot, cert); !errors.Is(err, adapters.ErrCertificateKeyUnavailable) {
+				t.Fatalf("certificate-only reimport = %v", err)
 			}
+			s.requireNoCommands(t, start, 0x87, 0xDB)
 			checkStandaloneEmpty()
 			inspector := adapter.(adapters.SlotInspector)
 			d, err := inspector.DescribeSlot(s.session(), slot)
@@ -384,31 +402,25 @@ func TestManagedCertificateOnlyRecoveryCanBeReplaced(t *testing.T) {
 			if got, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(got, &unrelated.PublicKey) {
 				t.Fatalf("recovered public key after reconnect = %v, %v", got, err)
 			}
+			if err := adapter.PutCertificate(s.session(), slot, cert); err != nil {
+				t.Fatalf("matching import against persisted recovery = %v", err)
+			}
 			matching := lifecycleCert(t, actual)
 			// External middleware can install a certificate while leaving the
 			// older certificate-derived template in place.
-			s.objects[standard] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, matching))
-			start := len(s.card.TransmittedCommands)
+			s.objects[standard] = historicalCertificateObject(matching)
+			start = len(s.card.TransmittedCommands)
 			if err := adapter.DeleteCertificate(s.session(), slot); !errors.Is(err, adapters.ErrCertificateRecoveredKeyConflict) ||
 				!errors.Is(err, piv.ErrPublicKeyConflict) {
 				t.Fatalf("deletion failed without recovered-key conflict detail: %v", err)
 			}
 			s.requireNoCommands(t, start, 0x87, 0xDB)
-			if err := adapter.PutCertificate(s.session(), slot, matching); err != nil {
-				t.Fatal(err)
+			if err := adapter.PutCertificate(s.session(), slot, matching); !errors.Is(err, adapters.ErrCertificateKeyInconsistent) {
+				t.Fatalf("reimport with conflicting recovered evidence = %v", err)
 			}
-			checkStandaloneEmpty()
-			if got, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(got, &actual.PublicKey) {
-				t.Fatalf("replacement public key after reconnect = %v, %v", got, err)
-			}
+			s.requireNoCommands(t, start, 0x87, 0xDB)
 			if got, err := adapter.ReadCertificate(s.session(), slot); err != nil || !bytes.Equal(got, matching) {
-				t.Fatalf("replacement certificate after reconnect = %X, %v", got, err)
-			}
-			if err := adapter.DeleteCertificate(s.session(), slot); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := adapter.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(got, &actual.PublicKey) {
-				t.Fatalf("recovered replacement key after reconnect = %v, %v", got, err)
+				t.Fatalf("original certificate after rejection = %X, %v", got, err)
 			}
 			s.requirePrivateKeyUnchanged(t, 0, actual)
 			s.readError[standard] = errors.New("card disconnected")
@@ -554,9 +566,8 @@ func TestYubiKeyReplacementFailureDoesNotExposeOldKey(t *testing.T) {
 			previous := lifecycleKey(t)
 			s.key, s.next = previous, lifecycleKey(t)
 			a := yubikey.NewAdapter()
-			if err := a.PutCertificate(s.session(), slot, lifecycleCert(t, previous)); err != nil {
-				t.Fatal(err)
-			}
+			standard, _ := piv.ObjectIDForSlot(slot)
+			s.objects[standard] = historicalCertificateObject(lifecycleCert(t, previous))
 			if key, err := a.ReadPublicKey(s.session(), slot); err != nil || !piv.PublicKeysEqual(key, &previous.PublicKey) {
 				t.Fatalf("the previous public key must be available before import: %v", err)
 			}
@@ -648,9 +659,8 @@ func TestGeneratedKeyPersistenceFailureIsPartial(t *testing.T) {
 			if fusion {
 				a = safenet.NewAdapter()
 			}
-			if err := a.PutCertificate(s.session(), piv.SlotSignature, lifecycleCert(t, s.key)); err != nil {
-				t.Fatal(err)
-			}
+			standard, _ := piv.ObjectIDForSlot(piv.SlotSignature)
+			s.objects[standard] = historicalCertificateObject(lifecycleCert(t, s.key))
 			s.persistError = errors.New("lost storage response")
 			key, err := a.GenerateKey(s.session(), piv.SlotSignature, piv.AlgECCP256, 0, 0)
 			var partial *adapters.SlotMutationError
@@ -680,9 +690,6 @@ func TestCompressedCertificateAcrossManagedAdapters(t *testing.T) {
 			}
 			slot := piv.SlotSignature
 			der := lifecycleCert(t, s.key)
-			if err := a.PutCertificate(s.session(), slot, der); err != nil {
-				t.Fatal(err)
-			}
 			var compressed bytes.Buffer
 			writer := gzip.NewWriter(&compressed)
 			if _, err := writer.Write(der); err != nil {

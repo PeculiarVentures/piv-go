@@ -134,7 +134,7 @@ func mergeSlotObjects(standard, mirror adapters.SlotDescription) adapters.SlotDe
 // writes only standard PIV fields to the standard certificate object.
 func (a *Adapter) PutCertificate(session *adapters.Session, slot piv.Slot, certData []byte) error {
 	if certData == nil {
-		return fmt.Errorf("parse certificate: certificate DER is required")
+		return fmt.Errorf("%w: certificate DER is required", adapters.ErrInvalidCertificate)
 	}
 	_, err := a.ApplyCertificateChange(session, slot, certData)
 	return err
@@ -164,7 +164,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 	}
 	var certKey crypto.PublicKey
 	if certData != nil {
-		key, err := piv.CertificatePublicKey(certData)
+		key, err := adapters.ParseCertificateImportKey(certData)
 		if err != nil {
 			return false, fmt.Errorf("parse certificate: %w", err)
 		}
@@ -229,8 +229,8 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			return nil
 		}
 		// Install the certificate before clearing any certificate-derived copy.
-		// Move independent standard templates to the mirror before replacing them.
-		standardFirst := certData != nil && !hasIndependentTemplate(inspection.standard)
+		// Move standard templates to the mirror before replacing them.
+		standardFirst := certData != nil && inspection.standard.PublicKeySource != adapters.PublicKeySourceStoredTemplate
 		if writeStandard && standardFirst {
 			if err := write(inspection.standardTag, standardObject, standardStage); err != nil {
 				return err
@@ -311,6 +311,9 @@ func (s slotInspection) certificateInstallationObjects(slot piv.Slot, der []byte
 		}
 	case hasIndependentTemplate(s.standard):
 		mirrorObject, err = mirrorTemplateFromObject(s.standardData)
+	case s.standard.PublicKeyRecovered && !s.mirror.PublicKeyRecovered:
+		// The recognized legacy recovery layout is also valid in the mirror.
+		mirrorObject = s.standardData
 	case s.mirror.CertState == adapters.SlotStatePresent,
 		s.mirror.PublicKeyRecovered && !piv.PublicKeysEqual(s.mirror.PublicKey, key):
 		mirrorObject = iso7816.EncodeTLV(0x53, nil)
@@ -320,28 +323,21 @@ func (s slotInspection) certificateInstallationObjects(slot piv.Slot, der []byte
 
 func (s slotInspection) validateCertificateInstallation(slot piv.Slot, key crypto.PublicKey) error {
 	if err := errors.Join(s.standard.ValidateCertificateMutation(slot), s.mirror.ValidateCertificateMutation(slot)); err != nil {
-		return err
+		return adapters.CertificateImportEvidenceError(err)
 	}
 	if _, err := algorithmForPublicKey(key); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", adapters.ErrCertificateKeyUnsupported, err)
 	}
-	if !hasIndependentTemplate(s.standard) && !hasIndependentTemplate(s.mirror) {
-		// Certificates and explicitly recovered templates are replaceable.
-		return nil
+	if hasIndependentTemplate(s.standard) || hasIndependentTemplate(s.mirror) {
+		// Recovered copies may be stale when stronger evidence is available.
+		if s.standard.PublicKeyRecovered {
+			s.standard.PublicKey = nil
+		}
+		if s.mirror.PublicKeyRecovered {
+			s.mirror.PublicKey = nil
+		}
 	}
-	// Compare independent templates with the incoming key and any readable
-	// existing certificate. Recovered mirrors may be stale after a failed PUT.
-	if s.standard.PublicKeyRecovered {
-		s.standard.PublicKey = nil
-	}
-	if s.mirror.PublicKeyRecovered {
-		s.mirror.PublicKey = nil
-	}
-	description := s.describe()
-	if err := description.ValidateCertificateMutation(slot); err != nil {
-		return err
-	}
-	return description.ValidateCertificateKey(key)
+	return s.describe().ValidateCertificateKey(key)
 }
 
 func (s slotInspection) certificateDeletionObjects(slot piv.Slot) (standardObject, mirrorObject []byte, err error) {

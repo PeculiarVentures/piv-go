@@ -24,6 +24,7 @@ func MergePublicObjects(first, second adapters.SlotDescription) adapters.SlotDes
 	if preferSecond {
 		d.PublicKey, d.PublicKeySource, d.KeyAlgorithm = second.PublicKey, second.PublicKeySource, second.KeyAlgorithm
 		d.PublicKeyRecovered = second.PublicKeyRecovered
+		d.StoredTemplateKey = second.StoredTemplateKey
 	}
 	if compatible {
 		otherKey := second.PublicKey

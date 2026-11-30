@@ -26,9 +26,10 @@ func (a *Adapter) DescribeSlot(session *adapters.Session, slot piv.Slot) (adapte
 }
 
 type slotInspection struct {
-	description adapters.SlotDescription
-	standard    adapters.SlotDescription
-	standalone  adapters.SlotDescription
+	description           adapters.SlotDescription
+	standard              adapters.SlotDescription
+	standalone            adapters.SlotDescription
+	standaloneUnavailable error
 }
 
 func validateReadableSlot(slot piv.Slot) error {
@@ -61,6 +62,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 	}
 	standard := description
 	var standalone adapters.SlotDescription
+	var standaloneUnavailable error
 	if slot != SlotAttestation {
 		tag, err := PublicKeyObjectID(slot)
 		if err != nil {
@@ -72,6 +74,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		// metadata can independently supply the current key.
 		if iso7816.IsStatus(readErr, iso7816.SwWrongData) ||
 			isMetadataUnsupported(readErr) && (metadata.PublicKey != nil || isNotFound(metaErr)) {
+			standaloneUnavailable = readErr
 			readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 		}
 		standalone = adapterslots.DescribeStandaloneDataObject(data, readErr)
@@ -144,7 +147,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		session.Observe(adapters.LogLevelDebug, a, "describe-slot", "GET METADATA is unsupported; public storage cannot establish private-key presence for %s", slot)
 	}
 
-	return slotInspection{description: description, standard: standard, standalone: standalone}, nil
+	return slotInspection{description: description, standard: standard, standalone: standalone, standaloneUnavailable: standaloneUnavailable}, nil
 }
 
 // isNotFound reports a definitive empty-slot status from GET_METADATA:

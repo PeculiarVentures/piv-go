@@ -173,11 +173,10 @@ to require touch confirmation for management operations.
   the card only decapsulates. Supply `--pin-env`/`--pin-stdin` when the
   slot PIN policy requires verification (the token answers `6982`
   otherwise).
-- Certificates: RSA and Ed25519 use strict X.509 import. ML-DSA slots
-  require `cert import --raw-cert` to store raw bytes; without it the
-  import rejects with `post-quantum certificate requires --raw`. X25519
-  and ML-KEM slots always reject with `no X.509 profile` /
-  `not supported`, even with `--raw-cert`.
+- Certificates: RSA, supported ECC and Ed25519 use X.509 import. Use
+  `cert import --raw-cert` for supported ML-DSA certificates. The option
+  still validates the public key and its parameter set. X25519 and ML-KEM
+  slots reject certificate import.
 - Public keys: Ed25519 exports standard PEM/DER. X25519 and ML-DSA/ML-KEM
   are opaque and keep the PEM/DER gap; export their bytes with
   `key public <slot> --format raw|base64|hex`.
@@ -191,11 +190,12 @@ Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
 (or `PIV_MANAGEMENT_KEY`) like the key commands. The CLI checks current
 storage before requesting credentials and checks it again before writing.
-Importing an identical certificate can repair a legacy SafeNet mirror. Once
-the objects match the intended layout, a repeat import skips authentication
-and writing. The standard certificate path writes the PIV data object
-without management credentials and provides no adapter-backed public-key
-preservation.
+When a legacy SafeNet mirror has a matching key template, importing an identical
+certificate can finish migrating the mirror. Once the objects match, a repeat
+import skips authentication and writing after validating the match. The existing certificate alone is
+insufficient even for an identical import. Explicit `--adapter standard` applies
+the same check and refuses a write that would replace the slot's only public-key
+template.
 
 Prefer `--dry-run` when available. Use `--yes` only when your automation already validated the target device and credentials.
 

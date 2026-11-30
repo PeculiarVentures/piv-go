@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -561,12 +563,12 @@ func TestCertImportMLKEMRejects(t *testing.T) {
 	stubSelect(card)
 	stubSlotMetadata(card, piv.AlgMLKEM768, iso7816.EncodeTLV(0x88, ek))
 	path := filepath.Join(t.TempDir(), "cert.der")
-	if err := os.WriteFile(path, []byte{0x30, 0x00}, 0o644); err != nil {
+	if err := os.WriteFile(path, mustTestCertificate(t), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
 	_, err := service.CertImport(context.Background(), CertImportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotKeyManagement, Path: path})
-	if err == nil || !strings.Contains(err.Error(), "not supported") {
+	if !errors.Is(err, adapters.ErrCertificateKeyUnsupported) {
 		t.Fatalf("expected not-supported error, got %v", err)
 	}
 	if hasAPDU(card, 0xDB) {
@@ -580,7 +582,7 @@ func TestCertImportX25519Rejects(t *testing.T) {
 	stubSelect(card)
 	stubSlotMetadata(card, piv.AlgX25519, iso7816.EncodeTLV(0x86, raw))
 	path := filepath.Join(t.TempDir(), "cert.der")
-	if err := os.WriteFile(path, []byte{0x30, 0x00}, 0o644); err != nil {
+	if err := os.WriteFile(path, mustTestCertificate(t), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
@@ -594,46 +596,58 @@ func TestCertImportX25519Rejects(t *testing.T) {
 }
 
 func TestCertImportMLDSARawGate(t *testing.T) {
-	// Use the standard adapter path (no management auth) with a stored
-	// 0x53{7F49{87 ...}} object: ParsePublicKeyObject infers ML-DSA-44
-	// from the value length without metadata context.
-	mldsaObject := func() []byte {
-		raw := bytes.Repeat([]byte{0x5A}, 1312)
-		return iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x87, raw)))
+	const algorithm = piv.AlgMLDSA44
+	size, _ := piv.MLDSAPublicKeyLength(algorithm)
+	public := &piv.OpaquePublicKey{Algorithm: algorithm, Raw: bytes.Repeat([]byte{0x5A}, size)}
+	name := pkix.Name{CommonName: "ML-DSA import fixture"}
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	template := &piv.MLDSACertificateTemplate{
+		SerialNumber: big.NewInt(1), Subject: name, Issuer: name, NotBefore: start, NotAfter: start.Add(time.Hour),
 	}
-	payload := bytes.Repeat([]byte{0x99}, 64)
-	path := filepath.Join(t.TempDir(), "mldsa.cert")
-	if err := os.WriteFile(path, payload, 0o644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	card := emulator.NewCard()
-	stubSelect(card)
-	card.SetSuccessResponse(0xCB, mldsaObject())
-	service := NewMutationService(NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
-		"Standard Token": func() piv.Card { return card },
-	}}, nil, bytes.NewReader(nil), &bytes.Buffer{}), nil, bytes.NewReader(nil), &bytes.Buffer{})
-	_, err := service.CertImport(context.Background(), CertImportRequest{Global: GlobalOptions{Reader: "Standard Token", NonInteractive: true}, Slot: piv.SlotSignature, Path: path})
-	if err == nil || !strings.Contains(err.Error(), "post-quantum certificate requires --raw") {
-		t.Fatalf("expected --raw gate, got %v", err)
-	}
-	// Raw mode stores.
-	card2 := emulator.NewCard()
-	stubSelect(card2)
-	card2.SetSuccessResponse(0xCB, mldsaObject())
-	card2.SetSuccessResponse(0xDB, nil)
-	service2 := NewMutationService(NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
-		"Standard Token": func() piv.Card { return card2 },
-	}}, nil, bytes.NewReader(nil), &bytes.Buffer{}), nil, bytes.NewReader(nil), &bytes.Buffer{})
-	resp, err := service2.CertImport(context.Background(), CertImportRequest{Global: GlobalOptions{Reader: "Standard Token", NonInteractive: true}, Slot: piv.SlotSignature, Path: path, Raw: true})
+	tbs, err := piv.MarshalMLDSATBSCertificate(template, algorithm, public)
 	if err != nil {
-		t.Fatalf("raw CertImport error = %v", err)
+		t.Fatal(err)
 	}
-	mutation, ok := resp.Result.(MutationResult)
-	if !ok || !mutation.Changed || mutation.Action != "cert-import" {
-		t.Fatalf("unexpected response %+v", resp.Result)
+	sigLen, _ := piv.MLDSASignatureLength(algorithm)
+	der, err := piv.AssembleMLDSACertificate(tbs, make([]byte, sigLen), algorithm)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !hasAPDU(card2, 0xDB) {
-		t.Fatal("raw cert import must send PUT DATA")
+	const env = "PIV_TEST_MLDSA_CERT_MANAGEMENT_KEY"
+	t.Setenv(env, "01020304050607080102030405060708")
+	for _, tc := range []struct {
+		name            string
+		key             []byte
+		raw, wantChange bool
+		want            error
+	}{
+		{name: "default requires raw", key: public.Raw},
+		{name: "matching raw certificate", key: public.Raw, raw: true, wantChange: true},
+		{name: "different raw key", key: bytes.Repeat([]byte{0x75}, size), raw: true, want: adapters.ErrCertificateKeyMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			stubSelect(card)
+			stubSlotMetadata(card, algorithm, iso7816.EncodeTLV(0x87, tc.key))
+			enqueueManagementAuthPair(card, 1)
+			card.SetSuccessResponse(0xDB, nil)
+			service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
+			resp, err := service.CertImport(context.Background(), CertImportRequest{
+				Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true},
+				Slot:   piv.SlotSignature, Path: writeCertificateTestInput(t, der), Raw: tc.raw,
+				ManagementKey: SecretRequest{EnvVar: env},
+			})
+			if !tc.raw {
+				if err == nil || !strings.Contains(err.Error(), "post-quantum certificate requires --raw-cert") {
+					t.Fatalf("expected --raw-cert gate, got %v", err)
+				}
+			} else if !errors.Is(err, tc.want) || err == nil && resp.Result.(MutationResult).Changed != tc.wantChange {
+				t.Fatalf("raw import = %+v, %v, want %v", resp.Result, err, tc.want)
+			}
+			if hasAPDU(card, 0xDB) != tc.wantChange || hasAPDU(card, 0x87) != tc.wantChange {
+				t.Fatal("unexpected PUT DATA or management authentication")
+			}
+		})
 	}
 }
 

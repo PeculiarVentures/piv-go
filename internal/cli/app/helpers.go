@@ -496,28 +496,23 @@ func ParseCertificateData(data []byte) ([]byte, error) {
 	return append([]byte(nil), data...), nil
 }
 
-// ParseCertificateDataRaw accepts PEM or DER certificate input and returns
-// DER bytes without X.509 validation. Use it with --raw-cert for
-// post-quantum (ML-DSA) slot certificates that have no strict X.509 profile
-// in this release. X25519 slots have no X.509 profile at all and reject
-// certificate import even in raw mode. DER bytes are stored verbatim: only
-// a copy is trimmed for PEM-header detection, so trailing signature bytes
-// that coincide with whitespace (0x20/0x0A/0x0D/0x09) round-trip byte for
-// byte.
+// ParseCertificateDataRaw unwraps a PEM certificate or copies DER input.
+// Certificate import validates the subject key after decoding. The DER bytes
+// are preserved verbatim, including whitespace-valued bytes in a signature.
 func ParseCertificateDataRaw(data []byte) ([]byte, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if strings.HasPrefix(trimmed, "-----BEGIN") {
 		block, _ := pem.Decode(data)
-		if block == nil {
-			return nil, IOError("unable to parse PEM certificate", "provide a PEM or DER encoded certificate with --raw-cert", nil)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, IOError("unable to parse PEM certificate", "provide a PEM or DER encoded X.509 certificate", nil)
 		}
 		if len(block.Bytes) == 0 {
-			return nil, IOError("unable to parse certificate input", "provide a PEM or DER encoded certificate with --raw-cert", nil)
+			return nil, IOError("unable to parse certificate input", "provide a PEM or DER encoded X.509 certificate", nil)
 		}
 		return append([]byte(nil), block.Bytes...), nil
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, IOError("unable to parse certificate input", "provide a PEM or DER encoded certificate with --raw-cert", nil)
+		return nil, IOError("unable to parse certificate input", "provide a PEM or DER encoded X.509 certificate", nil)
 	}
 	return append([]byte(nil), data...), nil
 }
