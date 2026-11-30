@@ -240,7 +240,8 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | YubiKey 4, PIV applet and device firmware 4.2.8 | No metadata and protected standalone storage | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
 | YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
 | YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Native metadata and stored-copy conflict detection qualified on physical hardware for P-256 in slot `9C`. |
-| YubiKey 5, modeled version 5.7.4 and preview firmware | P-256 lifecycle with 5.7.4; separate opaque/PQC encoding and capacity tests | Pending; the P-256 lifecycle test is not a full algorithm/firmware matrix, and PQC behavior is vendor-specific |
+| YubiKey 5, modeled version 5.7.4 | P-256 lifecycle | Pending |
+| YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle, private-key deletion and recovery from partial deletion qualified on physical hardware in slot `9C`. PQC hardware qualification remains pending. |
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
 ### YubiKey NEO hardware result
@@ -294,6 +295,28 @@ replacement cleared it and the new metadata key verified a fresh signature.
 The installed certificate's public key also matched the metadata key.
 The adapter rejected key deletion as unsupported on 5.4.3, leaving the
 objects and metadata key unchanged and the key usable.
+
+### YubiKey 5C NFC - Enhanced PIN preview hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed over PC/SC on the preview
+YubiKey listed above, using revision `4585e3a`. PIV GET VERSION returned
+`0.0.1`. The test covered P-256 key generation, replacement and import,
+certificate installation and removal, and signatures after reconnects in
+slot `9C`. `yubico-piv-tool` 2.7.3 independently exported the installed
+standard certificate with an exact DER match.
+
+`ApplyKeyDeletion` sent one MOVE KEY and cleared the standard object.
+GET METADATA returned `6A88`, both public objects were absent, and a repeat
+returned `changed=false` without sending MOVE KEY or PUT DATA.
+
+To reproduce partial deletion, a separate probe installed a matching
+certificate and marked standalone record for a fresh P-256 key. An
+authenticated MOVE KEY returned `9000`. After reconnecting, GET METADATA
+returned `6A88` and both public objects still returned `9000`.
+`ApplyKeyDeletion` cleared the two recognized objects with one PUT DATA
+each and sent zero MOVE KEY commands. After another reconnect, GET METADATA
+returned `6A88` and both GET DATA requests returned `6A82`. Another retry
+returned `changed=false` without writes.
 
 ### Running hardware qualification
 
