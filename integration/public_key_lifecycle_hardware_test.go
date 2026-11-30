@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -152,6 +153,15 @@ func TestPublicKeyLifecycle(t *testing.T) {
 	withSession(func(s *adapters.Session) {
 		if err := adapter.PutCertificate(s, slot, der); err != nil {
 			t.Fatal(err)
+		}
+	})
+	mismatchDER, err := x509.CreateCertificate(rand.Reader, template, template, &issuer.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSession(func(s *adapters.Session) {
+		if err := adapter.PutCertificate(s, slot, mismatchDER); !errors.Is(err, piv.ErrPublicKeyConflict) {
+			t.Fatalf("import certificate with a different P-256 key: %v", err)
 		}
 	})
 	check("install certificate", generated)
