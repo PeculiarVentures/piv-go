@@ -236,14 +236,31 @@ fixtures describe the new flows; historical capture fixtures are retained.
 
 | Family/firmware | Emulator coverage | New lifecycle hardware qualification |
 | --- | --- | --- |
-| NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata; rejected undefined objects; legacy fallback | Pending |
+| YubiKey NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata, rejected undefined objects and legacy fallback | Standalone storage qualified on physical hardware for P-256 in slot `9C`. Legacy fallback tested on the emulator only. |
 | YubiKey 4, modeled PIV version 4.2.8 | No metadata; protected standalone path | Pending; use legacy fallback only on confirmed object rejection |
 | YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
 | YubiKey 5, modeled version 5.4.3 | Native metadata, stored-copy conflict checks | Pending |
 | YubiKey 5, modeled version 5.7.4 and preview firmware | P-256 lifecycle with 5.7.4; separate opaque/PQC encoding and capacity tests | Pending; the P-256 lifecycle test is not a full algorithm/firmware matrix, and PQC behavior is vendor-specific |
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
-Physical-device and third-party middleware qualification remains pending.
+### YubiKey NEO hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed twice over PC/SC on the
+YubiKey NEO listed above, using revision `b6e71c1`. The test covered P-256
+generation, replacement and import in slot `9C`, plus certificate installation
+and removal. Fresh challenge signatures after reconnects verified against
+the recovered public key. `yubico-piv-tool` 2.7.3 independently exported the
+installed standard certificate with an exact DER match.
+
+GET METADATA returned `6D00`. GET DATA successfully read the marked standalone
+record at `5FFF9C`. A separate certificate-only test cleared that record and
+recovered the public key from the certificate after reconnecting. Managed
+certificate removal restored `5FFF9C` with the same key, and a fresh signature
+verified after another reconnect. Key deletion returned the expected
+unsupported-operation error, leaving both objects unchanged and the key usable.
+
+### Running hardware qualification
+
 Run the opt-in test once per exact model and firmware. Use `-count=1` to
 force a fresh run against the device each time. The test replaces one
 disposable P-256 signing-capable slot without resetting the card. After each
