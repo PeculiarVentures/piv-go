@@ -1,6 +1,7 @@
 package pcsc
 
 import (
+	"context"
 	"errors"
 	"sync"
 
@@ -19,8 +20,6 @@ func (c nativeContext) Connect(reader string, share scard.ShareMode, protocol sc
 	return c.Context.Connect(reader, share, protocol)
 }
 
-var errContextReleased = errors.New("pcsc: context release requested")
-
 // Context wraps scard.Context and provides methods for reader discovery
 // and card connection. Value copies share the same context and cleanup state.
 type Context struct {
@@ -36,8 +35,8 @@ type contextState struct {
 	cards            map[*cardState]struct{}
 	releaseRequested bool
 	releaseStarted   bool
-	disconnectErrs   []error
-	releaseErr       error
+	cardCleanupErrs  []error
+	releaseResult    *cleanupResult
 }
 
 // NewContext establishes a new PC/SC context.
@@ -64,7 +63,7 @@ func (c *Context) ListReaders() ([]string, error) {
 		err = wrapError("list readers", err)
 	}
 	if state.finishOperation(nil) {
-		return nil, errors.Join(errContextReleased, err)
+		return nil, errors.Join(ErrContextReleased, err)
 	}
 	return readers, err
 }
@@ -79,7 +78,7 @@ func (c *Context) Connect(reader string) (*Card, error) {
 	if err != nil {
 		err = wrapError("connect", err)
 		if state.finishOperation(nil) {
-			err = errors.Join(errContextReleased, err)
+			err = errors.Join(ErrContextReleased, err)
 		}
 		return nil, err
 	}
@@ -98,22 +97,34 @@ func (c *Context) Connect(reader string) (*Card, error) {
 		err = wrapError("disconnect late connection", err)
 	}
 	state.finishOperation(err)
-	return nil, errors.Join(errContextReleased, err)
+	return nil, errors.Join(ErrContextReleased, err)
 }
 
 // Release retires the context and its connections. When they are idle, it
 // disconnects the cards and releases the context before returning any cleanup
-// errors. In-flight native calls and active transactions defer cleanup. A
-// repeated Release returns the stored cleanup result once release completes.
+// errors. In-flight native calls and active transactions defer cleanup. Use
+// WaitReleased to obtain the result after deferred cleanup. Another Release
+// retries a failed native release if the context handle may still be live.
 func (c *Context) Release() error {
 	state := c.state
 	state.mu.Lock()
 	if state.releaseRequested {
-		err := state.releaseErr
+		result := state.releaseResult
+		if result.retryable {
+			state.releaseResult = newCleanupResult()
+			state.mu.Unlock()
+			return state.releaseNative()
+		}
+		// While an attempt is running, result.err is nil.
+		err := result.err
 		state.mu.Unlock()
 		return err
 	}
 	state.releaseRequested = true
+	if state.releaseResult == nil {
+		state.releaseResult = newCleanupResult()
+	}
+	result := state.releaseResult
 	idle := make([]*cardState, 0, len(state.cards))
 	for card := range state.cards {
 		if card.requestClose() {
@@ -136,17 +147,29 @@ func (c *Context) Release() error {
 	for _, card := range idle {
 		_ = card.disconnect()
 	}
-	// The last disconnect also finishes the native context release.
+	<-result.done
+	return result.err
+}
+
+// WaitReleased waits for cleanup requested by Release and returns its result.
+// It observes the cleanup attempt current when it is called, or the first
+// attempt if none has been requested. The context limits only the wait.
+func (c *Context) WaitReleased(ctx context.Context) error {
+	state := c.state
 	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.releaseErr
+	if state.releaseResult == nil {
+		state.releaseResult = newCleanupResult()
+	}
+	result := state.releaseResult
+	state.mu.Unlock()
+	return result.wait(ctx)
 }
 
 func (c *contextState) startOperation() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.releaseRequested {
-		return errContextReleased
+		return ErrContextReleased
 	}
 	c.pending++
 	return nil
@@ -155,7 +178,7 @@ func (c *contextState) startOperation() error {
 func (c *contextState) finishOperation(disconnectErr error) bool {
 	c.mu.Lock()
 	if disconnectErr != nil {
-		c.disconnectErrs = append(c.disconnectErrs, disconnectErr)
+		c.cardCleanupErrs = append(c.cardCleanupErrs, disconnectErr)
 	}
 	c.pending--
 	released := c.releaseRequested
@@ -167,18 +190,30 @@ func (c *contextState) finishOperation(disconnectErr error) bool {
 	return released
 }
 
-func (c *contextState) cardClosed(card *cardState, err error) {
+func (c *contextState) cardClosed(card *cardState, nativeErr error) error {
+	var err error
+	if nativeErr != nil {
+		err = wrapError("disconnect", nativeErr)
+	}
 	c.mu.Lock()
-	card.closeErr = err
-	delete(c.cards, card)
+	if card.lateEndErr != nil {
+		err = errors.Join(card.lateEndErr, err)
+	}
+	retryable := !c.releaseRequested && mayStillOwnHandle(nativeErr)
+	card.disconnecting = false
+	card.closeResult.complete(err, retryable)
+	if !retryable {
+		delete(c.cards, card)
+	}
 	if c.releaseRequested && err != nil {
-		c.disconnectErrs = append(c.disconnectErrs, err)
+		c.cardCleanupErrs = append(c.cardCleanupErrs, err)
 	}
 	release := c.claimRelease()
 	c.mu.Unlock()
 	if release {
 		_ = c.releaseNative()
 	}
+	return err
 }
 
 // claimRelease is called with c.mu held.
@@ -191,16 +226,20 @@ func (c *contextState) claimRelease() bool {
 }
 
 func (c *contextState) releaseNative() error {
+	nativeErr := c.ctx.Release()
 	var releaseErr error
-	if err := c.ctx.Release(); err != nil {
-		releaseErr = wrapError("release context", err)
+	if nativeErr != nil {
+		releaseErr = wrapError("release context", nativeErr)
 	}
+	retryable := mayStillOwnHandle(nativeErr)
 	c.mu.Lock()
-	if len(c.disconnectErrs) != 0 {
-		releaseErr = errors.Join(append(c.disconnectErrs, releaseErr)...)
-		c.disconnectErrs = nil
+	if len(c.cardCleanupErrs) != 0 {
+		releaseErr = errors.Join(append(c.cardCleanupErrs, releaseErr)...)
 	}
-	c.releaseErr = releaseErr
+	if !retryable {
+		c.cardCleanupErrs = nil
+	}
+	c.releaseResult.complete(releaseErr, retryable)
 	c.mu.Unlock()
 	return releaseErr
 }

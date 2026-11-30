@@ -7,6 +7,16 @@ that error takes precedence over an `End` error. A native `End` failure retires
 the connection. Close it or release its context, then reconnect before
 starting new card work.
 
+PC/SC calls on one connection are serialized individually. Goroutines sharing
+that connection must coordinate the entire sequence from Begin through End
+to keep their APDUs from interleaving. Use the same coordination for calls to
+`pcsc.Transaction` and for copies of a `Card`.
+
+`SetAPDULogger` can invoke its callback concurrently, including for calls on
+different cards. The callback must synchronize shared state and tolerate
+interleaved request and response events. It runs outside the card's native
+operation reservation and can call other card methods.
+
 ## Acquisition cancellation
 
 `Card.BeginContext` accepts a Go context for transaction acquisition.
@@ -32,18 +42,43 @@ remaining cards, then calls native Release. It reports the errors from those
 cleanup calls.
 
 When native calls or transactions are outstanding, `Close` and `Release`
-retire the affected handles and can return before native cleanup. An active
-transaction's owner can still call End. The last operation or transaction on
-a retiring card makes it eligible for Disconnect. After all cards disconnect
-and outstanding reader listing and connection calls return, the context can
-be released. If a connection arrives after Release was requested, its
-Disconnect must finish first. If it fails, both the Connect result and the
-stored Release result include that error.
+retire the affected handles and can return before native cleanup. Any Begin
+or Transmit queued behind another operation returns `ErrCardRetired` when the
+card retires. An active transaction's owner can still call End. The last
+operation or transaction on a retiring card makes it eligible for Disconnect.
+Native context release follows the outstanding reader listing and connection
+calls and the card Disconnect attempts. If a connection arrives after Release
+was requested, its Disconnect must finish first. If it fails, both the Connect
+result and the context cleanup result include that error.
 
-A deferred return acknowledges the cleanup request. Later calls to `Close`
-or `Release` return the corresponding stored result once available. A blocked
+A deferred return acknowledges the cleanup request. Use
+`card.WaitClosed(ctx)` or `resource.WaitReleased(ctx)` to wait for the current
+attempt and read its result. A wait started before cleanup is requested
+observes the first attempt. The wait context limits the wait only. A blocked
 middleware call or a transaction whose owner never calls End can delay
-cleanup indefinitely.
+cleanup indefinitely. If ending a late transaction fails, the card cleanup
+result includes that error. If the card is cleaned up during context shutdown,
+the context cleanup result includes it as well.
 
-The lifecycle tests use fake native handles with controlled completion.
-Physical readers, cards, and middleware were outside this verification.
+Successful native cleanup and `SCARD_E_INVALID_HANDLE` are terminal. The latter
+is still reported as an error. After another Disconnect error, the context
+retains the retired card. Another Close can retry Disconnect while the context
+is live. Release attempts Disconnect once for a card with a previously failed
+attempt and calls native Release even if one or more Disconnect attempts fail.
+Another Release can retry a failed native release while its result leaves the
+handle's state uncertain. The retry starts a new attempt for subsequent
+waiters. Concurrent requests share any attempt already in progress.
+
+## Lifecycle errors
+
+Use `errors.Is` to check lifecycle errors, including errors joined with a
+native error. `ErrCardRetired` signals that new card operations require a new
+connection. `ErrContextReleased` signals that reader listing and connecting
+require a new context. `ErrNoTransaction` signals an unmatched End on a live
+card.
+
+```go
+if err := card.BeginContext(ctx); errors.Is(err, pcsc.ErrCardRetired) {
+    // Close this connection and open another before starting a transaction.
+}
+```

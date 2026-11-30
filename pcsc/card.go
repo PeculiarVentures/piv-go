@@ -12,7 +12,8 @@ var apduLogger atomic.Pointer[func(direction string, payload []byte)]
 
 // SetAPDULogger configures a callback that receives APDU request and response
 // frames sent through the PC/SC transport. Callbacks run outside the native
-// operation reservation and can call other card methods.
+// operation reservation and can call other card methods. A callback must be
+// safe for concurrent use. Events from concurrent calls may interleave.
 func SetAPDULogger(logger func(direction string, payload []byte)) {
 	if logger == nil {
 		apduLogger.Store(nil)
@@ -23,6 +24,7 @@ func SetAPDULogger(logger func(direction string, payload []byte)) {
 
 // Card wraps scard.Card and implements the transport-level card interface.
 // Value copies share the same connection and cleanup state.
+// Callers sharing a connection must coordinate whole transactions themselves.
 type Card struct {
 	state *cardState
 }
@@ -32,12 +34,15 @@ type cardState struct {
 	context *contextState
 
 	// The context mutex protects the card lifecycle state.
-	operationDone     chan struct{}
-	transactions      int
-	retired           bool
-	closeRequested    bool
-	disconnectStarted bool
-	closeErr          error
+	operationActive bool
+	operationDone   chan struct{}
+	transactions    int
+	retired         bool
+	retiredSignal   chan struct{}
+	closeRequested  bool
+	disconnecting   bool
+	closeResult     *cleanupResult
+	lateEndErr      error
 }
 
 type cardHandle interface {
@@ -47,20 +52,15 @@ type cardHandle interface {
 	Disconnect(scard.Disposition) error
 }
 
-var (
-	errCardRetired   = errors.New("pcsc: card connection is retired")
-	errNoTransaction = errors.New("pcsc: no active card transaction")
-)
-
 // Transmit sends the given APDU command to the card and returns the response.
 func (c *Card) Transmit(command []byte) ([]byte, error) {
 	state := c.state
 	if logger := apduLogger.Load(); logger != nil {
 		state.context.mu.Lock()
-		retired := state.isRetired()
+		retired := state.retired
 		state.context.mu.Unlock()
 		if retired {
-			return nil, errCardRetired
+			return nil, ErrCardRetired
 		}
 		(*logger)("->", command)
 	}
@@ -75,7 +75,7 @@ func (c *Card) Transmit(command []byte) ([]byte, error) {
 		(*logger)("<-", response)
 	}
 	if retired {
-		return nil, errors.Join(errCardRetired, err)
+		return nil, errors.Join(ErrCardRetired, err)
 	}
 	return response, err
 }
@@ -123,7 +123,7 @@ func (c *Card) BeginContext(ctx context.Context) error {
 			state.context.mu.Unlock()
 			return <-result
 		}
-		state.retired = true
+		state.retire()
 		state.context.mu.Unlock()
 		return ctx.Err()
 	}
@@ -132,7 +132,7 @@ func (c *Card) BeginContext(ctx context.Context) error {
 func (c *cardState) acquire(ctx context.Context, accepted *bool) error {
 	err := c.beginNative(ctx)
 	c.context.mu.Lock()
-	if !c.isRetired() && ctx.Err() == nil {
+	if !c.retired && ctx.Err() == nil {
 		if err == nil {
 			c.transactions++
 		}
@@ -141,13 +141,18 @@ func (c *cardState) acquire(ctx context.Context, accepted *bool) error {
 		c.context.mu.Unlock()
 		return err
 	}
-	c.retired = true
+	c.retire()
 	c.context.mu.Unlock()
 	if err == nil {
 		err = c.endNative()
+		if err != nil {
+			c.context.mu.Lock()
+			c.lateEndErr = err
+			c.context.mu.Unlock()
+		}
 	}
 	c.finishOperation()
-	return errors.Join(errCardRetired, err)
+	return errors.Join(ErrCardRetired, err)
 }
 
 func (c *cardState) beginNative(ctx context.Context) error {
@@ -171,7 +176,7 @@ func (c *Card) End() error {
 	state.context.mu.Lock()
 	state.transactions--
 	if err != nil {
-		state.retired = true
+		state.retire()
 	}
 	state.context.mu.Unlock()
 	state.finishOperation()
@@ -187,12 +192,14 @@ func (c *cardState) endNative() error {
 
 // Close retires the card connection. It disconnects an idle card before
 // returning. An in-flight native call or active transaction defers disconnection
-// until the call returns and the transaction owner calls End.
+// until the call returns and the transaction owner calls End. Use WaitClosed
+// to obtain the result after deferred cleanup. Before context release,
+// another Close retries a failed Disconnect if the handle may still be live.
 func (c *Card) Close() error {
 	state := c.state
 	state.context.mu.Lock()
 	disconnect := state.requestClose()
-	err := state.closeErr
+	err := state.closeResult.err
 	state.context.mu.Unlock()
 	if disconnect {
 		return state.disconnect()
@@ -200,20 +207,33 @@ func (c *Card) Close() error {
 	return err
 }
 
+// WaitClosed waits for cleanup requested by Close or Context.Release and returns
+// its result, including any error ending a late transaction. It observes the
+// cleanup attempt current when it is called, or the first attempt if none has
+// been requested. The context limits only the wait.
+func (c *Card) WaitClosed(ctx context.Context) error {
+	state := c.state
+	state.context.mu.Lock()
+	if state.closeResult == nil {
+		state.closeResult = newCleanupResult()
+	}
+	result := state.closeResult
+	state.context.mu.Unlock()
+	return result.wait(ctx)
+}
+
 // requestClose is called with the context mutex held.
 func (c *cardState) requestClose() bool {
-	c.retired = true
+	c.retire()
 	c.closeRequested = true
+	if c.closeResult == nil {
+		c.closeResult = newCleanupResult()
+	}
 	return c.claimDisconnect()
 }
 
 func (c *cardState) disconnect() error {
-	var closeErr error
-	if err := c.card.Disconnect(scard.LeaveCard); err != nil {
-		closeErr = wrapError("disconnect", err)
-	}
-	c.context.cardClosed(c, closeErr)
-	return closeErr
+	return c.context.cardClosed(c, c.card.Disconnect(scard.LeaveCard))
 }
 
 func (c *cardState) startOperation(ctx context.Context, ending bool) error {
@@ -227,23 +247,34 @@ func (c *cardState) startOperation(ctx context.Context, ending bool) error {
 			c.context.mu.Unlock()
 			return err
 		}
-		if c.isRetired() && (!ending || c.transactions == 0) {
+		if c.retired && (!ending || c.transactions == 0) {
 			c.context.mu.Unlock()
-			return errCardRetired
+			return ErrCardRetired
 		}
 		if ending && c.transactions == 0 {
 			c.context.mu.Unlock()
-			return errNoTransaction
+			return ErrNoTransaction
 		}
-		done := c.operationDone
-		if done == nil {
-			c.operationDone = make(chan struct{})
+		if !c.operationActive {
+			c.operationActive = true
 			c.context.mu.Unlock()
 			return nil
+		}
+		if c.operationDone == nil {
+			c.operationDone = make(chan struct{})
+		}
+		done := c.operationDone
+		var retired <-chan struct{}
+		if !ending {
+			if c.retiredSignal == nil {
+				c.retiredSignal = make(chan struct{})
+			}
+			retired = c.retiredSignal
 		}
 		c.context.mu.Unlock()
 		select {
 		case <-done:
+		case <-retired:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -253,7 +284,7 @@ func (c *cardState) startOperation(ctx context.Context, ending bool) error {
 func (c *cardState) finishOperation() bool {
 	c.context.mu.Lock()
 	c.releaseOperation()
-	retired := c.isRetired()
+	retired := c.retired
 	disconnect := c.claimDisconnect()
 	c.context.mu.Unlock()
 	if disconnect {
@@ -262,21 +293,34 @@ func (c *cardState) finishOperation() bool {
 	return retired
 }
 
-// isRetired and releaseOperation are called with the context mutex held.
-func (c *cardState) isRetired() bool {
-	return c.retired || c.context.releaseRequested
+// retire and releaseOperation are called with the context mutex held.
+func (c *cardState) retire() {
+	c.retired = true
+	if c.retiredSignal != nil {
+		close(c.retiredSignal)
+		c.retiredSignal = nil
+	}
 }
 
 func (c *cardState) releaseOperation() {
-	close(c.operationDone)
-	c.operationDone = nil
+	c.operationActive = false
+	if c.operationDone != nil {
+		close(c.operationDone)
+		c.operationDone = nil
+	}
 }
 
 // claimDisconnect is called with the context mutex held.
 func (c *cardState) claimDisconnect() bool {
-	if !c.closeRequested || c.disconnectStarted || c.operationDone != nil || c.transactions != 0 {
+	if !c.closeRequested || c.disconnecting || c.operationActive || c.transactions != 0 {
 		return false
 	}
-	c.disconnectStarted = true
+	if c.closeResult.completed {
+		if !c.closeResult.retryable {
+			return false
+		}
+		c.closeResult = newCleanupResult()
+	}
+	c.disconnecting = true
 	return true
 }

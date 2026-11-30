@@ -140,13 +140,13 @@ func TestBeginContextRetiresPendingCardAndDefersCleanup(t *testing.T) {
 			if err := waitFor(t, result); !errors.Is(err, context.Canceled) {
 				t.Fatalf("BeginContext = %v, want context cancellation", err)
 			}
-			if _, err := card.Transmit(nil); !errors.Is(err, errCardRetired) {
+			if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) {
 				t.Fatalf("retired card accepted transmit: %v", err)
 			}
-			if err := card.Begin(); !errors.Is(err, errCardRetired) {
+			if err := card.Begin(); !errors.Is(err, ErrCardRetired) {
 				t.Fatalf("retired card accepted begin: %v", err)
 			}
-			if err := card.End(); !errors.Is(err, errCardRetired) {
+			if err := card.End(); !errors.Is(err, ErrCardRetired) {
 				t.Fatalf("retired card accepted end: %v", err)
 			}
 
@@ -222,6 +222,9 @@ func TestBeginContextCancelBeforeReservationLeavesCardUsable(t *testing.T) {
 func TestBeginContextTransfersSuccessfulTransactionToCaller(t *testing.T) {
 	events := make(chan string, 10)
 	resource, card := newTestConnectedCard(t, &testCardHandle{events: events})
+	if err := card.End(); !errors.Is(err, ErrNoTransaction) {
+		t.Fatalf("End before Begin = %v, want ErrNoTransaction", err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := card.BeginContext(ctx); !errors.Is(err, context.Canceled) {
@@ -261,7 +264,7 @@ func TestContextReleaseRequestedDuringBeginEndsTransactionFirst(t *testing.T) {
 	requireNoEvents(t, events)
 	close(handle.finishEnd)
 	requireEvents(t, events, "disconnect", "release")
-	if err := waitFor(t, result); !errors.Is(err, errCardRetired) {
+	if err := waitFor(t, result); !errors.Is(err, ErrCardRetired) {
 		t.Fatalf("begin returned a transaction on a released context: %v", err)
 	}
 }
@@ -304,7 +307,7 @@ func TestBeginContextCancelsWhileShutdownCleansUpLateTransaction(t *testing.T) {
 			}
 			close(handle.finishClose)
 			requireEvents(t, events, "release")
-			if err := card.End(); !errors.Is(err, errCardRetired) {
+			if err := card.End(); !errors.Is(err, ErrCardRetired) {
 				t.Fatalf("caller End after cancellation = %v, want retired card", err)
 			}
 			requireNoEvents(t, events)
@@ -322,10 +325,10 @@ func TestEndFailureRetiresCard(t *testing.T) {
 	if err := card.End(); !errors.Is(err, endErr) {
 		t.Fatalf("End = %v, want %v", err, endErr)
 	}
-	if err := card.Begin(); !errors.Is(err, errCardRetired) {
+	if err := card.Begin(); !errors.Is(err, ErrCardRetired) {
 		t.Fatalf("Begin after failed End = %v, want retired card", err)
 	}
-	if _, err := card.Transmit(nil); !errors.Is(err, errCardRetired) {
+	if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) {
 		t.Fatalf("Transmit after failed End = %v, want retired card", err)
 	}
 	requireEvents(t, events, "end")
