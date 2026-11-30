@@ -276,6 +276,9 @@ func checkSafeNetCertificateOnlyRecovery(t *testing.T, adapter *safenet.Adapter,
 			d.PublicKeyRecovered || !bytes.Equal(d.CertDER, der) || !piv.PublicKeysEqual(d.PublicKey, key) {
 			t.Fatal("standard certificate is not the sole source of the expected public key")
 		}
+		if err := adapter.PutCertificate(s, slot, der); !errors.Is(err, adapters.ErrCertificateKeyUnavailable) {
+			t.Fatalf("reimport with only the installed certificate as evidence: %v", err)
+		}
 		if err := adapter.DeleteCertificate(s, slot); err != nil {
 			t.Fatalf("delete certificate and recover its public key: %v", err)
 		}
@@ -304,6 +307,9 @@ func checkSafeNetCertificateOnlyRecovery(t *testing.T, adapter *safenet.Adapter,
 		if err != nil || len(fields) != 4 || fields[0].Tag != 0x7F49 || fields[1].Tag != 0x82 ||
 			fields[2].Tag != 0x71 || fields[3].Tag != 0xFE {
 			t.Fatalf("recovered mirror %06X does not contain 7F49, 82, 71 and FE in order: %v", mirrorTag, err)
+		}
+		if err := adapter.PutCertificate(s, slot, der); err != nil {
+			t.Fatalf("install a matching certificate using the persisted recovered key: %v", err)
 		}
 	})
 }
