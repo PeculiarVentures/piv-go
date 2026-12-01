@@ -2,6 +2,7 @@ package safenet
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -88,6 +89,46 @@ func TestSafeNetAdapterPINStatusFallsBackToVerify(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type credentialStatusEndErrorCard struct {
+	*emulator.Card
+	err error
+}
+
+func (c credentialStatusEndErrorCard) End() error {
+	_ = c.Card.End()
+	return c.err
+}
+
+func TestSafeNetAdapterPINStatusDoesNotFallbackAfterTransactionEndError(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		pinType piv.PINType
+	}{
+		{name: "PIN", pinType: piv.PINTypeCard},
+		{name: "PUK", pinType: piv.PINTypePUK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.EnqueueResponse(0xCB, nil, iso7816.SwLogicalChannelNotSupported)
+			card.SetSuccessResponse(0xA4, nil)
+			card.SetSuccessResponse(0xCB, []byte{0x9A, 0x01, 0x05, 0x9B, 0x01, 0x04})
+			card.SetResponse(0x20, nil, 0x63C2)
+			endErr := errors.New("reader could not end transaction")
+			session := adapters.NewSession(piv.NewClient(credentialStatusEndErrorCard{Card: card, err: endErr}))
+
+			_, err := NewAdapter().PINStatus(session, test.pinType)
+			var endError *piv.TransactionEndError
+			if !errors.As(err, &endError) || !errors.Is(err, endErr) || !endError.CallbackSucceeded {
+				t.Fatalf("PINStatus error = %v, want transaction end failure after successful read", err)
+			}
+			commands := card.TransmittedCommands
+			if len(commands) != 3 || commands[0][1] != 0xCB || commands[1][1] != 0xA4 || commands[2][1] != 0xCB {
+				t.Fatalf("commands = % X, want metadata, Admin selection and metadata retry", commands)
+			}
+		})
 	}
 }
 

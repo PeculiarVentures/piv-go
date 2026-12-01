@@ -1,6 +1,8 @@
 package safenet
 
 import (
+	"errors"
+
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -16,6 +18,10 @@ func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (ada
 	status, ok, err := a.safeNetPINStatus(session, pinType)
 	if err == nil && ok {
 		return status, nil
+	}
+	var endError *piv.TransactionEndError
+	if errors.As(err, &endError) {
+		return adapters.PINStatus{}, err
 	}
 	return session.Client.PINStatus(pinType)
 }
