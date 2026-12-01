@@ -34,7 +34,7 @@ func (a *Adapter) safeNetPINStatus(session *adapters.Session, pinType piv.PINTyp
 	default:
 		return adapters.PINStatus{}, false, nil
 	}
-	data, err := getMetadata(session.Client, tag)
+	data, err := getCredentialMetadata(session.Client, tag)
 	if err != nil {
 		return adapters.PINStatus{}, false, err
 	}
