@@ -219,6 +219,34 @@ func TestYubiKeyApplyKeyDeletionInspectsStandaloneOwnershipOnce(t *testing.T) {
 	}
 }
 
+func TestYubiKeyDeleteKeyWithStaleCertificate(t *testing.T) {
+	const slot = piv.SlotSignature
+	staleDER := mustCreateYubiKeyTestCertificate(t)
+	standard := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, staleDER))
+	storage := newCertificateStorage(t, standard, nil)
+	storage.SetSuccessResponse(0x03, []byte{5, 7, 4, 0, 0, 0})
+	storage.SetSuccessResponse(0xFD, []byte{5, 7, 4})
+	storage.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, yubiKeyTestPoint(t)))
+	storage.SetSuccessResponse(yubiKeyInsMoveKey, nil)
+	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+
+	description, err := a.DescribeSlot(s, slot)
+	if err != nil || !errors.Is(description.PublicKeyError, piv.ErrPublicKeyConflict) {
+		t.Fatalf("expected a stale certificate conflict: %+v, %v", description, err)
+	}
+	needed, err := a.KeyDeletionNeeded(s, slot)
+	if err != nil || !needed {
+		t.Fatalf("plan deletion: needed = %t, error = %v", needed, err)
+	}
+	requireNoKeyMutation(t, storage.Card)
+
+	enqueueManagementAuth(storage.Card)
+	changed, err := a.ApplyKeyDeletion(s, slot)
+	if err != nil || !changed || !slices.Equal(storage.writes, []uint{piv.ObjectCertDigitalSig}) {
+		t.Fatalf("apply deletion: changed = %t, writes = %X, error = %v", changed, storage.writes, err)
+	}
+}
+
 func TestYubiKeyDeleteKeyStopsWhenMetadataReadFails(t *testing.T) {
 	transportErr := errors.New("metadata transport failed")
 	for _, tc := range []struct {

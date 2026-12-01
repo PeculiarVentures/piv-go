@@ -364,7 +364,14 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, t
 		}
 		return keyDeletion{clearStandard: standard.PublicKey != nil, clearStandalone: owned}, nil
 	}
-	if err := errors.Join(d.PublicKeyError, d.KeyError, d.StandaloneKeyError, d.CertError); err != nil {
+	publicKeyErr := d.PublicKeyError
+	standard := inspection.standard
+	if metadata.PublicKey != nil && !owned && standard.PublicKeySource == adapters.PublicKeySourceCertificate &&
+		standard.PublicKeyError == nil && errors.Is(publicKeyErr, piv.ErrPublicKeyConflict) {
+		// Native metadata identifies the current key even when the certificate is stale.
+		publicKeyErr = nil
+	}
+	if err := errors.Join(publicKeyErr, d.KeyError, d.StandaloneKeyError, d.CertError); err != nil {
 		return keyDeletion{}, err
 	}
 	if d.KeyState != adapters.SlotStatePresent {
