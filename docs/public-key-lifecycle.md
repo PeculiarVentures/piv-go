@@ -301,7 +301,7 @@ no-op callbacks do not imply that a mutation was performed.
 
 | Device and version | Strategy | Evidence for this change |
 | --- | --- | --- |
-| SafeNet Fusion, modeled admin version v4.00, slot `9C` | Vendor slot reset and standard/mirror cleanup | Emulator verifies both public copies, private signing failure after reconnect, an unaffected slot, interrupted generation cleanup and retry. The original vendor reset was exercised on hardware. The unified sequence awaits the hardware regression below. |
+| SafeNet Fusion, modeled admin version v4.00, slot `9C` | Vendor slot reset and standard/mirror cleanup | Emulator verifies both public copies, private signing failure after reconnect, an unaffected slot, interrupted generation cleanup and retry. The unified hardware regression passed on `cb32910` for the tested Fusion card. |
 | YubiKey 5.7+, modeled 5.7.4, slot `9C` | Native MOVE KEY | Emulator covers an unsupported slot-metadata command, an ambiguous metadata failure, native command failure and public cleanup after native deletion. |
 | YubiKey 6 preview | Native MOVE KEY when the device accepts it | Existing firmware gates apply. New tests do not add a hardware qualification. |
 | YubiKey NEO, 4 and 5 before 5.7 | Private-key deletion unavailable | No replacement path is qualified. Recognized public remnants can still be cleared when native metadata confirms a private slot is empty. |
@@ -321,8 +321,11 @@ unchanged Authentication slot public data, and safe repetition. Set
 `PIV_TEST_SLOT=9c`, and the explicit reader, serial, model, device firmware,
 management algorithm, management key and PIN variables described below. Run
 `go test -tags hardware ./integration -run '^TestSafeNetSlotDeletion$' -count=1 -v`.
-This hardware regression was compiled and remains unrun for the unified
-deletion flow.
+On 2026-12-01, the unified hardware regression passed in 12.94 seconds at
+[`cb329104a3de2353e385156f04e8461c94bfd6cf`](https://github.com/PeculiarVentures/piv-go/commit/cb329104a3de2353e385156f04e8461c94bfd6cf)
+using Go 1.25.0 on macOS arm64. The card firmware was reported as unknown.
+This result qualifies that Fusion card and revision. Later repaired revisions
+and YubiKey deletion require their own hardware results.
 
 ## Validation and hardware qualification
 

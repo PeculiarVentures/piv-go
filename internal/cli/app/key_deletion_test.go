@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -11,6 +12,51 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
+
+func TestEmptyKeyDeletePreservesDryRunResult(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		name := "apply"
+		if dryRun {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			card, service, options := newCertificateMutationTestService(t, "YubiKey Test")
+			stubCertificateObjects(card.Card, nil)
+			card.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+			response, err := service.KeyDelete(context.Background(), DeleteRequest{
+				Global: options, Slot: piv.SlotSignature, DryRun: dryRun,
+			}, SecretRequest{EnvVar: "PIV_TEST_UNUSED_EMPTY_SLOT_MGM"})
+			result, ok := response.Result.(MutationResult)
+			if err != nil || !ok || result.Changed || result.DryRun != dryRun {
+				t.Fatalf("empty KeyDelete = %+v, %v", response.Result, err)
+			}
+			if dryRun {
+				if result.Deletion != nil || result.DeletionPlan == nil || result.DeletionPlan.Slot != piv.SlotSignature ||
+					result.DeletionPlan.Strategy != adapters.KeyDeletionNone || result.DeletionPlan.PrivateKeyState != adapters.SlotStateAbsent ||
+					result.Plan == nil || len(result.Plan.Credentials) != 0 || len(result.Plan.Effects) != 0 {
+					t.Fatalf("empty deletion preview = %+v", result)
+				}
+				encoded, err := json.Marshal(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if string(fields["dry_run"]) != "true" || fields["deletion_plan"] == nil || fields["deletion"] != nil {
+					t.Fatalf("empty deletion JSON = %s", encoded)
+				}
+			} else if result.Deletion == nil || result.Deletion.Outcome != adapters.KeyDeletionAlreadyAbsent || result.DeletionPlan != nil || result.Plan != nil {
+				t.Fatalf("empty deletion result = %+v", result)
+			}
+			if hasAPDU(card.Card, 0x87) || hasAPDU(card.Card, 0xDB) || hasAPDU(card.Card, 0xF6) || hasAPDU(card.Card, 0x47) {
+				t.Fatalf("empty slot deletion attempted authentication or mutation: %X", card.TransmittedCommands)
+			}
+			card.requireClosed(t, 1)
+		})
+	}
+}
 
 func TestKeyDeleteCannotPromotePublicCleanupAfterConfirmation(t *testing.T) {
 	const env = "PIV_TEST_KEY_DELETE_CONFIRMATION_MGM"

@@ -703,7 +703,11 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	}
 	if !needed {
 		result := MutationResult{Action: "key-delete", Notes: []string{"key is already absent"}}
-		if deletionPlan != nil {
+		if request.DryRun {
+			result.DryRun = true
+			result.DeletionPlan = deletionPlan
+			result.Plan = s.planner.Build(fmt.Sprintf("delete key from slot %s", SlotName(request.Slot)), nil, nil, result.Notes)
+		} else if deletionPlan != nil {
 			result.Deletion = &adapters.KeyDeletionResult{
 				Strategy: deletionPlan.Strategy, Outcome: adapters.KeyDeletionAlreadyAbsent, PrivateKeyState: deletionPlan.PrivateKeyState,
 			}

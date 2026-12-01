@@ -28,6 +28,7 @@ func (a *Adapter) DescribeSlot(session *adapters.Session, slot piv.Slot) (adapte
 type slotInspection struct {
 	description           adapters.SlotDescription
 	standard              adapters.SlotDescription
+	standardData          []byte
 	standalone            adapters.SlotDescription
 	standaloneUnavailable error
 }
@@ -61,6 +62,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		description.CertSource = certSource
 	}
 	standard := description
+	standardData := data
 	var standalone adapters.SlotDescription
 	var standaloneUnavailable error
 	if slot != SlotAttestation {
@@ -147,7 +149,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		session.Observe(adapters.LogLevelDebug, a, "describe-slot", "GET METADATA is unsupported; public storage cannot establish private-key presence for %s", slot)
 	}
 
-	return slotInspection{description: description, standard: standard, standalone: standalone, standaloneUnavailable: standaloneUnavailable}, nil
+	return slotInspection{description: description, standard: standard, standardData: standardData, standalone: standalone, standaloneUnavailable: standaloneUnavailable}, nil
 }
 
 // isNotFound reports a definitive empty-slot status from GET_METADATA:

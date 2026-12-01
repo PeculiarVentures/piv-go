@@ -512,3 +512,95 @@ func TestYubiKeyCertificateDeletionClearsOrphanWithoutRecoveringIt(t *testing.T)
 	}
 	changeTestCertificate(t, storage.Card, a, s, nil, false, nil)
 }
+
+func TestYubiKeyOrphanCertificateDeletionPreservesIndependentStandardTemplate(t *testing.T) {
+	der := mustCreateYubiKeyTestCertificate(t)
+	key, err := parseTestCertificatePublicKey(t, der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := internalutil.MustEncodeUncompressedPoint(key.Curve, key.X, key.Y)
+	template := iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point))
+	template = append(template, iso7816.EncodeTLV(0x80, []byte{piv.AlgECCP256})...)
+	fields := append(bytes.Clone(template), iso7816.EncodeTLV(0x70, der)...)
+	fields = append(fields, iso7816.EncodeTLV(0x71, []byte{0})...)
+	fields = append(fields, iso7816.EncodeTLV(0xFE, nil)...)
+	standard := iso7816.EncodeTLV(0x53, fields)
+	wantFields := append(bytes.Clone(template), iso7816.EncodeTLV(0x71, []byte{0})...)
+	wantFields = append(wantFields, iso7816.EncodeTLV(0xFE, nil)...)
+	wantStandard := iso7816.EncodeTLV(0x53, wantFields)
+	recovered, err := piv.EncodeRecoveredPublicKeyObject(piv.AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	independent, err := piv.EncodePublicKeyObject(piv.AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		status     uint16
+		standalone []byte
+		clear      bool
+	}{
+		{name: "6A88 without standalone", status: iso7816.SwReferencedDataNotFound},
+		{name: "6A82 without standalone", status: iso7816.SwFileNotFound},
+		{name: "clear certificate-derived standalone", status: iso7816.SwReferencedDataNotFound, standalone: recovered, clear: true},
+		{name: "retain independent standalone", status: iso7816.SwReferencedDataNotFound, standalone: independent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newCertificateStorage(t, standard, tc.standalone)
+			storage.SetResponse(0xF7, nil, tc.status)
+			a, session := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+			changeTestCertificate(t, storage.Card, a, session, nil, true, nil)
+			wantWrites := []uint{piv.ObjectCertDigitalSig}
+			if tc.clear {
+				wantWrites = []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}
+			}
+			if !slices.Equal(storage.writes, wantWrites) || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], wantStandard) {
+				t.Fatalf("certificate deletion wrote %X, standard object = %X", storage.writes, storage.objects[piv.ObjectCertDigitalSig])
+			}
+			if !tc.clear && !bytes.Equal(storage.objects[signatureStandaloneTag], tc.standalone) {
+				t.Fatal("certificate deletion changed independent standalone storage")
+			}
+			publicKey, recovered, err := piv.ParsePublicKeyObjectWithProvenance(storage.objects[piv.ObjectCertDigitalSig])
+			if err != nil || recovered || !piv.PublicKeysEqual(publicKey, key) {
+				t.Fatalf("retained standard key = %v, recovered = %t, err = %v", publicKey, recovered, err)
+			}
+			client := piv.NewClient(storage.Card)
+			publicKey, err = client.ReadPublicKey(piv.SlotSignature)
+			if err != nil || !piv.PublicKeysEqual(publicKey, key) {
+				t.Fatalf("reconnected public key = %v, err = %v", publicKey, err)
+			}
+			if _, err := a.ReadCertificate(newYubiKeyPolicySession(storage.Card), piv.SlotSignature); !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
+				t.Fatalf("deleted certificate read = %v", err)
+			}
+			changeTestCertificate(t, storage.Card, a, session, nil, false, nil)
+			if !slices.Equal(storage.writes, wantWrites) {
+				t.Fatalf("repeated deletion wrote %X", storage.writes)
+			}
+		})
+	}
+}
+
+func TestYubiKeyOrphanCertificateDeletionRejectsConflictingIndependentTemplates(t *testing.T) {
+	der := mustCreateYubiKeyTestCertificate(t)
+	key, err := parseTestCertificatePublicKey(t, der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := internalutil.MustEncodeUncompressedPoint(key.Curve, key.X, key.Y)
+	fields := iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point))
+	standard := iso7816.EncodeTLV(0x53, append(fields, iso7816.EncodeTLV(0x70, der)...))
+	foreign, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := newCertificateStorage(t, standard, foreign)
+	storage.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+	a, session := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+	changeTestCertificate(t, storage.Card, a, session, nil, false, piv.ErrPublicKeyConflict)
+	if len(storage.writes) != 0 || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], standard) || !bytes.Equal(storage.objects[signatureStandaloneTag], foreign) {
+		t.Fatal("certificate deletion changed conflicting independent objects")
+	}
+}

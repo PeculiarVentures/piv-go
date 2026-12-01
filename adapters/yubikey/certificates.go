@@ -130,6 +130,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 type certificateWrite struct {
 	clearStandalone bool
 	keepCertificate bool
+	standardObject  []byte
 	preserveData    []byte
 	preserveKey     crypto.PublicKey
 	algorithm       byte
@@ -150,15 +151,26 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 		return nil, d.ValidateCertificateKey(certKey)
 	}
 	if removing && d.KeyState == adapters.SlotStateAbsent {
-		// Native metadata confirms that any certificate is an orphan. Clear
-		// it without recovering its public key or touching the private slot.
+		// Native absence makes certificate-derived material obsolete, while
+		// an independently stored template must survive certificate removal.
 		if err := errors.Join(standard.PublicKeyError, standalone.PublicKeyError); err != nil {
 			return nil, err
 		}
 		if standard.CertState == adapters.SlotStateAbsent {
 			return nil, nil
 		}
-		return &certificateWrite{clearStandalone: standalone.PublicKeyRecovered}, nil
+		write := &certificateWrite{clearStandalone: standalone.PublicKeyRecovered}
+		if standard.PublicKeySource == adapters.PublicKeySourceStoredTemplate && !standard.PublicKeyRecovered {
+			if standalone.PublicKey != nil && !standalone.PublicKeyRecovered && !piv.PublicKeysEqual(standard.StoredTemplateKey, standalone.PublicKey) {
+				return nil, piv.ErrPublicKeyConflict
+			}
+			var err error
+			write.standardObject, err = withoutCertificate(i.standardData)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return write, nil
 	}
 	if removing && d.CertState == adapters.SlotStateAbsent {
 		return nil, d.ValidateCertificateMutation(d.Slot)
@@ -291,6 +303,26 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 	return write, nil
 }
 
+func withoutCertificate(data []byte) ([]byte, error) {
+	outer, _, err := iso7816.ParseTLV(data)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := iso7816.ParseAllTLV(outer.Value)
+	if err != nil {
+		return nil, err
+	}
+	var template []byte
+	for _, field := range fields {
+		if field.Tag != 0x70 && field.Tag != 0x71 && field.Tag != 0xFE {
+			template = append(template, iso7816.EncodeTLV(field.Tag, field.Value)...)
+		}
+	}
+	template = append(template, iso7816.EncodeTLV(0x71, []byte{0})...)
+	template = append(template, iso7816.EncodeTLV(0xFE, nil)...)
+	return iso7816.EncodeTLV(0x53, template), nil
+}
+
 func validateYubiKeyCertificateKey(d adapters.SlotDescription, metadata yubiKeySlotMetadata, metaErr error, certKey crypto.PublicKey) error {
 	algorithm, algorithmErr := piv.PublicKeyAlgorithm(d.PublicKey)
 	if metaErr == nil {
@@ -368,6 +400,14 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	if certData != nil {
 		if err := client.PutCertificate(slot, certData); err != nil {
 			return publicWriteError(slot, operation, "write certificate", wrote, false, err)
+		}
+	} else if w.standardObject != nil {
+		tag, err := piv.ObjectIDForSlot(slot)
+		if err != nil {
+			return err
+		}
+		if err := client.PutData(tag, w.standardObject); err != nil {
+			return publicWriteError(slot, operation, "preserve standard public key", wrote, false, err)
 		}
 	} else if err := client.DeleteCertificate(slot); err != nil {
 		return publicWriteError(slot, operation, "clear certificate", wrote, false, err)
