@@ -268,15 +268,18 @@ func TestSafeNetCertificateRenewalChecksStandardBeforeClearingMirror(t *testing.
 
 	_, err = NewAdapter().ApplyCertificateChange(session, slot, renewed)
 	var partial *adapters.SlotMutationError
-	if !errors.As(err, &partial) || transport.ignored != 1 || len(*writes) != 0 || !bytes.Equal(state[standard], object) {
+	if !errors.As(err, &partial) ||
+		partial.Stage != "verify standard certificate before mirror cleanup" && partial.Stage != "verify shared certificate object" ||
+		transport.ignored != 1 || len(*writes) != 0 || !bytes.Equal(state[standard], object) {
 		t.Fatalf("ignored certificate renewal: ignored=%d, writes=%X, err=%v", transport.ignored, *writes, err)
 	}
 }
 
 type safeNetIgnoredObjectWrite struct {
 	*emulator.Card
-	query   []byte
-	ignored int
+	query    []byte
+	ignoring bool
+	ignored  int
 }
 
 func (c *safeNetIgnoredObjectWrite) Transmit(raw []byte) ([]byte, error) {
@@ -285,8 +288,11 @@ func (c *safeNetIgnoredObjectWrite) Transmit(raw []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if bytes.HasPrefix(command.Data, c.query) {
-			c.ignored++
+		if c.ignoring || bytes.HasPrefix(command.Data, c.query) {
+			if !c.ignoring {
+				c.ignored++
+			}
+			c.ignoring = command.Cla&0x10 != 0
 			return emulator.BuildSuccessResponse(nil), nil
 		}
 	}
