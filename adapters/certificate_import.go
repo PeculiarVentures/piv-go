@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"math/big"
 
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -51,8 +52,8 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 	// SEQUENCE members. Capture any fourth element to enforce the envelope.
 	var outer struct {
 		TBS                asn1.RawValue
-		SignatureAlgorithm asn1.RawValue
-		Signature          asn1.RawValue
+		SignatureAlgorithm pkix.AlgorithmIdentifier
+		Signature          asn1.BitString
 		Extra              asn1.RawValue `asn1:"optional"`
 	}
 	rest, err := asn1.Unmarshal(der, &outer)
@@ -62,9 +63,39 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 	if len(rest) != 0 || len(outer.Extra.FullBytes) != 0 {
 		return nil, fmt.Errorf("%w: extra data after certificate signature", ErrInvalidCertificate)
 	}
+	var tbs struct {
+		Version      int `asn1:"optional,explicit,default:0,tag:0"`
+		SerialNumber *big.Int
+		Signature    pkix.AlgorithmIdentifier
+		Issuer       asn1.RawValue
+		Validity     asn1.RawValue
+		Subject      asn1.RawValue
+		PublicKey    asn1.RawValue
+		IssuerUID    asn1.RawValue `asn1:"optional,tag:1"`
+		SubjectUID   asn1.RawValue `asn1:"optional,tag:2"`
+		Extensions   asn1.RawValue `asn1:"optional,tag:3"`
+		Extra        asn1.RawValue `asn1:"optional"`
+	}
+	rest, err = asn1.Unmarshal(outer.TBS.FullBytes, &tbs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: malformed TBSCertificate: %w", ErrInvalidCertificate, err)
+	}
+	if len(rest) != 0 || len(tbs.Extra.FullBytes) != 0 ||
+		tbs.Version < 1 && (len(tbs.IssuerUID.FullBytes) != 0 || len(tbs.SubjectUID.FullBytes) != 0) ||
+		tbs.Version < 2 && len(tbs.Extensions.FullBytes) != 0 {
+		return nil, fmt.Errorf("%w: unexpected TBSCertificate fields", ErrInvalidCertificate)
+	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
+	}
+	if algorithm, ok := piv.MLDSAAlgorithmForOID(outer.SignatureAlgorithm.Algorithm); ok {
+		size, _ := piv.MLDSASignatureLength(algorithm)
+		if len(outer.SignatureAlgorithm.Parameters.FullBytes) != 0 || len(tbs.Signature.Parameters.FullBytes) != 0 ||
+			!outer.SignatureAlgorithm.Algorithm.Equal(tbs.Signature.Algorithm) ||
+			outer.Signature.BitLength != 8*len(outer.Signature.Bytes) || len(outer.Signature.Bytes) != size {
+			return nil, fmt.Errorf("%w: invalid ML-DSA signature parameters or length", ErrInvalidCertificate)
+		}
 	}
 	var spki struct {
 		Algorithm pkix.AlgorithmIdentifier
@@ -85,15 +116,6 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 		size, _ := piv.MLDSAPublicKeyLength(algorithm)
 		if len(spki.Algorithm.Parameters.FullBytes) != 0 || len(spki.PublicKey.Bytes) != size {
 			return nil, fmt.Errorf("%w: invalid ML-DSA subject public key parameters or length", ErrInvalidCertificate)
-		}
-		var signatureOID asn1.ObjectIdentifier
-		if _, err := asn1.Unmarshal(outer.SignatureAlgorithm.Bytes, &signatureOID); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
-		}
-		if _, ok := piv.MLDSAAlgorithmForOID(signatureOID); ok {
-			if _, err := piv.ParseMLDSACertificateDER(der); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
-			}
 		}
 		key = &piv.OpaquePublicKey{Algorithm: algorithm, Raw: spki.PublicKey.Bytes}
 	}

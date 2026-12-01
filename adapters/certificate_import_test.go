@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
 	"math/big"
@@ -191,6 +192,113 @@ func TestCertificateImportRejectsMalformedMLDSASignatureEncoding(t *testing.T) {
 	if _, err := ParseCertificateImportKey(der); !errors.Is(err, ErrInvalidCertificate) {
 		t.Fatalf("malformed ML-DSA profile error = %v", err)
 	}
+}
+
+func TestCertificateImportRejectsExtraTBSCertificateFields(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	outer := certificateTestFields(t, certificateTestDER(t, key.Public()))
+	tbs := certificateTestFields(t, outer[0].FullBytes)
+	tbs = append(tbs, asn1.RawValue{FullBytes: asn1.NullBytes})
+	outer[0] = certificateTestRawValue(t, tbs)
+	outer[2] = certificateTestRawValue(t, asn1.BitString{Bytes: ed25519.Sign(key, outer[0].FullBytes), BitLength: 8 * ed25519.SignatureSize})
+	if _, err := ParseCertificateImportKey(certificateTestMarshal(t, outer)); !errors.Is(err, ErrInvalidCertificate) {
+		t.Fatalf("extra TBS field error = %v", err)
+	}
+}
+
+func TestCertificateImportValidatesMLDSAIssuerForClassicalSubject(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public()
+	length, _ := piv.MLDSASignatureLength(piv.AlgMLDSA44)
+	for _, tc := range []struct {
+		name       string
+		parameters asn1.RawValue
+		signature  asn1.BitString
+		valid      bool
+	}{
+		{name: "valid", signature: asn1.BitString{Bytes: make([]byte, length), BitLength: 8 * length}, valid: true},
+		{name: "short", signature: asn1.BitString{Bytes: []byte{1}, BitLength: 8}},
+		{name: "unused bits", signature: asn1.BitString{Bytes: make([]byte, length), BitLength: 8*length - 1}},
+		{name: "parameters", parameters: asn1.RawValue{FullBytes: asn1.NullBytes}, signature: asn1.BitString{Bytes: make([]byte, length), BitLength: 8 * length}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outer := certificateTestFields(t, certificateTestDER(t, key))
+			tbs := certificateTestFields(t, outer[0].FullBytes)
+			algorithm := certificateTestRawValue(t, pkix.AlgorithmIdentifier{Algorithm: piv.MLDSAOID44, Parameters: tc.parameters})
+			tbs[2], outer[1] = algorithm, algorithm
+			outer[0], outer[2] = certificateTestRawValue(t, tbs), certificateTestRawValue(t, tc.signature)
+			got, err := ParseCertificateImportKey(certificateTestMarshal(t, outer))
+			if tc.valid {
+				if err != nil || !piv.PublicKeysEqual(got, key) {
+					t.Fatalf("classical subject with ML-DSA issuer key = %v, error = %v", got, err)
+				}
+			} else if !errors.Is(err, ErrInvalidCertificate) {
+				t.Fatalf("invalid ML-DSA issuer encoding error = %v", err)
+			}
+		})
+	}
+}
+
+func TestCertificateImportTBSCertificateVersionsAndOptionalFields(t *testing.T) {
+	key := certificateTestECKey(elliptic.P256(), 1)
+	issuerUID := asn1.RawValue{Class: 2, Tag: 1, Bytes: []byte{0, 1}}
+	subjectUID := asn1.RawValue{Class: 2, Tag: 2, Bytes: []byte{0, 2}}
+	extensions := asn1.RawValue{Class: 2, Tag: 3, IsCompound: true, Bytes: certificateTestMarshal(t, []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 2, 3, 4}, Value: asn1.NullBytes}})}
+	for _, tc := range []struct {
+		name    string
+		version int
+		tail    []asn1.RawValue
+		valid   bool
+	}{
+		{name: "v1", version: 0, valid: true},
+		{name: "v2 unique ids", version: 1, tail: []asn1.RawValue{issuerUID, subjectUID}, valid: true},
+		{name: "v3 extensions", version: 2, tail: []asn1.RawValue{issuerUID, subjectUID, extensions}, valid: true},
+		{name: "v1 unique id", version: 0, tail: []asn1.RawValue{issuerUID}},
+		{name: "v2 extensions", version: 1, tail: []asn1.RawValue{extensions}},
+		{name: "out of order", version: 2, tail: []asn1.RawValue{subjectUID, issuerUID}},
+		{name: "duplicate extensions", version: 2, tail: []asn1.RawValue{extensions, extensions}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outer := certificateTestFields(t, certificateTestDER(t, key))
+			tbs := certificateTestFields(t, outer[0].FullBytes)
+			if tc.version == 0 {
+				tbs = tbs[1:]
+			} else {
+				tbs[0] = asn1.RawValue{Class: 2, Tag: 0, IsCompound: true, Bytes: certificateTestMarshal(t, tc.version)}
+			}
+			outer[0] = certificateTestRawValue(t, append(tbs, tc.tail...))
+			got, err := ParseCertificateImportKey(certificateTestMarshal(t, outer))
+			if tc.valid {
+				if err != nil || !piv.PublicKeysEqual(got, key) {
+					t.Fatalf("valid certificate key = %v, error = %v", got, err)
+				}
+			} else if !errors.Is(err, ErrInvalidCertificate) {
+				t.Fatalf("invalid TBS structure error = %v", err)
+			}
+		})
+	}
+}
+
+func certificateTestFields(t *testing.T, der []byte) []asn1.RawValue {
+	t.Helper()
+	var fields []asn1.RawValue
+	if rest, err := asn1.Unmarshal(der, &fields); err != nil || len(rest) != 0 {
+		t.Fatalf("parse certificate fields: %v", err)
+	}
+	return fields
+}
+
+func certificateTestMarshal(t *testing.T, value any) []byte {
+	t.Helper()
+	der, err := asn1.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+func certificateTestRawValue(t *testing.T, value any) asn1.RawValue {
+	t.Helper()
+	return asn1.RawValue{FullBytes: certificateTestMarshal(t, value)}
 }
 
 func certificateTestECKey(curve elliptic.Curve, scalar byte) *ecdsa.PublicKey {
