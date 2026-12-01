@@ -54,11 +54,23 @@ type yubiKeySlotMetadata struct {
 }
 
 // Adapter implements vendor-specific behavior for YubiKey tokens.
-type Adapter struct{}
+type Adapter struct {
+	trustInstalledCertificateKey bool
+}
 
 // NewAdapter creates a new YubiKey adapter.
 func NewAdapter() *Adapter {
 	return &Adapter{}
+}
+
+// WithInstalledCertificateKeyFallback returns a copy that can use an installed
+// certificate's public key when slot metadata and stored templates supply no
+// key. This checks continuity with the installed certificate. Callers must
+// establish that it still belongs to the private key in the slot.
+func (a *Adapter) WithInstalledCertificateKeyFallback() *Adapter {
+	configured := *a
+	configured.trustInstalledCertificateKey = true
+	return &configured
 }
 
 // Register registers the YubiKey adapter in a caller-provided registry.

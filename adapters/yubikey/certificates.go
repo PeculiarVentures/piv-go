@@ -104,7 +104,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if err != nil {
 			return err
 		}
-		write, err := inspection.planCertificateWrite(metadata, metaErr, certData, certKey)
+		write, err := inspection.planCertificateWrite(metadata, metaErr, certData, certKey, a.trustInstalledCertificateKey)
 		if err != nil || write == nil {
 			return err
 		}
@@ -136,7 +136,7 @@ type certificateWrite struct {
 	recovered       bool
 }
 
-func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaErr error, certData []byte, certKey crypto.PublicKey) (*certificateWrite, error) {
+func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaErr error, certData []byte, certKey crypto.PublicKey, trustInstalledCertificateKey bool) (*certificateWrite, error) {
 	d, standard, standalone := i.description, i.standard, i.standalone
 	removing := certData == nil
 	badPayload := removing && standard.InvalidCertificatePayload
@@ -225,12 +225,17 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 				write.recovered = true
 			}
 		}
-		// The earlier checks adjudicated every independently stored copy and
-		// allow a matching native key to repair stale certificate evidence.
-		d.PublicKey, d.StoredTemplateKey, d.PublicKeyError = key, key, nil
-		d.PublicKeySource = adapters.PublicKeySourceStoredTemplate
-		if metadata.PublicKey != nil {
-			d.PublicKeySource = adapters.PublicKeySourceMetadata
+		if trustInstalledCertificateKey && key == nil && standard.PublicKeySource == adapters.PublicKeySourceCertificate &&
+			(metaErr == nil || isMetadataUnsupported(metaErr)) {
+			d.PublicKey = standard.PublicKey
+			d.PublicKeySource = adapters.PublicKeySourceCertificate
+		} else {
+			// A matching native key may repair stale certificate evidence.
+			d.PublicKey, d.StoredTemplateKey, d.PublicKeyError = key, key, nil
+			d.PublicKeySource = adapters.PublicKeySourceStoredTemplate
+			if metadata.PublicKey != nil {
+				d.PublicKeySource = adapters.PublicKeySourceMetadata
+			}
 		}
 		if err := validateYubiKeyCertificateKey(d, metadata, metaErr, certKey); err != nil {
 			return nil, err
@@ -288,6 +293,15 @@ func validateYubiKeyCertificateKey(d adapters.SlotDescription, metadata yubiKeyS
 		return fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w: %w", ErrCertificateAlgorithmUnsupported, adapters.ErrCertificateKeyUnsupported)
 	case piv.IsMLKEMAlgorithm(algorithm):
 		return fmt.Errorf("certificate import for algorithm %s: %w: %w", adapters.NormalizeKeyAlgorithm(algorithm), ErrCertificateAlgorithmUnsupported, adapters.ErrCertificateKeyUnsupported)
+	}
+	if d.PublicKeySource == adapters.PublicKeySourceCertificate {
+		if err := d.ValidateCertificateMutation(d.Slot); err != nil {
+			return adapters.CertificateImportEvidenceError(err)
+		}
+		if !piv.PublicKeysEqual(d.PublicKey, certKey) {
+			return fmt.Errorf("slot %s: %w", d.Slot, adapters.ErrCertificateKeyMismatch)
+		}
+		return nil
 	}
 	return d.ValidateCertificateKey(certKey)
 }

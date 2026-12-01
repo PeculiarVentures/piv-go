@@ -30,6 +30,7 @@ func (c *cli) newCertCommand() *cobra.Command {
 	export.Flags().StringVarP(&exportOut, "out", "o", "", "Write the certificate to a file")
 
 	var importRawCert bool
+	var trustInstalledCertificateKey bool
 	var importMGMStdin bool
 	var importMGMEnv string
 	importCommand := &cobra.Command{
@@ -42,11 +43,16 @@ func (c *cli) newCertCommand() *cobra.Command {
 				if err != nil {
 					return app.Response{}, err
 				}
-				return c.mutations.CertImport(ctx, app.CertImportRequest{Global: global, Slot: slot, Path: args[1], Raw: importRawCert, ManagementKey: secretRequest("management key", "Enter management key: ", importMGMEnv, "PIV_MANAGEMENT_KEY", importMGMStdin)})
+				return c.mutations.CertImport(ctx, app.CertImportRequest{
+					Global: global, Slot: slot, Path: args[1], Raw: importRawCert,
+					TrustInstalledCertificateKey: trustInstalledCertificateKey,
+					ManagementKey:                secretRequest("management key", "Enter management key: ", importMGMEnv, "PIV_MANAGEMENT_KEY", importMGMStdin),
+				})
 			})
 		},
 	}
 	importCommand.Flags().BoolVar(&importRawCert, "raw-cert", false, "Enable supported ML-DSA certificates with slot public key matching")
+	importCommand.Flags().BoolVar(&trustInstalledCertificateKey, "trust-installed-cert-key", false, "Use the installed YubiKey certificate's key if metadata and templates supply no key")
 	importCommand.Flags().BoolVar(&importMGMStdin, "mgm-stdin", false, "Read the management key from stdin")
 	importCommand.Flags().StringVar(&importMGMEnv, "mgm-env", "", "Read the management key from the specified environment variable")
 

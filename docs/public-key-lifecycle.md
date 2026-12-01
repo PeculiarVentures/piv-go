@@ -139,8 +139,15 @@ the same certificate and no separate template. In this case the adapter accepts
 the installed certificate's public key for comparison. An identical DER import
 is a no-op, a different DER with the same key is written once, and a different key
 is rejected. This preserves the stored key association without verifying it
-against the private key. Other profiles continue to require native metadata or
-a stored template.
+against the private key.
+
+YubiKey uses native metadata or a stored template by default. An adapter copied
+with `WithInstalledCertificateKeyFallback()` can also compare an incoming
+certificate against the installed certificate's key if metadata and stored
+templates supply no key. A successful metadata read still constrains the
+algorithm even when it omits the public key. Read failures and conflicting
+evidence still stop import. Callers must establish that the installed
+certificate belongs to the private key in the slot before opting in.
 
 Native confirmation of an empty slot refuses installation. Native YubiKey public
 metadata permits a matching import to repair a stale certificate or a stale

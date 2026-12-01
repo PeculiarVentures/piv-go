@@ -20,6 +20,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -32,6 +33,8 @@ type CertImportRequest struct {
 	// Raw enables the supported ML-DSA certificate profiles. All imports
 	// validate the certificate subject key against slot evidence.
 	Raw bool
+	// TrustInstalledCertificateKey enables the YubiKey certificate-only fallback.
+	TrustInstalledCertificateKey bool
 	// ManagementKey authenticates the certificate write on tokens whose
 	// adapter requires it (YubiKey, SafeNet). Standard tokens skip it.
 	ManagementKey SecretRequest
@@ -220,6 +223,14 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 		}
 	}()
 	defer func() { _ = target.Close() }()
+
+	if request.TrustInstalledCertificateKey {
+		adapter, ok := target.Runtime.Adapter.(*yubikey.Adapter)
+		if !ok {
+			return Response{}, UsageError("--trust-installed-cert-key requires the YubiKey adapter", "select a YubiKey reader or omit the flag")
+		}
+		target.Runtime.Adapter = adapter.WithInstalledCertificateKeyFallback()
+	}
 
 	var needed bool
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {

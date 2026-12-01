@@ -194,9 +194,15 @@ When a legacy SafeNet mirror has a matching key template, importing an identical
 certificate can finish migrating the mirror. Once the objects match, a repeat
 import skips authentication and writing after validating the match. SafeNet eToken
 Fusion NFC PIV also accepts the existing certificate's public key for comparison
-when both tags expose the same certificate. Other profiles require independent
-public-key evidence. Explicit `--adapter standard` refuses a write that would
-replace the slot's only public-key template.
+when both tags expose the same certificate. Independent public-key evidence is
+required by default on YubiKey. Explicit `--adapter standard` refuses a write
+that would replace the slot's only public-key template.
+
+On YubiKey, `cert import --trust-installed-cert-key` can renew a certificate
+when native metadata and stored templates supply no public key. Enable it when
+you know the installed certificate still belongs to the key in the slot.
+The command compares the incoming key with the installed certificate's key
+and retains the usual management authentication for an actual write.
 
 Prefer `--dry-run` when available. Use `--yes` only when your automation already validated the target device and credentials.
 

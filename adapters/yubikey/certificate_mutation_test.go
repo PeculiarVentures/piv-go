@@ -2,7 +2,10 @@ package yubikey
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -200,6 +203,90 @@ func TestYubiKeyCertificateOnlyCannotAuthorizeImport(t *testing.T) {
 			}
 			changeTestCertificate(t, storage.Card, a, s, firstDER, true, nil)
 			changeTestCertificate(t, storage.Card, a, s, firstDER, false, nil)
+		})
+	}
+}
+
+func TestYubiKeyInstalledCertificateKeyFallback(t *testing.T) {
+	key := fixedScalarP256Key()
+	issue := func(serial int64) []byte {
+		t.Helper()
+		template := &x509.Certificate{SerialNumber: big.NewInt(serial)}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	first, renewal := issue(1), issue(2)
+	foreign := mustCreateYubiKeyTestCertificate(t)
+	foreignKey, err := piv.CertificatePublicKey(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignTemplate, err := piv.EncodePublicKeyObject(piv.AlgECCP256, foreignKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standard := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, first))
+	for _, tc := range []struct {
+		name            string
+		installed       []byte
+		incoming        []byte
+		standalone      []byte
+		standaloneSW    uint16
+		metadata        []byte
+		metadataSW      uint16
+		nativeDifferent bool
+		wantChange      bool
+		wantErr         error
+	}{
+		{name: "legacy renewal", installed: standard, incoming: renewal, standaloneSW: iso7816.SwWrongData, wantChange: true},
+		{name: "metadata omits public key", installed: standard, incoming: renewal, metadata: encodeSlotMetadataTLV(piv.AlgECCP256, true, nil), wantChange: true},
+		{name: "identical DER", installed: standard, incoming: first},
+		{name: "different incoming key", installed: standard, incoming: foreign, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "empty slot reported by metadata", installed: standard, incoming: renewal, metadataSW: iso7816.SwReferencedDataNotFound, wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "no installed certificate", incoming: renewal, wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "metadata read failed", installed: standard, incoming: renewal, metadataSW: iso7816.SwSecurityNotSatisfied, wantErr: adapters.ErrCertificateKeyRead},
+		{name: "standalone read failed", installed: standard, incoming: renewal, standaloneSW: iso7816.SwSecurityNotSatisfied, wantErr: adapters.ErrCertificateKeyRead},
+		{name: "conflicting template", installed: standard, incoming: renewal, standalone: foreignTemplate, wantErr: adapters.ErrCertificateKeyInconsistent},
+		{name: "metadata algorithm disagrees", installed: standard, incoming: renewal, metadata: encodeSlotMetadataTLV(piv.AlgECCP384, true, nil), wantErr: adapters.ErrCertificateKeyInconsistent},
+		{name: "native key rejects stale certificate", installed: standard, incoming: renewal, nativeDifferent: true, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "native key repairs stale certificate", installed: standard, incoming: foreign, nativeDifferent: true, wantChange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newCertificateStorage(t, tc.installed, tc.standalone)
+			storage.readError[signatureStandaloneTag] = tc.standaloneSW
+			if tc.nativeDifferent {
+				stubCertificateTestMetadata(t, storage.Card, foreign)
+			} else if tc.metadata != nil {
+				storage.SetSuccessResponse(0xF7, tc.metadata)
+			} else if tc.metadataSW != 0 {
+				storage.SetResponse(0xF7, nil, tc.metadataSW)
+			}
+
+			strict, session := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+			adapter := strict.WithInstalledCertificateKeyFallback()
+			if tc.name == "legacy renewal" {
+				changeTestCertificate(t, storage.Card, strict, session, tc.incoming, false, adapters.ErrCertificateKeyUnavailable)
+			}
+			changeTestCertificate(t, storage.Card, adapter, session, tc.incoming, tc.wantChange, tc.wantErr)
+			if tc.wantChange {
+				if !slices.Equal(storage.writes, []uint{piv.ObjectCertDigitalSig}) {
+					t.Fatalf("unexpected PUT DATA objects: %X", storage.writes)
+				}
+				got, err := adapter.ReadCertificate(session, piv.SlotSignature)
+				if err != nil || !bytes.Equal(got, tc.incoming) {
+					t.Fatalf("certificate readback: %v", err)
+				}
+			} else if len(storage.writes) != 0 || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], tc.installed) {
+				t.Fatal("certificate changed without a planned write")
+			}
+			for _, command := range storage.TransmittedCommands {
+				if command[1] == 0x20 || command[1] == 0x87 && command[3] != byte(piv.SlotManagement) {
+					t.Fatalf("unexpected PIN verification or private-key operation: %X", command)
+				}
+			}
 		})
 	}
 }
