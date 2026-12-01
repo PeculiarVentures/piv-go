@@ -256,6 +256,10 @@ func TestCertificateImportTBSCertificateVersionsAndOptionalFields(t *testing.T) 
 		{name: "v2 extensions", version: 1, tail: []asn1.RawValue{extensions}},
 		{name: "out of order", version: 2, tail: []asn1.RawValue{subjectUID, issuerUID}},
 		{name: "duplicate extensions", version: 2, tail: []asn1.RawValue{extensions, extensions}},
+		{name: "invalid issuer UID padding", version: 2, tail: []asn1.RawValue{{Class: 2, Tag: 1, Bytes: []byte{8, 0}}}},
+		{name: "constructed subject UID", version: 2, tail: []asn1.RawValue{{Class: 2, Tag: 2, IsCompound: true, Bytes: []byte{0, 2}}}},
+		{name: "primitive extensions", version: 2, tail: []asn1.RawValue{{Class: 2, Tag: 3, Bytes: extensions.Bytes}}},
+		{name: "extra data inside extensions wrapper", version: 2, tail: []asn1.RawValue{{Class: 2, Tag: 3, IsCompound: true, Bytes: append(bytes.Clone(extensions.Bytes), asn1.NullBytes...)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			outer := certificateTestFields(t, certificateTestDER(t, key))

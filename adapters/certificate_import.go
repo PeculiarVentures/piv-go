@@ -71,19 +71,26 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 		Validity     asn1.RawValue
 		Subject      asn1.RawValue
 		PublicKey    asn1.RawValue
-		IssuerUID    asn1.RawValue `asn1:"optional,tag:1"`
-		SubjectUID   asn1.RawValue `asn1:"optional,tag:2"`
-		Extensions   asn1.RawValue `asn1:"optional,tag:3"`
-		Extra        asn1.RawValue `asn1:"optional"`
+		IssuerUID    asn1.BitString `asn1:"optional,tag:1"`
+		SubjectUID   asn1.BitString `asn1:"optional,tag:2"`
+		Extensions   asn1.RawValue  `asn1:"optional,tag:3"`
+		Extra        asn1.RawValue  `asn1:"optional"`
 	}
 	rest, err = asn1.Unmarshal(outer.TBS.FullBytes, &tbs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: malformed TBSCertificate: %w", ErrInvalidCertificate, err)
 	}
 	if len(rest) != 0 || len(tbs.Extra.FullBytes) != 0 ||
-		tbs.Version < 1 && (len(tbs.IssuerUID.FullBytes) != 0 || len(tbs.SubjectUID.FullBytes) != 0) ||
+		tbs.Version < 1 && (tbs.IssuerUID.Bytes != nil || tbs.SubjectUID.Bytes != nil) ||
 		tbs.Version < 2 && len(tbs.Extensions.FullBytes) != 0 {
 		return nil, fmt.Errorf("%w: unexpected TBSCertificate fields", ErrInvalidCertificate)
+	}
+	if len(tbs.Extensions.FullBytes) != 0 {
+		var extensions []pkix.Extension
+		rest, err := asn1.Unmarshal(tbs.Extensions.Bytes, &extensions)
+		if !tbs.Extensions.IsCompound || err != nil || len(rest) != 0 || len(extensions) == 0 {
+			return nil, fmt.Errorf("%w: malformed TBSCertificate extensions", ErrInvalidCertificate)
+		}
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
