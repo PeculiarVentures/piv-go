@@ -41,7 +41,12 @@ func TestSafeNetCertImportRepairsOldMirrorWithMatchingStandardCertificate(t *tes
 	mirrorQuery := iso7816.EncodeTLV(0x5C, []byte{0xFF, 0xF3, 0x0A})
 	certificateFields := append(iso7816.EncodeTLV(0x70, der), 0x71, 0x01, 0x00, 0xFE, 0x00)
 	standard := iso7816.EncodeTLV(0x53, certificateFields)
-	mirror := standard
+	point, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyTemplate := iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point))
+	mirror := iso7816.EncodeTLV(0x53, append(bytes.Clone(certificateFields), keyTemplate...))
 	card.RegisterINSHandler(0xCB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
 		command, err := iso7816.ParseCommand(raw)
 		if err != nil {

@@ -298,7 +298,12 @@ func TestCertMutationsReuseSafeNetInspection(t *testing.T) {
 			if tc.changed {
 				transactions++
 			}
-			requireCertificateObjectReads(t, card.Card, transactions, piv.ObjectCertDigitalSig, mirror)
+			mirrorReads := transactions
+			if tc.action == "import" && tc.source == mirror && tc.changed {
+				mirrorReads++
+			}
+			requireCertificateObjectReads(t, card.Card, transactions, piv.ObjectCertDigitalSig)
+			requireCertificateObjectReads(t, card.Card, mirrorReads, mirror)
 			card.requireClosed(t, transactions)
 		})
 	}

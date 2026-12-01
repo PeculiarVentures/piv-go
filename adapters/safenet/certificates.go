@@ -176,6 +176,17 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if err != nil {
 			return err
 		}
+		if certData != nil && hasIndependentTemplate(inspection.standard) && hasIndependentTemplate(inspection.mirror) &&
+			inspection.standard.CertState == adapters.SlotStatePresent && inspection.mirror.CertState == adapters.SlotStatePresent &&
+			bytes.Equal(inspection.standard.CertDER, inspection.mirror.CertDER) {
+			if err := inspection.validateCertificateInstallation(slot, certKey); err != nil {
+				return err
+			}
+			if bytes.Equal(inspection.standard.CertDER, certData) {
+				return nil
+			}
+			return fmt.Errorf("slot %s: certificate renewal cannot preserve an independent key template in unconfirmed shared storage", slot)
+		}
 		operation, standardStage := "install certificate", "write standard certificate"
 		var standardObject, mirrorObject []byte
 		if certData == nil {
@@ -189,6 +200,11 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		}
 		writeStandard := standardObject != nil && !bytes.Equal(inspection.standardData, standardObject)
 		writeMirror := mirrorObject != nil && !bytes.Equal(inspection.mirrorData, mirrorObject)
+		// Identical certificate copies may be aliases of one physical object.
+		if certData != nil && !writeStandard && !hasIndependentTemplate(inspection.mirror) &&
+			bytes.Equal(inspection.standard.CertDER, inspection.mirror.CertDER) {
+			writeMirror = false
+		}
 		if !writeStandard && !writeMirror {
 			return nil
 		}
@@ -220,9 +236,47 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 				return err
 			}
 		}
+		if writeMirror && standardFirst && writeStandard && bytes.Equal(mirrorObject, iso7816.EncodeTLV(0x53, nil)) {
+			observed, err := readPublicObject(scoped.Client, inspection.mirrorTag)
+			if err != nil && !isKeyNotFound(err) {
+				return safeNetWriteError(slot, operation, "inspect mirror after certificate write", wrote, err)
+			}
+			current := adapterslots.DescribeDataObject(observed, err)
+			switch {
+			case isKeyNotFound(err), current.CertState == adapters.SlotStateAbsent && current.PublicKey == nil && current.PublicKeyError == nil:
+				writeMirror = false
+			case current.CertState == adapters.SlotStatePresent && current.PublicKeyError == nil && bytes.Equal(current.CertDER, certData):
+				writeMirror = false
+			case !bytes.Equal(observed, inspection.mirrorData):
+				return safeNetMutation(slot, operation, "verify mirror after certificate write", false, fmt.Errorf("mirror object changed unexpectedly after standard write"))
+			}
+		}
 		if writeMirror {
 			if err := write(inspection.mirrorTag, mirrorObject, mirrorStage); err != nil {
 				return err
+			}
+		}
+		if writeStandard && !standardFirst && certData == nil && writeMirror {
+			preserved := adapterslots.DescribeDataObject(mirrorObject, nil)
+			mirrorData, err := readPublicObject(scoped.Client, inspection.mirrorTag)
+			currentMirror := adapterslots.DescribeDataObject(mirrorData, err)
+			if currentMirror.CertState != adapters.SlotStateAbsent || currentMirror.PublicKeyError != nil ||
+				currentMirror.PublicKeySource != preserved.PublicKeySource || currentMirror.PublicKeyRecovered != preserved.PublicKeyRecovered ||
+				!piv.PublicKeysEqual(currentMirror.PublicKey, preserved.PublicKey) {
+				return safeNetMutation(slot, operation, "verify preserved mirror public key", false, errors.Join(err, fmt.Errorf("mirror public key was not preserved")))
+			}
+			observed, err := readPublicObject(scoped.Client, inspection.standardTag)
+			if err != nil {
+				return safeNetWriteError(slot, operation, "inspect standard object after key preservation", wrote, err)
+			}
+			if !bytes.Equal(observed, inspection.standardData) {
+				current := adapterslots.DescribeDataObject(observed, nil)
+				if current.CertState != adapters.SlotStateAbsent || current.PublicKeyError != nil ||
+					current.PublicKeySource != preserved.PublicKeySource || current.PublicKeyRecovered != preserved.PublicKeyRecovered ||
+					!piv.PublicKeysEqual(current.PublicKey, preserved.PublicKey) {
+					return safeNetMutation(slot, operation, "verify preserved public key", false, fmt.Errorf("standard object changed unexpectedly after mirror write"))
+				}
+				writeStandard = false
 			}
 		}
 		if writeStandard && !standardFirst {

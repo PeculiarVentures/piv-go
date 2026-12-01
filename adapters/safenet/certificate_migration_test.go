@@ -97,6 +97,17 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 
 func safeNetCertificateMutationCard(t *testing.T, state map[uint][]byte, fail *uint) (*emulator.Card, func() *adapters.Session, *[]uint) {
 	t.Helper()
+	return safeNetCertificateMutationCardWithAliases(t, state, fail, nil)
+}
+
+func safeNetCertificateMutationCardWithAliases(t *testing.T, state map[uint][]byte, fail *uint, aliases map[uint]uint) (*emulator.Card, func() *adapters.Session, *[]uint) {
+	t.Helper()
+	storageTag := func(tag uint) uint {
+		if target, ok := aliases[tag]; ok {
+			return target
+		}
+		return tag
+	}
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	enqueueManagementAuthenticate(card)
@@ -105,7 +116,7 @@ func safeNetCertificateMutationCard(t *testing.T, state map[uint][]byte, fail *u
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := state[tag]; ok {
+		if value, ok := state[storageTag(tag)]; ok {
 			return emulator.BuildSuccessResponse(value), nil
 		}
 		return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
@@ -136,7 +147,7 @@ func safeNetCertificateMutationCard(t *testing.T, state map[uint][]byte, fail *u
 		}
 		value = append(value, data...)
 		if command.Cla&0x10 == 0 {
-			state[tag] = value
+			state[storageTag(tag)] = value
 			tag, value = 0, nil
 		}
 		return emulator.BuildSuccessResponse(nil), nil
