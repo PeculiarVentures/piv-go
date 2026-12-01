@@ -192,10 +192,11 @@ tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
 storage before requesting credentials and checks it again before writing.
 When a legacy SafeNet mirror has a matching key template, importing an identical
 certificate can finish migrating the mirror. Once the objects match, a repeat
-import skips authentication and writing after validating the match. The existing certificate alone is
-insufficient even for an identical import. Explicit `--adapter standard` applies
-the same check and refuses a write that would replace the slot's only public-key
-template.
+import skips authentication and writing after validating the match. SafeNet eToken
+Fusion NFC PIV also accepts the existing certificate's public key for comparison
+when both tags expose the same certificate. Other profiles require independent
+public-key evidence. Explicit `--adapter standard` refuses a write that would
+replace the slot's only public-key template.
 
 Prefer `--dry-run` when available. Use `--yes` only when your automation already validated the target device and credentials.
 

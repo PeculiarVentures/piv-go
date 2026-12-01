@@ -7,6 +7,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 var safeNetTokenLabelMap = map[string]string{
@@ -44,21 +45,11 @@ func (a *Adapter) Identity(session *adapters.Session) (adapters.TokenIdentity, e
 	if err := session.Client.Select(); err != nil {
 		identity.LabelError = fmt.Errorf("safenet: select PIV application: %w", err)
 	} else {
-		resp, err := session.Client.Execute(&iso7816.Command{
-			Cla:  0x00,
-			Ins:  0xCB,
-			P1:   0x3F,
-			P2:   0xFF,
-			Data: []byte{0x5C, 0x03, 0x5F, 0xFF, 0x12},
-			Le:   0x05,
-		})
-		if err == nil {
-			err = resp.Err()
-		}
+		label, err := readSafeNetTokenLabel(session.Client)
 		if err != nil {
 			identity.LabelError = fmt.Errorf("safenet: read token label: %w", err)
 		} else {
-			vendorLabel = normalizeSafeNetTokenLabel(parseSafeNetTokenLabel(resp.Data))
+			vendorLabel = normalizeSafeNetTokenLabel(label)
 		}
 	}
 
@@ -75,6 +66,24 @@ func (a *Adapter) Identity(session *adapters.Session) (adapters.TokenIdentity, e
 		}
 	}
 	return identity, nil
+}
+
+func readSafeNetTokenLabel(client *piv.Client) (string, error) {
+	resp, err := client.Execute(&iso7816.Command{
+		Cla:  0x00,
+		Ins:  0xCB,
+		P1:   0x3F,
+		P2:   0xFF,
+		Data: []byte{0x5C, 0x03, 0x5F, 0xFF, 0x12},
+		Le:   0x05,
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := resp.Err(); err != nil {
+		return "", err
+	}
+	return parseSafeNetTokenLabel(resp.Data), nil
 }
 
 func parseSafeNetTokenLabel(data []byte) string {

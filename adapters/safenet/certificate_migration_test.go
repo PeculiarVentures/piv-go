@@ -224,6 +224,91 @@ func TestSafeNetCertificateDeletionPreservesMirrorBeforeClearingStandard(t *test
 	requireNoSafeNetCertificateWrite(t, card)
 }
 
+func TestSafeNetFusionSharedCertificateLifecycle(t *testing.T) {
+	const slot = piv.SlotSignature
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	first := mustCreateSafeNetTestCertificate(t)
+	cert, err := x509.ParseCertificate(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := cert.PublicKey.(*ecdsa.PublicKey)
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewal := &x509.Certificate{SerialNumber: big.NewInt(2)}
+	renewed, err := x509.CreateCertificate(rand.Reader, renewal, renewal, key, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := encodePublicObject(piv.AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := "eToken Fusion NFC PIV"
+	identity := iso7816.EncodeTLV(0x53, append([]byte{0x80, 0x00, 0x11, 0x01, byte(len(label))}, label...))
+	state := map[uint][]byte{standard: template, 0x5FFF12: identity}
+	var fail uint
+	card, session, writes := safeNetCertificateMutationCardWithAliases(t, state, &fail, map[uint]uint{mirror: standard})
+	card.ResponseQueues[0x87] = nil
+	adapter := NewAdapter()
+
+	assertChange := func(der []byte, wantWrites ...uint) {
+		t.Helper()
+		card.TransmittedCommands = nil
+		*writes = nil
+		needed, err := adapter.CertificateChangeNeeded(session(), slot, der)
+		if err != nil || needed != (len(wantWrites) != 0) {
+			t.Fatalf("change preview: needed=%t, err=%v", needed, err)
+		}
+		requireNoSafeNetCertificateWrite(t, card)
+		if len(wantWrites) != 0 {
+			enqueueManagementAuthenticate(card)
+		}
+		changed, err := adapter.ApplyCertificateChange(session(), slot, der)
+		if err != nil || changed != needed || !slices.Equal(*writes, wantWrites) {
+			t.Fatalf("change: changed=%t, writes=%X, want=%X, err=%v", changed, *writes, wantWrites, err)
+		}
+		if !changed {
+			requireNoSafeNetCertificateWrite(t, card)
+		}
+		for _, command := range card.TransmittedCommands {
+			if command[1] == 0x20 || command[1] == 0x87 && command[3] != 0x9B {
+				t.Fatalf("unexpected PIN verification or private-key operation: %X", command)
+			}
+		}
+	}
+
+	assertChange(first, standard)
+	if !bytes.Equal(state[standard], buildCertificateObject(first)) {
+		t.Fatal("initial import did not store the certificate in the shared object")
+	}
+	card.TransmittedCommands = nil
+	foreign := mustCreateSafeNetTestCertificate(t)
+	changed, err := adapter.ApplyCertificateChange(session(), slot, foreign)
+	if changed || !errors.Is(err, piv.ErrPublicKeyConflict) || !bytes.Equal(state[standard], buildCertificateObject(first)) {
+		t.Fatalf("mismatch: changed=%t, err=%v", changed, err)
+	}
+	requireNoSafeNetCertificateWrite(t, card)
+
+	assertChange(first)
+	assertChange(renewed, standard)
+	got, err := adapter.ReadCertificate(session(), slot)
+	if err != nil || !bytes.Equal(got, renewed) {
+		t.Fatalf("renewed certificate readback: %v", err)
+	}
+	assertChange(nil, mirror)
+	requireSafeNetMirrorKey(t, state[standard], key, true)
+	gotKey, err := adapter.ReadPublicKey(session(), slot)
+	if err != nil || !piv.PublicKeysEqual(gotKey, key) {
+		t.Fatalf("recovered public key readback: %v", err)
+	}
+	assertChange(nil)
+	assertChange(renewed, standard)
+}
+
 func TestSafeNetMatchingMixedStandardCertificateIsMigrated(t *testing.T) {
 	const slot = piv.SlotAuthentication
 	standard, _ := piv.ObjectIDForSlot(slot)

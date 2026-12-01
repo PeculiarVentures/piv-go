@@ -130,10 +130,17 @@ manually must supply both public coordinates matching the private scalar.
 
 Certificate installation validates the DER SubjectPublicKeyInfo and compares its
 key type, parameters and public material with native metadata or a retained stored
-public-key template. The current certificate alone cannot authorize installation,
-including reimport of the same DER. A matching historical template is evidence of
-a stored public key. Proof of possession requires a cryptographic operation using
-the private key. Certificate chain trust and revocation checks are separate.
+public-key template. A matching historical template is evidence of a stored public
+key. Proof of possession requires a cryptographic operation using the private key.
+Certificate chain trust and revocation checks are separate.
+
+On SafeNet eToken Fusion NFC PIV, the standard object and vendor mirror can expose
+the same certificate and no separate template. In this case the adapter accepts
+the installed certificate's public key for comparison. An identical DER import
+is a no-op, a different DER with the same key is written once, and a different key
+is rejected. This preserves the stored key association without verifying it
+against the private key. Other profiles continue to require native metadata or
+a stored template.
 
 Native confirmation of an empty slot refuses installation. Native YubiKey public
 metadata permits a matching import to repair a stale certificate or a stale
@@ -145,7 +152,9 @@ preserves that material with a provenance marker before clearing the certificate
 On YubiKey standalone storage the marker is `piv-go:public-key:cert:1` in tag
 `81`. On the legacy shared-object path and in SafeNet mirrors tag `82`
 holds the marker followed by the algorithm byte. These objects use the field
-order `7F49 82 71 FE`, with the error detection code last.
+order `7F49 82 71 FE`, with the error detection code last. When a confirmed Fusion
+slot exposes the same certificate through both tags, removal replaces the
+certificate with this template through the vendor tag and verifies the readback.
 A recovered template is still writable evidence. If deletion reports a conflict
 with a recovered record, restore consistent public-key evidence before retrying.
 
