@@ -417,7 +417,16 @@ func TestSafeNetAdapterPutCertificatePreservesMirrorPublicKey(t *testing.T) {
 	mock.SetSuccessResponse(0xA4, nil)
 	mock.EnqueueResponse(0x87, challengeResp, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0x87, nil, uint16(iso7816.SwSuccess))
-	mock.SetSuccessResponse(0xCB, publicKeyObject)
+	mock.RegisterINSHandler(0xCB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+		tag, err := dataTagFromGetDataCommand(raw)
+		if err != nil {
+			return nil, err
+		}
+		if tag == 0xFFF305 {
+			return emulator.BuildSuccessResponse(publicKeyObject), nil
+		}
+		return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
+	})
 	mock.SetSuccessResponse(0xDB, nil)
 
 	session := &adapters.Session{
