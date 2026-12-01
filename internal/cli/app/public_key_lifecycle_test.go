@@ -265,7 +265,16 @@ func TestCertMutationsReuseSafeNetInspection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
-			stubCertificateObjects(card.Card, map[uint][]byte{tc.source: certObject})
+			objects := map[uint][]byte{tc.source: certObject}
+			stubCertificateObjects(card.Card, objects)
+			if tc.action == "import" && tc.source == mirror && tc.changed {
+				card.RegisterINSHandler(0xDB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+					if raw[0]&0x10 == 0 {
+						objects[piv.ObjectCertDigitalSig] = certObject
+					}
+					return emulator.BuildSuccessResponse(nil), nil
+				})
+			}
 			enqueueManagementAuthPair(card.Card, 1)
 			card.SetSuccessResponse(0xDB, nil)
 			var response Response
@@ -298,12 +307,11 @@ func TestCertMutationsReuseSafeNetInspection(t *testing.T) {
 			if tc.changed {
 				transactions++
 			}
-			mirrorReads := transactions
+			reads := transactions
 			if tc.action == "import" && tc.source == mirror && tc.changed {
-				mirrorReads++
+				reads++
 			}
-			requireCertificateObjectReads(t, card.Card, transactions, piv.ObjectCertDigitalSig)
-			requireCertificateObjectReads(t, card.Card, mirrorReads, mirror)
+			requireCertificateObjectReads(t, card.Card, reads, piv.ObjectCertDigitalSig, mirror)
 			card.requireClosed(t, transactions)
 		})
 	}

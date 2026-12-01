@@ -237,6 +237,13 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			}
 		}
 		if writeMirror && standardFirst && writeStandard && bytes.Equal(mirrorObject, iso7816.EncodeTLV(0x53, nil)) {
+			standardData, err := readPublicObject(scoped.Client, inspection.standardTag)
+			currentStandard := adapterslots.DescribeDataObject(standardData, err)
+			if currentStandard.CertState != adapters.SlotStatePresent || currentStandard.PublicKeyError != nil ||
+				!bytes.Equal(currentStandard.CertDER, certData) {
+				return safeNetMutation(slot, operation, "verify standard certificate before mirror cleanup", false,
+					errors.Join(err, fmt.Errorf("standard certificate does not match the requested DER")))
+			}
 			observed, err := readPublicObject(scoped.Client, inspection.mirrorTag)
 			if err != nil && !isKeyNotFound(err) {
 				return safeNetWriteError(slot, operation, "inspect mirror after certificate write", wrote, err)

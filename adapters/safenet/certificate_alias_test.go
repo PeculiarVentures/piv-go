@@ -225,7 +225,7 @@ func TestSafeNetCertificateDeletionChecksPreservedMirrorBeforeClearingStandard(t
 	state := map[uint][]byte{standard: object, mirror: object}
 	var fail uint
 	card, _, _ := safeNetCertificateMutationCard(t, state, &fail)
-	transport := &safeNetIgnoredMirrorWrite{Card: card, query: iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(mirror))}
+	transport := &safeNetIgnoredObjectWrite{Card: card, query: iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(mirror))}
 	session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
 	_, err := NewAdapter().ApplyCertificateChange(session, slot, nil)
 	var partial *adapters.SlotMutationError
@@ -239,13 +239,47 @@ func TestSafeNetCertificateDeletionChecksPreservedMirrorBeforeClearingStandard(t
 	}
 }
 
-type safeNetIgnoredMirrorWrite struct {
+func TestSafeNetCertificateRenewalChecksStandardBeforeClearingMirror(t *testing.T) {
+	const slot = piv.SlotSignature
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	der := mustCreateSafeNetTestCertificate(t)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewal := &x509.Certificate{SerialNumber: big.NewInt(2)}
+	renewed, err := x509.CreateCertificate(rand.Reader, renewal, renewal, cert.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := buildCertificateObject(der)
+	label := "eToken Fusion NFC PIV"
+	identity := iso7816.EncodeTLV(0x53, append([]byte{0x80, 0x00, 0x11, 0x01, byte(len(label))}, label...))
+	state := map[uint][]byte{standard: object, 0x5FFF12: identity}
+	var fail uint
+	card, _, writes := safeNetCertificateMutationCardWithAliases(t, state, &fail, map[uint]uint{mirror: standard})
+	transport := &safeNetIgnoredObjectWrite{Card: card, query: iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(standard))}
+	session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+
+	_, err = NewAdapter().ApplyCertificateChange(session, slot, renewed)
+	var partial *adapters.SlotMutationError
+	if !errors.As(err, &partial) || transport.ignored != 1 || len(*writes) != 0 || !bytes.Equal(state[standard], object) {
+		t.Fatalf("ignored certificate renewal: ignored=%d, writes=%X, err=%v", transport.ignored, *writes, err)
+	}
+}
+
+type safeNetIgnoredObjectWrite struct {
 	*emulator.Card
 	query   []byte
 	ignored int
 }
 
-func (c *safeNetIgnoredMirrorWrite) Transmit(raw []byte) ([]byte, error) {
+func (c *safeNetIgnoredObjectWrite) Transmit(raw []byte) ([]byte, error) {
 	if len(raw) > 1 && raw[1] == 0xDB {
 		command, err := iso7816.ParseCommand(raw)
 		if err != nil {
