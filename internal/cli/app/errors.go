@@ -117,7 +117,16 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 		return RefusedError(err.Error(), "inspect the slot and rerun key deletion with a new plan", err)
 	}
 	if errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
-		return UnsupportedError(err.Error(), "native key deletion requires supported firmware and replacement-based deletion is unavailable", err)
+		return UnsupportedError(err.Error(), "use --allow-replacement to permit replacement on eligible YubiKey slots", err)
+	}
+	if errors.Is(err, yubikey.ErrKeyReplacementStorageUnavailable) {
+		return UnsupportedError(err.Error(), "replacement requires a writable standalone slot object to prevent unsafe retries", err)
+	}
+	if errors.Is(err, yubikey.ErrKeyReplacementRequiresInspection) {
+		return RefusedError(err.Error(), "inspect the slot before explicitly reprovisioning it", err)
+	}
+	if errors.Is(err, yubikey.ErrKeyReplacementPublicEvidenceUnavailable) {
+		return RefusedError(err.Error(), "inspect the slot with piv slot show <slot>", err)
 	}
 	if errors.Is(err, safenet.ErrSlotResetPublicObject) {
 		return RefusedError(err.Error(), "inspect the standard slot object with piv slot show", err)

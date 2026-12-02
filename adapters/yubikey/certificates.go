@@ -108,6 +108,9 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if err != nil || write == nil {
 			return err
 		}
+		if inspection.replacement.kind != 0 && (write.clearStandalone || write.preserveData != nil) {
+			return fmt.Errorf("slot %s: %w", slot, ErrKeyReplacementRequiresInspection)
+		}
 		if certData != nil && write.preserveData != nil && inspection.standaloneUnavailable != nil {
 			return fmt.Errorf("%w: %w", adapters.ErrCertificateKeyStorageUnavailable, inspection.standaloneUnavailable)
 		}
@@ -147,7 +150,7 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 		}
 		return adapters.CertificateImportEvidenceError(err)
 	}
-	if !removing && d.KeyState == adapters.SlotStateAbsent {
+	if !removing && (d.KeyState == adapters.SlotStateAbsent || d.ReplacementKeyPresent) {
 		return nil, d.ValidateCertificateKey(certKey)
 	}
 	if removing && d.KeyState == adapters.SlotStateAbsent {

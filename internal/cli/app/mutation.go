@@ -46,6 +46,8 @@ type DeleteRequest struct {
 	Slot   piv.Slot
 	Yes    bool
 	DryRun bool
+	// AllowReplacement opts key deletion in to adapter-managed replacement.
+	AllowReplacement bool
 	// ManagementKey authenticates certificate deletion on tokens whose
 	// adapter requires it (YubiKey, SafeNet). Key deletion keeps its own
 	// separate credential parameter and ignores this field.
@@ -688,52 +690,79 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	var deletionPlan *adapters.KeyDeletionPlan
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionResultAdapter); ok {
-			plan, err := adapter.PlanKeyDeletion(runtime.Session, request.Slot)
+			var plan adapters.KeyDeletionPlan
+			var err error
+			if planner, ok := adapter.(adapters.KeyDeletionOptionsAdapter); ok && request.AllowReplacement {
+				plan, err = planner.PlanKeyDeletionWithOptions(runtime.Session, request.Slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			} else {
+				plan, err = adapter.PlanKeyDeletion(runtime.Session, request.Slot)
+			}
 			if err != nil {
-				return keyDeletionError(err, request.Slot)
+				return keyDeletionError(err, request)
 			}
 			deletionPlan, needed = &plan, plan.Needed()
 			return nil
 		}
 		var err error
-		needed, err = keyDeletionNeeded(runtime, request.Slot)
+		needed, err = keyDeletionNeeded(runtime, request)
 		return err
 	}); err != nil {
 		return Response{}, err
 	}
 	if !needed {
 		result := MutationResult{Action: "key-delete", Notes: []string{"key is already absent"}}
+		outcome := adapters.KeyDeletionAlreadyAbsent
+		if deletionPlan != nil && deletionPlan.Replacement != nil && deletionPlan.Replacement.AlreadyLogical {
+			outcome = adapters.KeyDeletionAlreadyLogical
+			result.Notes = []string{"slot still contains the confirmed replacement key"}
+		}
 		if request.DryRun {
 			result.DryRun = true
 			result.DeletionPlan = deletionPlan
 			result.Plan = s.planner.Build(fmt.Sprintf("delete key from slot %s", SlotName(request.Slot)), nil, nil, result.Notes)
 		} else if deletionPlan != nil {
 			result.Deletion = &adapters.KeyDeletionResult{
-				Strategy: deletionPlan.Strategy, Outcome: adapters.KeyDeletionAlreadyAbsent, PrivateKeyState: deletionPlan.PrivateKeyState,
+				Strategy: deletionPlan.Strategy, Outcome: outcome, PrivateKeyState: deletionPlan.PrivateKeyState,
 			}
 		}
 		response := Response{Command: "key-delete", Target: target.Summary, Result: result}
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
-	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, managementKey, 0)
-	if err != nil {
-		return Response{}, err
+	credential := "management key"
+	if !request.DryRun || deletionPlan == nil || deletionPlan.Replacement == nil {
+		algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, managementKey, 0)
+		if err != nil {
+			return Response{}, err
+		}
+		credential = fmt.Sprintf("management key (%s)", algorithmName)
 	}
+	var notes []string
 	effects := []string{fmt.Sprintf("remove key material and any remaining public objects from slot %s", SlotName(request.Slot))}
 	if deletionPlan != nil {
 		effects = []string{fmt.Sprintf("%s in slot %s", keyDeletionDescription(deletionPlan.Strategy), SlotName(request.Slot))}
+		if replacement := deletionPlan.Replacement; replacement != nil {
+			notes = append(notes, "The slot will still contain a private key.")
+			if !replacement.IdentityObservable {
+				notes = append(notes, "This firmware cannot confirm the slot contains a key. Replacement may create a key in an empty slot and cannot be safely repeated.")
+			}
+		}
 	}
 	plan := s.planner.Build(
 		fmt.Sprintf("delete key from slot %s", SlotName(request.Slot)),
-		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
+		[]string{credential},
 		effects,
-		nil,
+		notes,
 	)
 	if request.DryRun {
 		response := Response{Command: "key-delete", Target: target.Summary, Result: MutationResult{Action: "key-delete", DryRun: true, Plan: plan, DeletionPlan: deletionPlan}}
 		response.traceLines = target.TraceLines()
 		return response, nil
+	}
+	if s.stderr != nil && !request.Global.NonInteractive && !request.Yes {
+		for _, note := range notes {
+			_, _ = fmt.Fprintln(s.stderr, note)
+		}
 	}
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
@@ -743,13 +772,13 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionResultAdapter); ok {
 			result, err := adapter.ApplyPlannedKeyDeletion(runtime.Session, request.Slot, *deletionPlan)
 			deletion = &result
-			return result.Changed(), keyDeletionError(err, request.Slot)
+			return result.Changed(), keyDeletionError(err, request)
 		}
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
 			changed, err := adapter.ApplyKeyDeletion(runtime.Session, request.Slot)
-			return changed, keyDeletionError(err, request.Slot)
+			return changed, keyDeletionError(err, request)
 		}
-		needed, err := keyDeletionNeeded(runtime, request.Slot)
+		needed, err := keyDeletionNeeded(runtime, request)
 		if err != nil || !needed {
 			return false, err
 		}
@@ -781,15 +810,18 @@ func keyDeletionDescription(strategy adapters.KeyDeletionStrategy) string {
 		return "use vendor slot reset to clear the key, certificate and public objects"
 	case adapters.KeyDeletionPublicCleanup:
 		return "clear remaining public objects from the empty private-key slot"
+	case adapters.KeyDeletionReplacement:
+		return "clear certificates and managed public objects, then generate a fresh on-card P-256 key that replaces any existing key"
 	default:
 		return "clear key material and public objects"
 	}
 }
 
-func keyDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
+func keyDeletionNeeded(runtime *adapters.Runtime, request DeleteRequest) (bool, error) {
+	slot := request.Slot
 	if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
 		needed, err := adapter.KeyDeletionNeeded(runtime.Session, slot)
-		return needed, keyDeletionError(err, slot)
+		return needed, keyDeletionError(err, request)
 	}
 	description, err := adapterslots.DescribeSlot(runtime, slot)
 	if err != nil {
@@ -807,13 +839,16 @@ func keyDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
 	case adapters.SlotStatePresent:
 		return true, nil
 	default:
-		return false, keyDeletionError(adapters.ErrKeyDeletionStateUnknown, slot)
+		return false, keyDeletionError(adapters.ErrKeyDeletionStateUnknown, request)
 	}
 }
 
-func keyDeletionError(err error, slot piv.Slot) error {
+func keyDeletionError(err error, request DeleteRequest) error {
+	if request.AllowReplacement && errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
+		return UnsupportedError(err.Error(), "the available PIV applet evidence does not permit replacement; inspect the device with piv info", err)
+	}
 	if errors.Is(err, adapters.ErrKeyDeletionStateUnknown) {
-		return InternalError(fmt.Sprintf("slot %s key state is unknown", SlotName(slot)), "inspect slot state with piv slot show <slot>", err)
+		return InternalError(fmt.Sprintf("slot %s key state is unknown", SlotName(request.Slot)), "inspect slot state with piv slot show <slot>", err)
 	}
 	return err
 }

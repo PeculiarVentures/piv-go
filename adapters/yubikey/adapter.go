@@ -92,7 +92,7 @@ func (a *Adapter) MatchReader(readerName string) bool {
 // Capabilities reports the operations available for YubiKey PIV tokens.
 func (a *Adapter) Capabilities() adapters.CapabilityReport {
 	return adapters.NewCapabilityReport(a, map[adapters.CapabilityID]adapters.CapabilityOverride{
-		adapters.CapabilityDeleteKey:           {Notes: "uses native MOVE KEY on supported firmware (5.7+), with no qualified replacement path on older firmware"},
+		adapters.CapabilityDeleteKey:           {Notes: "uses native MOVE KEY on supported firmware (5.7+). Older applets can opt in to replacement when standalone marker storage is available"},
 		adapters.CapabilityInspectSlots:        {Notes: "uses YubiKey slot metadata to detect keys without certificates"},
 		adapters.CapabilityPINStatus:           {Support: adapters.CapabilityVendor, Notes: "prefers YubiKey metadata when available"},
 		adapters.CapabilityManagementKeyStatus: {Support: adapters.CapabilityVendor, Notes: "reads YubiKey MGM metadata; retry counters are unlimited"},

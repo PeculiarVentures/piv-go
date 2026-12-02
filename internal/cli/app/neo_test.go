@@ -546,7 +546,7 @@ func TestNEOKeyDeleteReportsUnsupportedFirmware(t *testing.T) {
 	if mapped.ExitCode != 4 || mapped.Code != "unsupported-capability" || !strings.Contains(mapped.Message, "not supported on this firmware") {
 		t.Fatalf("key delete = %+v, want unsupported firmware", mapped)
 	}
-	if !strings.Contains(mapped.Hint, "replacement-based deletion is unavailable") {
+	if !strings.Contains(mapped.Hint, "--allow-replacement") {
 		t.Fatalf("unexpected hint %q", mapped.Hint)
 	}
 	for _, raw := range h.card.TransmittedCommands[beforeDelete:] {

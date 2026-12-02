@@ -9,9 +9,31 @@ import (
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
+
+func TestUnsupportedKeyDeletionHintUsesReplacementRequest(t *testing.T) {
+	for _, allowReplacement := range []bool{false, true} {
+		card, service, options := newCertificateMutationTestService(t, "YubiKey Test")
+		stubCertificateObjects(card.Card, nil)
+		card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+		card.SetResponse(0xFD, nil, iso7816.SwInsNotSupported)
+		card.SetSuccessResponse(0x03, []byte{4, 2, 8, 0, 0, 0})
+		_, err := service.KeyDelete(context.Background(), DeleteRequest{
+			Global: options, Slot: piv.SlotSignature, AllowReplacement: allowReplacement,
+		}, SecretRequest{})
+		if !errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
+			t.Fatalf("allowReplacement=%t: expected unsupported deletion, got %v", allowReplacement, err)
+		}
+		got := (&ErrorMapper{}).Map(err)
+		suggestsFlag := strings.Contains(got.Hint, "--allow-replacement")
+		if got.Code != "unsupported-capability" || suggestsFlag == allowReplacement {
+			t.Fatalf("allowReplacement=%t: unexpected error code or hint: %+v", allowReplacement, got)
+		}
+	}
+}
 
 func TestEmptyKeyDeletePreservesDryRunResult(t *testing.T) {
 	for _, dryRun := range []bool{true, false} {

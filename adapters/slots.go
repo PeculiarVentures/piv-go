@@ -65,6 +65,9 @@ type SlotDescription struct {
 	// authoritative native public-key metadata.
 	// It is independent of KeyState, which describes physical key observability.
 	ManagedKeyState SlotState
+	// ReplacementKeyPresent identifies a confirmed physical placeholder that
+	// carries no managed public key.
+	ReplacementKeyPresent bool
 	// PublicKeyError includes malformed, conflicting and unreadable public
 	// evidence even when authoritative metadata supplies PublicKey.
 	PublicKeyError error

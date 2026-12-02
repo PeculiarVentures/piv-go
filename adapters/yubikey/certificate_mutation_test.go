@@ -21,19 +21,34 @@ const signatureStandaloneTag = 0x5FFF9C
 
 type certificateStorage struct {
 	*emulator.Card
-	objects    map[uint][]byte
-	readError  map[uint]uint16
-	writeError map[uint]uint16
-	writes     []uint
+	objects     map[uint][]byte
+	readError   map[uint]uint16
+	writeError  map[uint]uint16
+	ignoreWrite map[uint]bool
+	writes      []uint
 }
 
 func newCertificateStorage(t *testing.T, standard, standalone []byte) *certificateStorage {
 	t.Helper()
+	return newCertificateStorageForSlot(t, piv.SlotSignature, standard, standalone)
+}
+
+func newCertificateStorageForSlot(t *testing.T, slot piv.Slot, standard, standalone []byte) *certificateStorage {
+	t.Helper()
+	standardTag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standaloneTag, err := PublicKeyObjectID(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	storage := &certificateStorage{
-		Card:       emulator.NewCard(),
-		objects:    map[uint][]byte{piv.ObjectCertDigitalSig: standard, signatureStandaloneTag: standalone},
-		readError:  make(map[uint]uint16),
-		writeError: make(map[uint]uint16),
+		Card:        emulator.NewCard(),
+		objects:     map[uint][]byte{standardTag: standard, standaloneTag: standalone},
+		readError:   make(map[uint]uint16),
+		writeError:  make(map[uint]uint16),
+		ignoreWrite: make(map[uint]bool),
 	}
 	for tag := range storage.objects {
 		storage.RegisterPrefixHandler(yubiKeyGetDataPrefix(tag), func(_ *emulator.Card, _ []byte) ([]byte, error) {
@@ -71,7 +86,9 @@ func newCertificateStorage(t *testing.T, standard, standalone []byte) *certifica
 				if status := storage.writeError[tag]; status != 0 {
 					return emulator.BuildResponse(nil, status), nil
 				}
-				storage.objects[tag] = data
+				if !storage.ignoreWrite[tag] {
+					storage.objects[tag] = data
+				}
 				return emulator.BuildSuccessResponse(nil), nil
 			}
 		}
