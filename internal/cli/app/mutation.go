@@ -759,6 +759,11 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
+	if s.stderr != nil && !request.Global.NonInteractive && !request.Yes {
+		for _, note := range notes {
+			_, _ = fmt.Fprintln(s.stderr, note)
+		}
+	}
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
 	}

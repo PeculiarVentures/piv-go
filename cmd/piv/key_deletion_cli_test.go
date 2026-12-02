@@ -186,6 +186,18 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 				t.Fatalf("preview has unexpected occupancy warning: %v", result.Plan.Notes)
 			}
 			requireReadOnly()
+			if !tc.observable {
+				card.TransmittedCommands = nil
+				cli, _, output := newTestCLI(t, targets, bytes.NewReader([]byte("n\n")))
+				err := executeCLI(cli, "key", "delete", "9e", "--reader", reader,
+					"--allow-replacement", "--mgm-env", env)
+				warning := strings.Index(output.String(), "may create a key in an empty slot")
+				prompt := strings.Index(output.String(), "Proceed with delete key")
+				if err == nil || warning < 0 || prompt <= warning {
+					t.Fatalf("interactive cancellation = %v, diagnostics=%q", err, output)
+				}
+				requireReadOnly()
+			}
 			if _, _, err := execute("--allow-replacement", "--mgm-env", env); err == nil {
 				t.Fatal("noninteractive replacement bypassed confirmation")
 			}

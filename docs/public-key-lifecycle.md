@@ -351,7 +351,7 @@ no-op callbacks do not imply that a mutation was performed.
 | YubiKey 4, 4.2.8, slot `9E` | Opt-in replacement, `key-replaced` | Hardware on `352664e`. The old key no longer verified a signature after reconnect, the certificate was absent, and the acknowledged marker prevented a blind repeat. |
 | YubiKey 5C NFC, 5.4.3, slot `9A` | Opt-in replacement, `logical-deletion` | Hardware on `352664e`. Native metadata confirmed the replacement, a repeat reported no change, and a later external key was visible and signed after reconnect. |
 | YubiKey 5C NFC Enhanced PIN, 6.0.0.alpha.8, slot `9A` | Native MOVE KEY | Hardware on `352664e`. Signing after deletion returned `6A80`. A freshly generated control key signed the same digest and only the new key verified that signature. |
-| YubiKey NEO replacement | Opt-in replacement on eligible applets | The emulator covers one-shot replacement. The earlier NEO lifecycle qualification below covers slot objects and key replacement during ordinary generation. |
+| YubiKey NEO, device 3.4.9, PIV applet 1.0.4, slots `9C` and `9E` | Opt-in replacement in `9C`, read-only rejection in `9E` | Hardware on `c96048f`. The `9C` replacement reported `key-replaced` and refused a blind repeat. The `9E` preview refused replacement when neither public object was readable. |
 
 The opt-in YubiKey hardware regression uses an explicitly selected disposable
 user slot. Set `PIV_TEST_ALLOW_REPLACEMENT_DELETION=1`,
@@ -364,6 +364,19 @@ It checks that the old public key no longer verifies card signatures and,
 where metadata is available, that a fresh external key is visible again.
 The recorded hardware runs above apply to their listed revisions and slots.
 Emulator coverage includes all 24 user slot IDs on a modeled 5.4.3 applet.
+
+On 2026-12-02, `TestYubiKeyDeletionByReplacement` passed on YubiKey NEO
+firmware 3.4.9, PIV applet 1.0.4 and OTP status 3.4.1 at
+[`c96048f9fbd613249c1431bebedd08f6eaa8ca9c`](https://github.com/PeculiarVentures/piv-go/commit/c96048f9fbd613249c1431bebedd08f6eaa8ca9c).
+PIV GET SERIAL returned `6D00`, and the OTP fallback verified the card's
+serial and restored PIV. In slot `9C`, the one-shot replacement left a
+private key whose signature no longer verified with the original public
+key after reconnect. The certificate object returned `6A82`, the standalone
+object retained the acknowledged marker, and a repeat plan refused further
+replacement. In slot `9E`, GET METADATA returned `6D00` and both public
+objects returned `6A82`. The read-only preview refused replacement and left
+both objects unchanged. PIN retries remained at three. The run completed
+without a PIV application reset.
 
 The opt-in SafeNet hardware regression uses a disposable Signature slot
 (`9C`) on an explicitly identified Fusion card. It verifies signing before
