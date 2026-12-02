@@ -124,6 +124,60 @@ func TestConfigSetShowUnsetJSON(t *testing.T) {
 	}
 }
 
+func TestPINVerifyPreservesInputBytes(t *testing.T) {
+	const reader = "PIV Test"
+	for _, tc := range []struct {
+		name  string
+		env   string
+		stdin string
+		want  []byte
+	}{
+		{name: "environment", env: " Ab1!x ", want: []byte{' ', 'A', 'b', '1', '!', 'x', ' ', 0xFF}},
+		{name: "stdin CRLF", stdin: " Ab1!x \r\n", want: []byte{' ', 'A', 'b', '1', '!', 'x', ' ', 0xFF}},
+		{name: "stdin overlength with space", stdin: "Ab12!xyz \n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PIV_PIN", tc.env)
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xA4, nil)
+			card.SetSuccessResponse(0x20, nil)
+			input := strings.NewReader(tc.stdin)
+			targets := app.NewTargetResolver(fakeCardContextFactory{
+				builders: map[string]func() piv.Card{reader: func() piv.Card { return card }},
+			}, nil, input, &bytes.Buffer{})
+			cli, _, stderr := newTestCLI(t, targets, bytes.NewReader([]byte(tc.stdin)))
+			args := []string{"pin", "verify", "--reader", reader, "--non-interactive"}
+			if tc.stdin != "" {
+				args = append(args, "--pin-stdin")
+			}
+			err := executeCLI(cli, args...)
+			var verifyCommands [][]byte
+			for _, command := range card.TransmittedCommands {
+				if command[1] == 0x20 {
+					verifyCommands = append(verifyCommands, command)
+				}
+			}
+			if tc.want == nil {
+				var exitErr *app.ExitError
+				if !errors.As(err, &exitErr) || exitErr.Code != 1 || !strings.Contains(stderr.String(), "PIN must be 1 to 8 bytes long") {
+					t.Fatalf("expected a PIN length usage error, got %v, stderr: %s", err, stderr)
+				}
+				if len(verifyCommands) != 0 {
+					t.Fatal("sent VERIFY with an overlength PIN")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("pin verify: %v, stderr: %s", err, stderr)
+			}
+			want := append([]byte{0x00, 0x20, 0x00, 0x80, 0x08}, tc.want...)
+			if len(verifyCommands) != 1 || !bytes.Equal(verifyCommands[0], want) {
+				t.Fatalf("VERIFY APDUs = %X, want %X", verifyCommands, want)
+			}
+		})
+	}
+}
+
 func TestDevicesJSONWithFakeReader(t *testing.T) {
 	targets := app.NewTargetResolver(fakeCardContextFactory{
 		builders: map[string]func() piv.Card{

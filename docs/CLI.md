@@ -76,6 +76,10 @@ piv mgm rotate --reader "YubiKey 5C NFC" --new-alg aes128 --dry-run
 piv setup reset --reader "YubiKey 5C NFC" --dry-run
 ```
 
+PINs and PUKs are read as entered, including leading and trailing spaces. When
+reading a line from stdin, the CLI removes the line ending. For `pin verify`,
+the SDK accepts 1 to 8 bytes and the token applies its own PIN rules.
+
 For `piv key sign`, the CLI resolves best-effort key metadata before deciding
 whether to call `VERIFY PIN`.
 

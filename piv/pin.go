@@ -1,6 +1,7 @@
 package piv
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -14,6 +15,10 @@ const (
 	PINTypeCard PINType = 0x80
 	PINTypePUK  PINType = 0x81
 )
+
+// ErrInvalidPINLength indicates that a PIN submitted for verification is empty
+// or longer than eight bytes.
+var ErrInvalidPINLength = errors.New("piv: PIN must be 1 to 8 bytes long")
 
 // PINStatus describes the observed state of a PIV reference value.
 type PINStatus struct {
@@ -57,15 +62,11 @@ func (c *Client) PINStatus(pinType PINType) (PINStatus, error) {
 }
 
 // VerifyPINWithType verifies a PIN of the specified type.
+// The PIN must be 1 to 8 bytes long.
 func (c *Client) VerifyPINWithType(pinType PINType, pin string) error {
-	paddedPIN := padPIN(pin)
-	cmd := &iso7816.Command{
-		Cla:  0x00,
-		Ins:  0x20,
-		P1:   0x00,
-		P2:   byte(pinType),
-		Data: paddedPIN,
-		Le:   -1,
+	cmd, err := verifyPINCommand(pinType, pin)
+	if err != nil {
+		return err
 	}
 	resp, err := c.sendCommand(cmd)
 	if err != nil {

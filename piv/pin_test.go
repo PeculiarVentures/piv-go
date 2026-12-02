@@ -2,12 +2,65 @@ package piv
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
 
 	"github.com/PeculiarVentures/piv-go/emulator"
 )
+
+func TestClientVerifyPINRejectsInvalidLengthBeforeTransmit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pin  string
+	}{
+		{name: "empty"},
+		{name: "nine ASCII bytes", pin: "123456789"},
+		{name: "ten UTF-8 bytes", pin: "ééééé"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0x20, nil)
+			client := NewClient(card)
+			for _, err := range []error{
+				client.VerifyPIN(tc.pin),
+				client.VerifyPINWithType(PINTypePUK, tc.pin),
+			} {
+				if !errors.Is(err, ErrInvalidPINLength) {
+					t.Errorf("expected ErrInvalidPINLength, got %v", err)
+				}
+			}
+			if got := len(card.TransmittedCommands); got != 0 {
+				t.Fatalf("sent %d APDUs with an invalid PIN length", got)
+			}
+		})
+	}
+}
+
+func TestClientVerifyPINEncodesReferenceValue(t *testing.T) {
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0x20, nil)
+	client := NewClient(card)
+	if err := client.VerifyPIN("Ab1!xy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.VerifyPINWithType(PINTypePUK, "Ab12!xyz"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]byte{
+		{0x00, 0x20, 0x00, 0x80, 0x08, 'A', 'b', '1', '!', 'x', 'y', 0xFF, 0xFF},
+		{0x00, 0x20, 0x00, 0x81, 0x08, 'A', 'b', '1', '2', '!', 'x', 'y', 'z'},
+	}
+	if got := len(card.TransmittedCommands); got != len(want) {
+		t.Fatalf("sent %d APDUs, want %d", got, len(want))
+	}
+	for i, command := range want {
+		if got := card.TransmittedCommands[i]; !bytes.Equal(got, command) {
+			t.Errorf("APDU %d = %X, want %X", i, got, command)
+		}
+	}
+}
 
 func TestClientPINStatusReportsRetries(t *testing.T) {
 	mock := emulator.NewCard()

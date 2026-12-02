@@ -31,17 +31,20 @@ func getDataCommand(tag uint) *iso7816.Command {
 	}
 }
 
-// verifyPINCommand returns a VERIFY command APDU.
-func verifyPINCommand(pin string) *iso7816.Command {
-	paddedPIN := padPIN(pin)
+// verifyPINCommand encodes a PIN for a VERIFY command APDU.
+func verifyPINCommand(pinType PINType, pin string) (*iso7816.Command, error) {
+	data, err := encodeReferenceValue("PIN", pin)
+	if err != nil {
+		return nil, ErrInvalidPINLength
+	}
 	return &iso7816.Command{
 		Cla:  0x00,
 		Ins:  0x20, // VERIFY
 		P1:   0x00,
-		P2:   0x80, // PIV Card Application PIN
-		Data: paddedPIN,
+		P2:   byte(pinType),
+		Data: data,
 		Le:   -1,
-	}
+	}, nil
 }
 
 func verifyPINStatusCommand(pinType PINType) *iso7816.Command {
