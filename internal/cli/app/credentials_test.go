@@ -16,11 +16,13 @@ func TestResolveStringTrimsEnvironmentLineEnding(t *testing.T) {
 	}{
 		{name: "LF with spaces", value: " Ab1!x \n", want: " Ab1!x "},
 		{name: "CRLF with spaces", value: " Ab1!x \r\n", want: " Ab1!x "},
+		{name: "CR with spaces", value: " Ab1!x \r", want: " Ab1!x "},
 		{name: "only LF", value: "\n", want: "fallback"},
 		{name: "only CRLF", value: "\r\n", want: "fallback"},
+		{name: "only CR", value: "\r", want: "fallback"},
 		{name: "only spaces", value: "   ", want: "   "},
 		{name: "one line ending", value: "Ab1!x\n\r\n", want: "Ab1!x\n"},
-		{name: "unpaired CR", value: "Ab1!x\r", want: "Ab1!x\r"},
+		{name: "unpaired CR", value: "Ab1!x\r", want: "Ab1!x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(env, tc.value)
@@ -44,7 +46,7 @@ func TestResolveStringPreservesCredentialWhitespace(t *testing.T) {
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			resolver := NewCredentialResolver(strings.NewReader("      \r\n Ab1!x \nfinal\r"), io.Discard, source.interactive)
-			for _, want := range []string{"      ", " Ab1!x ", "final\r"} {
+			for _, want := range []string{"      ", " Ab1!x ", "final"} {
 				value, err := resolver.ResolveString(SecretRequest{Label: "PIN", ReadFromStdin: source.stdin})
 				if err != nil || value != want {
 					t.Fatalf("ResolveString returned %q, %v; want %q", value, err, want)

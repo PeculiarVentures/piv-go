@@ -135,6 +135,7 @@ func TestPINVerifyPreservesInputBytes(t *testing.T) {
 		{name: "environment", env: " Ab1!x ", want: []byte{' ', 'A', 'b', '1', '!', 'x', ' ', 0xFF}},
 		{name: "environment LF", env: "123456\n", want: []byte{'1', '2', '3', '4', '5', '6', 0xFF, 0xFF}},
 		{name: "environment CRLF", env: "123456\r\n", want: []byte{'1', '2', '3', '4', '5', '6', 0xFF, 0xFF}},
+		{name: "environment CR", env: "123456\r", want: []byte{'1', '2', '3', '4', '5', '6', 0xFF, 0xFF}},
 		{name: "stdin CRLF", stdin: " Ab1!x \r\n", want: []byte{' ', 'A', 'b', '1', '!', 'x', ' ', 0xFF}},
 		{name: "stdin overlength with space", stdin: "Ab12!xyz \n"},
 	} {

@@ -32,4 +32,5 @@ Include these notes in the next versioned release file.
   input or input longer than eight bytes, before sending a `VERIFY` command.
 - The CLI preserves leading and trailing spaces in PINs and PUKs, including
   new values supplied to `pin change`, `pin unblock`, and `puk change`. It removes
-  one trailing LF or CRLF from environment variables and lines read from stdin.
+  one trailing LF, CRLF, or CR from environment variables and lines read from
+  stdin.

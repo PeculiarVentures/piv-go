@@ -147,8 +147,6 @@ func readCredentialLine(reader *bufio.Reader) (string, error) {
 }
 
 func trimCredentialLineEnding(value string) string {
-	if line, ok := strings.CutSuffix(value, "\n"); ok {
-		return strings.TrimSuffix(line, "\r")
-	}
-	return value
+	value = strings.TrimSuffix(value, "\n")
+	return strings.TrimSuffix(value, "\r")
 }
