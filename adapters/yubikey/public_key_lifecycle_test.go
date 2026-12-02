@@ -209,6 +209,9 @@ func TestYubiKeyDeleteKeyHandlesUnavailableStandaloneStorage(t *testing.T) {
 			card.SetSuccessResponse(0xA4, nil)
 			card.SetSuccessResponse(0x03, []byte{5, 7, 4, 0, 0, 0})
 			card.SetResponse(0xCB, nil, status)
+			card.RegisterPrefixHandler(yubiKeyGetDataPrefix(piv.ObjectCertDigitalSig), func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
+			})
 			enqueueManagementAuth(card)
 			card.SetSuccessResponse(yubiKeyInsMoveKey, nil)
 			standardSelector := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(piv.ObjectCertDigitalSig))

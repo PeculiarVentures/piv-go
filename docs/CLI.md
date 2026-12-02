@@ -114,14 +114,13 @@ PIN with an unknown retry count is probed rather than treated as blocked.
 SafeNet uses its own reset procedure with the current
 management key and PUK; it does not run the YubiKey credential-blocking flow.
 `setup reset --dry-run` does not block credentials or reset either provider.
-Token reset and slot reset are separate adapter capabilities; YubiKey token
-reset does not enable SafeNet's slot reset behavior for YubiKey. SafeNet
-`setup reset-slot` refuses when the standard slot object still contains a
-certificate or legacy public-key template. Inspect the slot before resetting it.
-The reset clears the mirror before changing private slot state. A
-`partial-failure` identifies the failed stage and reports whether the private
-key may have changed. If all writes finish and transaction cleanup fails, the
-CLI reports that the reset completed before the cleanup error.
+SafeNet `setup reset-slot` and `key delete` both clear the selected slot's
+standard certificate object and SafeNet mirror, then reset its private key and
+generation public object. YubiKey uses `key delete` for native deletion on
+supported firmware. A `partial-failure` identifies the failed stage and reports
+whether the private key may have changed. If all writes finish and transaction
+cleanup fails, the CLI reports that the operation completed before the cleanup
+error.
 
 YubiKey slot policies: `key generate` and `key import` accept
 `--pin-policy never|once|always` and `--touch-policy never|always|cached`
@@ -183,8 +182,10 @@ to require touch confirmation for management operations.
 
 Attestation (`key attest`, INS `00 F9 <slot> 00`) and private-key deletion
 depend on the selected adapter and device firmware. Managed `key delete`
-also clears the public objects associated with the slot. The attestation slot
-(F9) stays read-only and rejects mutation before any APDU.
+also clears the public objects associated with the slot. Older YubiKey firmware
+that lacks native deletion reports `unsupported-capability` when a private key
+must be removed. The attestation slot (F9) stays read-only and rejects mutation
+before any APDU.
 
 Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
@@ -196,7 +197,10 @@ import skips authentication and writing after validating the match. SafeNet eTok
 Fusion NFC PIV also accepts the existing certificate's public key for comparison
 when both tags expose the same certificate. Independent public-key evidence is
 required by default on YubiKey. Explicit `--adapter standard` refuses a write
-that would replace the slot's only public-key template.
+that would replace the slot's only public-key template. In standard mode,
+`cert delete` succeeds unchanged for a confirmed absent certificate. For a
+present certificate, select an adapter that can preserve the slot's public key
+during deletion.
 
 On YubiKey, `cert import --trust-installed-cert-key` can renew a certificate
 when native metadata and stored templates supply no public key. Enable it when
@@ -231,6 +235,17 @@ authorization failures and read errors. `partial-failure` means a multi-command
 mutation may already have changed card state; inspect the slot before retrying.
 On a YubiKey where metadata confirms private-key absence, repeating
 `key delete` clears recognized public remnants after management authentication.
-An empty slot with no remnants returns unchanged.
+An empty slot with no remnants returns unchanged. If a private key appears after
+the user approves public-only cleanup, the command asks for a new plan without
+authenticating or writing.
+
+Key deletion dry-run JSON includes `deletion_plan` with the slot, strategy
+and observed private-key state, including a `none` plan when the slot is already
+empty. That preview requires no management authentication. Completed managed key
+deletion and SafeNet slot reset include `deletion` with the strategy, outcome and resulting private-key
+state. A SafeNet repeat skips absent public copies and may still issue the vendor
+reset because public data alone cannot confirm private-key absence. An
+acknowledged reset reports `physical-deletion`.
+
 See [public-key lifecycle](public-key-lifecycle.md) for formats, error codes,
 legacy-device limitations and hardware qualification.

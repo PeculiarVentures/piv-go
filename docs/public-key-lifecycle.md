@@ -173,17 +173,21 @@ Deletion can clear an invalid DER or GZIP payload in a recognized container
 when independent public-key evidence is available. Unreadable or unrecognized
 objects still stop the operation.
 
-SafeNet key deletion clears the standard and mirror public copies before
-changing private state. The vendor-only SafeNet `ResetSlot` refuses a slot whose
-standard object still contains a certificate or legacy template, or whose state
-cannot be read. Once the check passes, it clears the vendor mirror before the
-private state and reports partial or ambiguous writes by stage. Full key deletion
-includes the standard object.
-Unrecognized or inaccessible objects and conflicts in independent key evidence
-stop these operations before destructive writes. Without native metadata,
-consistency checks compare public copies and can miss an externally changed
-private key when all copies agree. Proving possession requires an active
-cryptographic operation.
+SafeNet `DeleteKey` and `ResetSlot` share one deletion sequence for primary PIV
+slots. The sequence inspects the standard and mirror objects, authenticates once,
+performs the SafeNet admin preflight, clears any remaining standard and mirror
+objects, and clears the private and generation public objects. Successful reads
+of empty public objects leave SafeNet private-key presence unknown. Repeating
+the sequence skips already-empty public copies and issues the same vendor reset
+to remove any remaining private and generation state.
+
+Certificate-only deletion preserves the applicable public-key source. If
+YubiKey native metadata confirms a slot is empty, deletion can clear a readable
+orphaned certificate and its certificate-derived standalone copy without
+recovering or publishing the orphaned key. An unreadable or unrecognized public
+object stops deletion before writes. Without authoritative native evidence,
+matching public copies can miss an externally changed private key. Proving
+possession requires an active cryptographic operation.
 
 Managed key and certificate mutations run within a card transaction so that
 ownership checks, private-key commands and public writes cannot interleave with
@@ -239,13 +243,18 @@ for an unrecognized reader report an unsupported operation. Use the matching
 vendor adapter for a supported device. SafeNet key import is unavailable.
 
 The CLI validates the input in normal and `--raw-cert` modes. Use `--raw-cert`
-for supported ML-DSA certificates. Opaque raw payloads can still be exported or
-removed through the standard CLI when their storage container is readable.
-Explicit `--adapter standard` has no qualified standalone public-key storage.
-A generic import that would overwrite the only template is refused. An identical
+for supported ML-DSA certificates. Opaque raw payloads remain exportable through
+the standard CLI when their storage container is readable. Explicit
+`--adapter standard` has no qualified standalone public-key storage. A generic
+import that would overwrite the only template is refused. An identical
 certificate with a matching historical template in the same readable object can
-return unchanged. Select the appropriate managed adapter to install a certificate
-using native metadata or qualified public-key storage.
+return unchanged.
+
+The CLI treats confirmed certificate absence as a no-op. Removing a present
+certificate requires a lifecycle adapter or independently readable native public
+metadata for a standard certificate object. Clearing that object also erases
+any legacy template it contains.
+`piv.Client.DeleteCertificate` remains the direct standard object operation.
 
 No read migrates or overwrites card data. Existing `7F49`-only objects and SafeNet
 mirror certificates remain readable. Certificate removal preserves the public key
@@ -270,12 +279,53 @@ template and any owned standalone record that remains. It skips MOVE KEY and
 refuses unreadable, malformed and unrecognized objects. Once cleanup succeeds,
 another deletion is a no-op.
 
+The optional `adapters.KeyDeletionResultAdapter` reports a read-only strategy
+through `PlanKeyDeletion` and a completed outcome through `DeleteKeyWithResult`
+or `ApplyPlannedKeyDeletion`. The plan is bound to its slot. A public-only plan
+requires continued confirmation that the private slot is empty, and a no-op
+plan checks that both the private key and its public objects are still absent.
+`adapters.SlotResetResultAdapter` exposes the same outcome for
+SafeNet slot reset. The older `DeleteKey`, `ApplyKeyDeletion`, and `ResetSlot`
+methods remain available. The `physical-deletion` outcome means the card
+acknowledged its native or vendor removal command. It carries no claim about
+media sanitization or whether a private key was present before the command.
+
 `piv.TransactionEndError` distinguishes failure to release a card transaction
 from failure of its callback. It retains the callback and End causes for
 `errors.Is`/`errors.As`, and `CallbackSucceeded` reports that the callback returned
 success. A confirmed write followed by End failure must not be blindly repeated:
 the CLI reports the confirmed change before its cleanup error. Read-only and
 no-op callbacks do not imply that a mutation was performed.
+
+## Key deletion qualification
+
+| Device and version | Strategy | Evidence for this change |
+| --- | --- | --- |
+| SafeNet Fusion, modeled admin version v4.00, slot `9C` | Vendor slot reset and standard/mirror cleanup | Emulator verifies both public copies, private signing failure after reconnect, an unaffected slot, interrupted generation cleanup and retry. The unified hardware regression passed on `cb32910` for the tested Fusion card. |
+| YubiKey 5.7+, modeled 5.7.4, slot `9C` | Native MOVE KEY | Emulator covers an unsupported slot-metadata command, an ambiguous metadata failure, native command failure and public cleanup after native deletion. |
+| YubiKey 6 preview | Native MOVE KEY when the device accepts it | Existing firmware gates apply. New tests do not add a hardware qualification. |
+| YubiKey NEO, 4 and 5 before 5.7 | Private-key deletion unavailable | No replacement path is qualified. Recognized public remnants can still be cleared when native metadata confirms a private slot is empty. |
+
+Replacement would leave another private key in the slot. Before enabling it,
+record the device, firmware, slot, and algorithm and verify that the original
+key no longer performs the slot's cryptographic operation. On firmware that
+exposes the replacement key through native metadata, qualification also needs
+a durable representation that survives reconnect and stops hiding the slot as
+soon as a new key is generated or installed outside this library.
+
+The opt-in SafeNet hardware regression uses a disposable Signature slot
+(`9C`) on an explicitly identified Fusion card. It verifies signing before
+deletion, failed signing after reconnect, blank standard and mirror objects,
+unchanged Authentication slot public data, and safe repetition. Set
+`PIV_TEST_ALLOW_SAFENET_SLOT_DELETION=1`, `PIV_TEST_ADAPTER=safenet`,
+`PIV_TEST_SLOT=9c`, and the explicit reader, serial, model, device firmware,
+management algorithm, management key and PIN variables described below. Run
+`go test -tags hardware ./integration -run '^TestSafeNetSlotDeletion$' -count=1 -v`.
+On 2026-12-01, the unified hardware regression passed in 12.94 seconds at
+[`cb329104a3de2353e385156f04e8461c94bfd6cf`](https://github.com/PeculiarVentures/piv-go/commit/cb329104a3de2353e385156f04e8461c94bfd6cf)
+using Go 1.25.0 on macOS arm64. The card firmware was reported as unknown.
+This result qualifies that Fusion card and revision. Later repaired revisions
+and YubiKey deletion require their own hardware results.
 
 ## Validation and hardware qualification
 

@@ -73,6 +73,11 @@ func TestSafeNetKeyDeletionInvalidatesPublicCopiesBeforePrivateKey(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := NewDeleteKeyEmulatorCard()
+			certificate := buildCertificateObject(mustCreateSafeNetTestCertificate(t))
+			card.RegisterHandler(isGetDataCommand, (&safeNetScenarioEmulator{objects: map[uint][]byte{
+				standard: certificate,
+				mirror:   certificate,
+			}}).handleGetData)
 			var writes []uint
 			card.RegisterINSHandler(0xDB, func(card *emulator.Card, raw []byte) ([]byte, error) {
 				if !card.InTransaction {

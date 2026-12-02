@@ -342,10 +342,26 @@ func (f *Formatter) renderPlan(writer io.Writer, plan OperationPlan) {
 }
 
 func (f *Formatter) mutationSummary(result MutationResult, target TargetSummary) string {
+	if result.Deletion != nil {
+		switch result.Deletion.Outcome {
+		case adapters.KeyDeletionAlreadyAbsent:
+			return "key and public objects were already absent"
+		case adapters.KeyDeletionPublicCleaned:
+			return "remaining public objects cleared from an empty private-key slot"
+		case adapters.KeyDeletionPhysical:
+			if result.Deletion.Strategy == adapters.KeyDeletionVendorReset {
+				return "slot key and public objects cleared by vendor reset"
+			}
+			return "slot key and public objects deleted by native deletion"
+		}
+	}
 	switch result.Action {
 	case "cert-import":
 		return "certificate imported"
 	case "cert-delete":
+		if !result.Changed {
+			return "certificate was already absent"
+		}
 		return "certificate deleted"
 	case "key-generate":
 		if result.Algorithm != "" {

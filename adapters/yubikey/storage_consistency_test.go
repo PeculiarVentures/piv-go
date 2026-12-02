@@ -489,3 +489,148 @@ func TestYubiKeyDeleteKeyRecoveryRefusesUnrecognizedOrUnreadableData(t *testing.
 		})
 	}
 }
+
+func TestYubiKeyDeletionVersionReadErrorsStopMutation(t *testing.T) {
+	const slot = piv.SlotSignature
+	lost := errors.New("lost version response")
+	for _, tc := range []struct {
+		name   string
+		status uint16
+		want   error
+	}{
+		{"unauthorized", iso7816.SwSecurityNotSatisfied, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+		{"malformed", iso7816.SwSuccess, nil},
+		{"transport", 0, lost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, legacy := range []bool{false, true} {
+				card := emulator.NewCard()
+				card.SetSuccessResponse(0xA4, nil)
+				card.SetResponse(0x03, nil, iso7816.SwInsNotSupported)
+				card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+				card.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, yubiKeyTestPoint(t)))
+				if tc.status == 0 {
+					card.RegisterINSHandler(0xFD, func(_ *emulator.Card, _ []byte) ([]byte, error) { return nil, lost })
+				} else {
+					card.SetResponse(0xFD, nil, tc.status)
+				}
+				a, s := NewAdapter(), newYubiKeyPolicySession(card)
+				var err error
+				if legacy {
+					err = a.DeleteKey(s, slot)
+				} else {
+					_, err = a.DeleteKeyWithResult(s, slot)
+				}
+				if tc.want == nil {
+					if err == nil || !strings.Contains(err.Error(), "short version response") {
+						t.Fatalf("malformed PIV version (legacy=%t) = %v", legacy, err)
+					}
+				} else if !errors.Is(err, tc.want) {
+					t.Fatalf("PIV version error (legacy=%t) = %v, want %v", legacy, err, tc.want)
+				}
+				requireNoKeyMutation(t, card)
+			}
+		})
+	}
+}
+
+func TestYubiKeyDeletionUsesQualifiedNativeWithoutSlotMetadata(t *testing.T) {
+	const slot = piv.SlotSignature
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0xA4, nil)
+	card.SetSuccessResponse(0xFD, []byte{5, 7, 4})
+	card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	card.SetSuccessResponse(yubiKeyInsMoveKey, nil)
+	a, s := NewAdapter(), newYubiKeyPolicySession(card)
+	plan, err := a.PlanKeyDeletion(s, slot)
+	if err != nil || plan.Strategy != adapters.KeyDeletionNative || plan.PrivateKeyState != adapters.SlotStateUnknown {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	requireNoKeyMutation(t, card)
+	enqueueManagementAuth(card)
+	result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+	if err != nil || result.Strategy != adapters.KeyDeletionNative || result.Outcome != adapters.KeyDeletionPhysical || result.PrivateKeyState != adapters.SlotStateAbsent {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	if findCommand(card, yubiKeyInsMoveKey) == nil || findCommand(card, 0x47) != nil || findCommand(card, 0xDB) != nil || findCommand(card, 0x03) != nil {
+		t.Fatalf("unexpected command sequence %X", card.TransmittedCommands)
+	}
+}
+
+func TestYubiKeyAppliesOnlyUnchangedEmptyDeletionPlan(t *testing.T) {
+	const slot = piv.SlotSignature
+	for _, name := range []string{"still empty", "private key appeared", "public object appeared", "wrong slot"} {
+		t.Run(name, func(t *testing.T) {
+			storage := newCertificateStorage(t, nil, nil)
+			storage.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+			a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+			plan, err := a.PlanKeyDeletion(s, slot)
+			if err != nil || plan.Slot != slot || plan.Strategy != adapters.KeyDeletionNone || plan.PrivateKeyState != adapters.SlotStateAbsent {
+				t.Fatalf("plan = %+v, %v", plan, err)
+			}
+			target := slot
+			switch name {
+			case "private key appeared":
+				storage.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, yubiKeyTestPoint(t)))
+			case "public object appeared":
+				storage.objects[piv.ObjectCertDigitalSig] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+			case "wrong slot":
+				target = piv.SlotAuthentication
+			}
+			storage.TransmittedCommands = nil
+			for range 2 {
+				result, err := a.ApplyPlannedKeyDeletion(newYubiKeyPolicySession(storage.Card), target, plan)
+				if name == "still empty" {
+					if err != nil || result.Changed() || result.Strategy != adapters.KeyDeletionNone ||
+						result.Outcome != adapters.KeyDeletionAlreadyAbsent || result.PrivateKeyState != adapters.SlotStateAbsent {
+						t.Fatalf("repeated empty deletion = %+v, %v", result, err)
+					}
+				} else if !errors.Is(err, adapters.ErrKeyDeletionPlanChanged) || result.Changed() {
+					t.Fatalf("changed plan applied: %+v, %v", result, err)
+				}
+			}
+			requireNoKeyMutation(t, storage.Card)
+			if target != slot && len(storage.TransmittedCommands) != 0 {
+				t.Fatalf("wrong-slot plan sent APDUs %X", storage.TransmittedCommands)
+			}
+		})
+	}
+}
+
+func TestYubiKeyExplicitDeletionClearsConflictingLegacyPublicObject(t *testing.T) {
+	const slot = piv.SlotSignature
+	der := mustCreateYubiKeyTestCertificate(t)
+	certKey, err := piv.CertificatePublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateKey := &fixedScalarP256Key().PublicKey
+	if piv.PublicKeysEqual(templateKey, certKey) {
+		t.Fatal("test certificate and template have the same public key")
+	}
+	legacy := iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, yubiKeyTestPoint(t)))
+	data := iso7816.EncodeTLV(0x53, append(legacy, iso7816.EncodeTLV(0x70, der)...))
+	storage := newCertificateStorage(t, data, nil)
+	storage.SetResponse(0xF7, nil, iso7816.SwReferencedDataNotFound)
+	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+	plan, err := a.PlanKeyDeletion(s, slot)
+	if err != nil || plan.Strategy != adapters.KeyDeletionPublicCleanup {
+		t.Fatalf("delete plan = %+v, %v", plan, err)
+	}
+	requireNoKeyMutation(t, storage.Card)
+	enqueueManagementAuth(storage.Card)
+	result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+	if err != nil || result.Outcome != adapters.KeyDeletionPublicCleaned || !slices.Equal(storage.writes, []uint{piv.ObjectCertDigitalSig}) {
+		t.Fatalf("delete result = %+v, %v, writes = %X", result, err, storage.writes)
+	}
+	if findCommand(storage.Card, yubiKeyInsMoveKey) != nil || findCommand(storage.Card, 0x47) != nil {
+		t.Fatal("public cleanup attempted private deletion or key generation")
+	}
+	storage.TransmittedCommands = nil
+	result, err = a.DeleteKeyWithResult(newYubiKeyPolicySession(storage.Card), slot)
+	if err != nil || result.Outcome != adapters.KeyDeletionAlreadyAbsent {
+		t.Fatalf("repeated deletion = %+v, %v", result, err)
+	}
+	requireNoKeyMutation(t, storage.Card)
+}

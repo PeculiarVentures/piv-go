@@ -66,7 +66,9 @@ func TestCertDeleteRechecksSlotAfterConfirmation(t *testing.T) {
 			defer cancel()
 			card, service, options := newCertificateMutationTestService(t, "Standard Token")
 			options.NonInteractive = false
-			card.SetSuccessResponse(0xCB, certificateTestObject(mustTestCertificate(t)))
+			der := mustTestCertificate(t)
+			registerNativeCertificateInspector(t, service, der)
+			card.SetSuccessResponse(0xCB, certificateTestObject(der))
 			service.planner = NewOperationPlanner(mutationInput(func() string {
 				requireCompletedPreflight(t, card)
 				if tc.cancel {
@@ -163,7 +165,9 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 				stubMatchingCertificateMetadata(t, card.Card, der)
 				response, err = service.CertImport(ctx, CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, der), ManagementKey: credential})
 			case "cert-delete":
-				card.SetSuccessResponse(0xCB, certificateTestObject(mustTestCertificate(t)))
+				der := mustTestCertificate(t)
+				registerNativeCertificateInspector(t, service, der)
+				card.SetSuccessResponse(0xCB, certificateTestObject(der))
 				response, err = service.CertDelete(ctx, DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true})
 			case "key-delete":
 				der := mustTestCertificate(t)
@@ -173,7 +177,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 				card.SetSuccessResponse(0xF6, nil)
 				response, err = service.KeyDelete(ctx, DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true}, credential)
 			case "setup-reset-slot":
-				stubSafeNetResetSlotPreflight(card.Card)
+				stubSafeNetResetSlotPreflight(t, card.Card)
 				response, err = service.SetupResetSlot(ctx, SetupResetSlotRequest{Global: options, Slot: piv.SlotSignature, Yes: true, ManagementKey: credential})
 				if countINS(card.TransmittedCommands, 0x87) != 2 || countINS(card.TransmittedCommands, 0xDB) != 3 {
 					t.Fatal("SafeNet reset must use one management authentication exchange and finish all three writes")
@@ -200,7 +204,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 
 func TestSetupResetSlotReturnsPartialMutationWithoutClaimingSuccess(t *testing.T) {
 	card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
-	stubSafeNetResetSlotPreflight(card.Card)
+	stubSafeNetResetSlotPreflight(t, card.Card)
 	enqueueManagementAuthPair(card.Card, 1)
 	card.EnqueueResponse(0xDB, nil, iso7816.SwSuccess)
 	card.EnqueueResponse(0xDB, nil, iso7816.SwSecurityNotSatisfied)
@@ -222,11 +226,13 @@ func TestSetupResetSlotReturnsPartialMutationWithoutClaimingSuccess(t *testing.T
 	card.requireClosed(t, 1)
 }
 
-func stubSafeNetResetSlotPreflight(card *emulator.Card) {
+func stubSafeNetResetSlotPreflight(t *testing.T, card *emulator.Card) {
 	card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0xDF, 0x30}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
 		return emulator.BuildSuccessResponse(nil), nil
 	})
-	stubCertificateObjects(card, nil)
+	stubCertificateObjects(card, map[uint][]byte{
+		0xFFF30A: certificateTestObject(mustTestCertificate(t)),
+	})
 }
 
 func TestSuccessfulReadOnlyCallbackEndFailureDoesNotClaimMutation(t *testing.T) {
@@ -250,6 +256,7 @@ func TestSuccessfulReadOnlyCallbackEndFailureDoesNotClaimMutation(t *testing.T) 
 				card.SetSuccessResponse(0xCB, testMixedCertificateObject(t, der))
 				response, err = service.CertImport(context.Background(), CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: writeCertificateTestInput(t, der)})
 			} else {
+				registerNativeCertificateInspector(t, service, der)
 				options.NonInteractive = false
 				service.planner = NewOperationPlanner(mutationInput(func() string {
 					requireCompletedPreflight(t, card)

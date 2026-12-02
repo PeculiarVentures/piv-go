@@ -171,50 +171,6 @@ func verifyGenerationMetadata(data []byte, algorithm byte) error {
 	return nil
 }
 
-// DeleteKey clears SafeNet vendor objects and the associated public data object for the slot.
-func (a *Adapter) DeleteKey(session *adapters.Session, slot piv.Slot) error {
-	return session.WithTransaction(func(session *adapters.Session) error {
-		return a.deleteKey(session, slot)
-	})
-}
-
-func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot) error {
-	vendorTag, err := generationObjectTag(slot)
-	if err != nil {
-		return err
-	}
-	mirrorTag, err := mirrorObjectTag(slot)
-	if err != nil {
-		return err
-	}
-	standardTag, err := piv.ObjectIDForSlot(slot)
-	if err != nil {
-		return err
-	}
-	if err := session.AuthenticateManagementKey(a); err != nil {
-		return fmt.Errorf("authenticate management key: %w", err)
-	}
-	const operation = "delete key"
-	empty := iso7816.EncodeTLV(0x53, nil)
-	if err := session.Client.PutData(standardTag, empty); err != nil {
-		return safeNetWriteError(slot, operation, "clear standard slot object", false, err)
-	}
-	return clearManagedVendorSlot(session.Client, slot, vendorTag, mirrorTag, operation, true)
-}
-
-func clearManagedVendorSlot(client *piv.Client, slot piv.Slot, vendorTag, mirrorTag uint, operation string, priorMutation bool) error {
-	if err := client.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-		return safeNetWriteError(slot, operation, "clear mirror public object", priorMutation, err)
-	}
-	if err := client.PutData(vendorTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
-		return safeNetMutation(slot, operation, "clear private key", internalutil.CardWriteMayHaveChanged(err), err)
-	}
-	if err := client.PutData(vendorTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
-		return safeNetMutation(slot, operation, "clear generation public object", true, err)
-	}
-	return nil
-}
-
 func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
 	for index, parameter := range eccP256Parameters {
 		inner := iso7816.EncodeTLV(0x80, []byte{algorithm})
