@@ -23,14 +23,3 @@ For a release from the signing stack:
 
 The [v0.5.0 notes](v0.5.0.md) document the signing API and migration changes.
 Maintaining these files does not create or publish a tag.
-
-## Unreleased compatibility notes
-
-Include these notes in the next versioned release file.
-
-- `VerifyPIN` and `VerifyPINWithType` return `piv.ErrInvalidPINLength` for empty
-  input or input longer than eight bytes, before sending a `VERIFY` command.
-- The CLI preserves leading and trailing spaces in PINs and PUKs, including
-  new values supplied to `pin change`, `pin unblock`, and `puk change`. It removes
-  one trailing LF, CRLF, or CR from environment variables and lines read from
-  stdin.
