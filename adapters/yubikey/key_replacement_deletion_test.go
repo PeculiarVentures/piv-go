@@ -398,7 +398,17 @@ func TestReplacementDeletionOneShotWhenMetadataUnsupported(t *testing.T) {
 		{"YubiKey 5 before metadata", piv.SlotKeyManagement, []byte{5, 2, 7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newReplacementTestCard(t, tc.slot, nil, nil)
+			var standard, standalone []byte
+			if tc.slot == 0x95 {
+				template, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				standalone = template
+			} else {
+				standard = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+			}
+			h := newReplacementTestCard(t, tc.slot, standard, standalone)
 			h.version, h.metadataStatus = tc.version, iso7816.SwInsNotSupported
 			h.SetSuccessResponse(0x03, []byte{3, 4, 9, 0, 0, 0})
 			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
@@ -430,6 +440,45 @@ func TestReplacementDeletionOneShotWhenMetadataUnsupported(t *testing.T) {
 			requireNoKeyMutation(t, h.Card)
 		})
 	}
+}
+
+func TestReplacementDeletionRequiresEvidenceWithUnknownPrivateKeyState(t *testing.T) {
+	const slot = piv.SlotCardAuth
+	for _, tc := range []struct {
+		name   string
+		object []byte
+	}{
+		{"missing objects", nil},
+		{"empty objects", iso7816.EncodeTLV(0x53, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReplacementTestCard(t, slot, tc.object, tc.object)
+			h.version, h.metadataStatus = []byte{4, 2, 8}, iso7816.SwInsNotSupported
+			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			if !errors.Is(err, ErrKeyReplacementPublicEvidenceUnavailable) || plan.Needed() {
+				t.Fatalf("plan without public evidence = %+v, %v", plan, err)
+			}
+			requireNoKeyMutation(t, h.Card)
+		})
+	}
+	t.Run("evidence removed after planning", func(t *testing.T) {
+		template, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newReplacementTestCard(t, slot, nil, template)
+		h.version, h.metadataStatus = []byte{4, 2, 8}, iso7816.SwInsNotSupported
+		a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+		plan := planReplacement(t, a, s, slot)
+		delete(h.objects, 0x5FFF00|uint(slot))
+		h.TransmittedCommands = nil
+		result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+		if !errors.Is(err, ErrKeyReplacementPublicEvidenceUnavailable) || result.Changed() {
+			t.Fatalf("apply after losing public evidence = %+v, %v", result, err)
+		}
+		requireNoKeyMutation(t, h.Card)
+	})
 }
 
 func TestReplacementMarkerSurvivesFailedReprovisionAndClearsAfterSuccess(t *testing.T) {
@@ -524,7 +573,8 @@ func TestReplacementMarkerReprovisionVerifiesFinalWrite(t *testing.T) {
 		{"standalone public key", []byte{4, 2, 8}, iso7816.SwInsNotSupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newReplacementTestCard(t, slot, nil, nil)
+			cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+			h := newReplacementTestCard(t, slot, cert, nil)
 			h.version, h.metadataStatus = tc.version, tc.metadataStatus
 			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
 			plan := planReplacement(t, a, s, slot)

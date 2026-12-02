@@ -125,6 +125,9 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.Is(err, yubikey.ErrKeyReplacementRequiresInspection) {
 		return RefusedError(err.Error(), "inspect the slot before explicitly reprovisioning it", err)
 	}
+	if errors.Is(err, yubikey.ErrKeyReplacementPublicEvidenceUnavailable) {
+		return RefusedError(err.Error(), "inspect the slot with piv slot show <slot>", err)
+	}
 	if errors.Is(err, safenet.ErrSlotResetPublicObject) {
 		return RefusedError(err.Error(), "inspect the standard slot object with piv slot show", err)
 	}

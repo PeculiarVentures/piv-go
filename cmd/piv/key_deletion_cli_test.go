@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/json"
 	"io"
@@ -143,6 +144,8 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 					if err := json.Unmarshal(envelope.Result, &result); err != nil {
 						t.Fatal(err)
 					}
+				} else {
+					return result, stdout.String() + stderr.String(), err
 				}
 				return result, stderr.String(), err
 			}
@@ -160,12 +163,27 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 				t.Fatal("default CLI unexpectedly attempted replacement")
 			}
 			requireReadOnly()
+			if !tc.observable {
+				_, stderr, err := execute("--allow-replacement", "--yes", "--mgm-env", env)
+				if err == nil || !strings.Contains(stderr+err.Error(), "requires readable public evidence") {
+					t.Fatalf("replacement without evidence: %v, stderr=%q", err, stderr)
+				}
+				requireReadOnly()
+				data, err = piv.EncodePublicKeyObject(piv.AlgECCP256, &ecdsa.PublicKey{Curve: curve, X: x, Y: y})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			result, stderr, err := execute("--allow-replacement", "--dry-run")
 			if err != nil || result.Changed || !result.DryRun || result.DeletionPlan == nil || result.DeletionPlan.Slot != slot ||
 				result.DeletionPlan.Strategy != adapters.KeyDeletionReplacement || result.DeletionPlan.Replacement == nil ||
 				result.DeletionPlan.Replacement.IdentityObservable != tc.observable || result.Plan == nil ||
 				!strings.Contains(strings.Join(result.Plan.Effects, " "), "fresh on-card P-256") {
 				t.Fatalf("preview = %+v, %v, stderr=%q", result, err, stderr)
+			}
+			warns := strings.Contains(strings.Join(result.Plan.Notes, " "), "may create a key in an empty slot")
+			if warns == tc.observable {
+				t.Fatalf("preview has unexpected occupancy warning: %v", result.Plan.Notes)
 			}
 			requireReadOnly()
 			if _, _, err := execute("--allow-replacement", "--mgm-env", env); err == nil {

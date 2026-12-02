@@ -208,8 +208,11 @@ and reports `logical-deletion`. A repeat for the same replacement key reports
 lacks native key metadata, generation can still be acknowledged as
 `key-replaced`. A private key remains in both cases. The second outcome
 is a one-shot operation because later reads cannot establish the current
-private-key identity. After a partial replacement or a one-shot result,
-inspect the slot before explicitly reprovisioning it.
+private-key identity. When private-key state is unknown, the command requires
+a readable certificate key or public-key template. That evidence can outlive
+the private key, so the plan warns that replacement may also populate an
+empty slot. After a partial replacement or a one-shot result, inspect the
+slot before explicitly reprovisioning it.
 
 Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
@@ -269,6 +272,8 @@ Key deletion dry-run JSON includes `deletion_plan` with the slot, strategy
 and observed private-key state, including a `none` plan when the slot is already
 empty. A replacement preview additionally reports whether the current key's
 identity is observable. A preview performs no management authentication.
+A replacement preview can run without the management key. Other plans that
+require changes can still ask for it to resolve the management algorithm.
 Completed managed key deletion and SafeNet slot reset include `deletion` with
 the strategy, outcome and resulting private-key state. A SafeNet repeat skips absent public copies and may still issue the vendor
 reset because public data alone cannot confirm private-key absence. An

@@ -698,13 +698,13 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 				plan, err = adapter.PlanKeyDeletion(runtime.Session, request.Slot)
 			}
 			if err != nil {
-				return keyDeletionError(err, request.Slot)
+				return keyDeletionError(err, request)
 			}
 			deletionPlan, needed = &plan, plan.Needed()
 			return nil
 		}
 		var err error
-		needed, err = keyDeletionNeeded(runtime, request.Slot)
+		needed, err = keyDeletionNeeded(runtime, request)
 		return err
 	}); err != nil {
 		return Response{}, err
@@ -744,7 +744,7 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		if replacement := deletionPlan.Replacement; replacement != nil {
 			notes = append(notes, "The slot will still contain a private key.")
 			if !replacement.IdentityObservable {
-				notes = append(notes, "This firmware cannot identify the current key after replacement, so this is a one-shot operation.")
+				notes = append(notes, "This firmware cannot confirm the slot contains a key. Replacement may create a key in an empty slot and cannot be safely repeated.")
 			}
 		}
 	}
@@ -767,13 +767,13 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionResultAdapter); ok {
 			result, err := adapter.ApplyPlannedKeyDeletion(runtime.Session, request.Slot, *deletionPlan)
 			deletion = &result
-			return result.Changed(), keyDeletionError(err, request.Slot)
+			return result.Changed(), keyDeletionError(err, request)
 		}
 		if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
 			changed, err := adapter.ApplyKeyDeletion(runtime.Session, request.Slot)
-			return changed, keyDeletionError(err, request.Slot)
+			return changed, keyDeletionError(err, request)
 		}
-		needed, err := keyDeletionNeeded(runtime, request.Slot)
+		needed, err := keyDeletionNeeded(runtime, request)
 		if err != nil || !needed {
 			return false, err
 		}
@@ -806,16 +806,17 @@ func keyDeletionDescription(strategy adapters.KeyDeletionStrategy) string {
 	case adapters.KeyDeletionPublicCleanup:
 		return "clear remaining public objects from the empty private-key slot"
 	case adapters.KeyDeletionReplacement:
-		return "clear certificates and managed public objects, then overwrite the current key with a fresh on-card P-256 key"
+		return "clear certificates and managed public objects, then generate a fresh on-card P-256 key that replaces any existing key"
 	default:
 		return "clear key material and public objects"
 	}
 }
 
-func keyDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
+func keyDeletionNeeded(runtime *adapters.Runtime, request DeleteRequest) (bool, error) {
+	slot := request.Slot
 	if adapter, ok := runtime.Adapter.(adapters.KeyDeletionMutationAdapter); ok {
 		needed, err := adapter.KeyDeletionNeeded(runtime.Session, slot)
-		return needed, keyDeletionError(err, slot)
+		return needed, keyDeletionError(err, request)
 	}
 	description, err := adapterslots.DescribeSlot(runtime, slot)
 	if err != nil {
@@ -833,13 +834,16 @@ func keyDeletionNeeded(runtime *adapters.Runtime, slot piv.Slot) (bool, error) {
 	case adapters.SlotStatePresent:
 		return true, nil
 	default:
-		return false, keyDeletionError(adapters.ErrKeyDeletionStateUnknown, slot)
+		return false, keyDeletionError(adapters.ErrKeyDeletionStateUnknown, request)
 	}
 }
 
-func keyDeletionError(err error, slot piv.Slot) error {
+func keyDeletionError(err error, request DeleteRequest) error {
+	if request.AllowReplacement && errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
+		return UnsupportedError(err.Error(), "the available PIV applet evidence does not permit replacement; inspect the device with piv info", err)
+	}
 	if errors.Is(err, adapters.ErrKeyDeletionStateUnknown) {
-		return InternalError(fmt.Sprintf("slot %s key state is unknown", SlotName(slot)), "inspect slot state with piv slot show <slot>", err)
+		return InternalError(fmt.Sprintf("slot %s key state is unknown", SlotName(request.Slot)), "inspect slot state with piv slot show <slot>", err)
 	}
 	return err
 }

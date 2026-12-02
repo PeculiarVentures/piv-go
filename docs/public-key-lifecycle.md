@@ -295,9 +295,9 @@ media sanitization or whether a private key was present before the command.
 `piv key delete <slot> --allow-replacement` opts into a fallback on known
 YubiKey applets that lack native MOVE KEY deletion. Native and vendor reset
 strategies retain precedence. An uncertain version, read, or native command
-failure never promotes a plan to replacement. Use `--dry-run` to preview the
-strategy without management credentials. The library exposes the same flow
-through the optional `adapters.KeyDeletionOptionsAdapter` and
+failure never promotes a plan to replacement. Use `--dry-run` to preview a
+replacement plan without management credentials. The library exposes the same
+flow through the optional `adapters.KeyDeletionOptionsAdapter` and
 `PlanKeyDeletionWithOptions(..., adapters.KeyDeletionOptions{AllowReplacement: true})`.
 Pass the returned plan directly to `ApplyPlannedKeyDeletion`. Its internal
 recheck token is omitted from JSON.
@@ -326,8 +326,12 @@ the marker until they successfully finalize a new key.
 On applets with explicitly unsupported metadata, including NEO and YubiKey 4
 4.2.8, `key-replaced` acknowledges generation and records that a private key
 was installed. Current key identity remains unobservable after reconnecting.
-A marker by itself never hides a key or proves logical absence. An unresolved
-intent or an acknowledged one-shot marker prevents automatic repetition.
+Replacement requires a readable certificate key or public-key template on
+these applets. Public evidence can outlive the private key, so generation may
+still populate an empty slot. A marker by itself never hides a key or proves
+logical absence. On applets supporting attestation without key metadata, an
+acknowledged marker alone does not suppress attestation of the current key.
+An unresolved intent or an acknowledged one-shot marker prevents automatic repetition.
 After a lost GENERATE response or marker write failure, inspect and explicitly
 reprovision the slot instead of blindly attempting another replacement.
 
@@ -344,8 +348,10 @@ no-op callbacks do not imply that a mutation was performed.
 | --- | --- | --- |
 | SafeNet Fusion, modeled admin version v4.00, slot `9C` | Vendor slot reset and standard/mirror cleanup | Emulator verifies both public copies, private signing failure after reconnect, an unaffected slot, interrupted generation cleanup and retry. The unified hardware regression passed on `cb32910` for the tested Fusion card. |
 | YubiKey 5.7+, modeled 5.7.4, slot `9C` | Native MOVE KEY | Emulator covers an unsupported slot-metadata command, an ambiguous metadata failure, native command failure and public cleanup after native deletion. |
-| YubiKey 6 preview | Native MOVE KEY when the device accepts it | Existing firmware gates apply. New tests do not add a hardware qualification. |
-| YubiKey NEO, 4 and 5 before 5.7 | Opt-in replacement on eligible applets | Emulator covers all primary and retired slot IDs on a modeled 5.4.3 applet, legacy one-shot outcomes, safe retries and external replacement. Physical qualification is pending. |
+| YubiKey 4, 4.2.8, slot `9E` | Opt-in replacement, `key-replaced` | Hardware on `352664e`. The old key no longer verified a signature after reconnect, the certificate was absent, and the acknowledged marker prevented a blind repeat. |
+| YubiKey 5C NFC, 5.4.3, slot `9A` | Opt-in replacement, `logical-deletion` | Hardware on `352664e`. Native metadata confirmed the replacement, a repeat reported no change, and a later external key was visible and signed after reconnect. |
+| YubiKey 5C NFC Enhanced PIN, 6.0.0.alpha.8, slot `9A` | Native MOVE KEY | Hardware on `352664e`. Signing after deletion returned `6A80`. A freshly generated control key signed the same digest and only the new key verified that signature. |
+| YubiKey NEO replacement | Opt-in replacement on eligible applets | The emulator covers one-shot replacement. The earlier NEO lifecycle qualification below covers slot objects and key replacement during ordinary generation. |
 
 The opt-in YubiKey hardware regression uses an explicitly selected disposable
 user slot. Set `PIV_TEST_ALLOW_REPLACEMENT_DELETION=1`,
@@ -356,7 +362,8 @@ variables described below. Run
 `go test -tags hardware ./integration -run '^TestYubiKeyDeletionByReplacement$' -count=1 -v`.
 It checks that the old public key no longer verifies card signatures and,
 where metadata is available, that a fresh external key is visible again.
-The hardware test was compiled without running it.
+The recorded hardware runs above apply to their listed revisions and slots.
+Emulator coverage includes all 24 user slot IDs on a modeled 5.4.3 applet.
 
 The opt-in SafeNet hardware regression uses a disposable Signature slot
 (`9C`) on an explicitly identified Fusion card. It verifies signing before

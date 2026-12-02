@@ -21,6 +21,10 @@ var ErrKeyReplacementStorageUnavailable = errors.New("standalone key replacement
 // prevents safe automatic repetition.
 var ErrKeyReplacementRequiresInspection = errors.New("previous key replacement requires inspection before another replacement")
 
+// ErrKeyReplacementPublicEvidenceUnavailable reports that a slot without
+// readable key metadata has neither a readable certificate key nor a template.
+var ErrKeyReplacementPublicEvidenceUnavailable = errors.New("key replacement requires readable public evidence when private-key state is unknown")
+
 const (
 	keyReplacementOperation          = "delete key by replacement"
 	keyReplacementMarkerVersion      = "piv-go:key-replacement:1"
@@ -134,6 +138,8 @@ func (a *Adapter) inspectReplacementDeletion(session *adapters.Session, slot piv
 		return deletion, fmt.Errorf("slot %s: %w", slot, ErrKeyReplacementRequiresInspection)
 	case !deletion.plan.IdentityObservable && !isMetadataUnsupported(metaErr):
 		return deletion, fmt.Errorf("slot %s metadata omitted the current public key: %w", slot, adapters.ErrKeyDeletionStateUnknown)
+	case !deletion.plan.IdentityObservable && inspection.standard.PublicKey == nil && inspection.standalone.PublicKey == nil:
+		return deletion, fmt.Errorf("slot %s: %w", slot, ErrKeyReplacementPublicEvidenceUnavailable)
 	}
 	if deletion.plan.IdentityObservable {
 		fingerprint, err := replacementFingerprint(metadata.Algorithm, metadata.PublicKey)
