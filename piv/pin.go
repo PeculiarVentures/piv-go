@@ -16,9 +16,9 @@ const (
 	PINTypePUK  PINType = 0x81
 )
 
-// ErrInvalidPINLength indicates that a PIN submitted for verification is empty
-// or longer than eight bytes.
-var ErrInvalidPINLength = errors.New("piv: PIN must be 1 to 8 bytes long")
+// ErrInvalidPINLength indicates that a value submitted for PIN or PUK verification
+// is empty or longer than eight bytes.
+var ErrInvalidPINLength = errors.New("piv: verification value must be 1 to 8 bytes long")
 
 // PINStatus describes the observed state of a PIV reference value.
 type PINStatus struct {

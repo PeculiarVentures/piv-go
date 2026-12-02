@@ -78,7 +78,7 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 		return cliErr
 	}
 	if errors.Is(err, piv.ErrInvalidPINLength) {
-		return newCLIError("usage-error", "PIN must be 1 to 8 bytes long", "", 1, err)
+		return newCLIError("usage-error", "verification value must be 1 to 8 bytes long", "count bytes, including spaces and any multibyte characters", 1, err)
 	}
 	var managementMutation *adapters.ManagementKeyMutationError
 	if errors.As(err, &managementMutation) {

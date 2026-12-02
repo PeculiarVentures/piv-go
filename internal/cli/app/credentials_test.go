@@ -7,6 +7,32 @@ import (
 	"testing"
 )
 
+func TestResolveStringTrimsEnvironmentLineEnding(t *testing.T) {
+	const env = "PIV_TEST_CREDENTIAL"
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "LF with spaces", value: " Ab1!x \n", want: " Ab1!x "},
+		{name: "CRLF with spaces", value: " Ab1!x \r\n", want: " Ab1!x "},
+		{name: "only LF", value: "\n", want: "fallback"},
+		{name: "only CRLF", value: "\r\n", want: "fallback"},
+		{name: "only spaces", value: "   ", want: "   "},
+		{name: "one line ending", value: "Ab1!x\n\r\n", want: "Ab1!x\n"},
+		{name: "unpaired CR", value: "Ab1!x\r", want: "Ab1!x\r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(env, tc.value)
+			resolver := NewCredentialResolver(strings.NewReader("fallback\n"), io.Discard, false)
+			value, err := resolver.ResolveString(SecretRequest{Label: "PIN", EnvVar: env, ReadFromStdin: true})
+			if err != nil || value != tc.want {
+				t.Fatalf("ResolveString returned %q, %v, want %q", value, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveStringPreservesCredentialWhitespace(t *testing.T) {
 	for _, source := range []struct {
 		name        string

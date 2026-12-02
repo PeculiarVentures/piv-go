@@ -52,7 +52,7 @@ func (r *CredentialResolver) ResolveString(request SecretRequest) (string, error
 
 func (r *CredentialResolver) resolveString(request SecretRequest, normalize func(string) string) (string, error) {
 	if request.EnvVar != "" {
-		if value := normalize(os.Getenv(request.EnvVar)); value != "" {
+		if value := normalize(trimCredentialLineEnding(os.Getenv(request.EnvVar))); value != "" {
 			return value, nil
 		}
 	}
@@ -143,8 +143,12 @@ func (r *CredentialResolver) promptSecret(prompt string, normalize func(string) 
 
 func readCredentialLine(reader *bufio.Reader) (string, error) {
 	line, err := reader.ReadString('\n')
-	if value, ok := strings.CutSuffix(line, "\n"); ok {
-		line = strings.TrimSuffix(value, "\r")
+	return trimCredentialLineEnding(line), err
+}
+
+func trimCredentialLineEnding(value string) string {
+	if line, ok := strings.CutSuffix(value, "\n"); ok {
+		return strings.TrimSuffix(line, "\r")
 	}
-	return line, err
+	return value
 }

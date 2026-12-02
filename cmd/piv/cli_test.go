@@ -133,6 +133,8 @@ func TestPINVerifyPreservesInputBytes(t *testing.T) {
 		want  []byte
 	}{
 		{name: "environment", env: " Ab1!x ", want: []byte{' ', 'A', 'b', '1', '!', 'x', ' ', 0xFF}},
+		{name: "environment LF", env: "123456\n", want: []byte{'1', '2', '3', '4', '5', '6', 0xFF, 0xFF}},
+		{name: "environment CRLF", env: "123456\r\n", want: []byte{'1', '2', '3', '4', '5', '6', 0xFF, 0xFF}},
 		{name: "stdin CRLF", stdin: " Ab1!x \r\n", want: []byte{' ', 'A', 'b', '1', '!', 'x', ' ', 0xFF}},
 		{name: "stdin overlength with space", stdin: "Ab12!xyz \n"},
 	} {
@@ -159,8 +161,11 @@ func TestPINVerifyPreservesInputBytes(t *testing.T) {
 			}
 			if tc.want == nil {
 				var exitErr *app.ExitError
-				if !errors.As(err, &exitErr) || exitErr.Code != 1 || !strings.Contains(stderr.String(), "PIN must be 1 to 8 bytes long") {
+				if !errors.As(err, &exitErr) || exitErr.Code != 1 || !strings.Contains(stderr.String(), "verification value must be 1 to 8 bytes long") {
 					t.Fatalf("expected a PIN length usage error, got %v, stderr: %s", err, stderr)
+				}
+				if !strings.Contains(stderr.String(), "including spaces and any multibyte characters") {
+					t.Fatalf("expected a hint about counting bytes, got stderr: %s", stderr)
 				}
 				if len(verifyCommands) != 0 {
 					t.Fatal("sent VERIFY with an overlength PIN")
