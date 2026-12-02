@@ -1204,8 +1204,17 @@ func (s *MutationService) MGMRotate(ctx context.Context, request MGMRotateReques
 	if err != nil {
 		return Response{}, err
 	}
+	if err := target.Session.ValidateManagementCredentials(); err != nil {
+		return Response{}, UsageError("current management key: "+err.Error(), "check the key and --alg")
+	}
 	newKey, err := resolver.ResolveManagementKey(request.NewKey)
 	if err != nil {
+		return Response{}, err
+	}
+	if err := piv.ValidateManagementKey(request.NewAlgorithm, newKey); err != nil {
+		return Response{}, UsageError("new management key: "+err.Error(), "check the key and --new-alg")
+	}
+	if err := adaptersadmin.PreflightManagementKeyChange(ctx, target.Runtime, request.NewAlgorithm, newKey, request.RequireTouch); err != nil {
 		return Response{}, err
 	}
 	plan := s.planner.Build(
@@ -1225,6 +1234,10 @@ func (s *MutationService) MGMRotate(ctx context.Context, request MGMRotateReques
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		return adaptersadmin.ChangeManagementKeyWithTouch(runtime, request.NewAlgorithm, newKey, request.RequireTouch)
 	}); err != nil {
+		var endErr *piv.TransactionEndError
+		if errors.As(err, &endErr) && endErr.CallbackSucceeded {
+			err = &adapters.ManagementKeyMutationError{Stage: "transaction cleanup", Verified: true, Err: err}
+		}
 		return Response{}, err
 	}
 	response = Response{Command: "mgm-rotate", Target: target.Summary, Result: MutationResult{Action: "mgm-rotate", Changed: true, Algorithm: request.NewAlgorithmName}}

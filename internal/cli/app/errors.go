@@ -77,6 +77,22 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.As(err, &cliErr) {
 		return cliErr
 	}
+	var managementMutation *adapters.ManagementKeyMutationError
+	if errors.As(err, &managementMutation) {
+		message := fmt.Sprintf("management key may have changed (%s failed)", managementMutation.Stage)
+		if managementMutation.Verified {
+			message = "management key changed and was verified before card transaction cleanup failed"
+		}
+		return newCLIError("partial-failure", message, "check management key status and confirm which credential is active before retrying rotation", 7, err)
+	}
+	switch {
+	case errors.Is(err, safenet.ErrManagementKeyRotationRequiresAES128):
+		return UnsupportedError(err.Error(), "use --new-alg aes128 with a 16-byte new key", err)
+	case errors.Is(err, yubikey.ErrAESManagementKeyRequiresNewerFirmware):
+		return UnsupportedError(err.Error(), "use --new-alg 3des with a 24-byte new key if 3DES is permitted, or select a YubiKey with firmware 5.4.2 or later", err)
+	case errors.Is(err, adapters.ErrManagementKeyChangeUnsupported):
+		return UnsupportedError(err.Error(), "run piv info --sections capabilities to check the selected adapter", err)
+	}
 	var confirmed *ConfirmedMutationError
 	if errors.As(err, &confirmed) {
 		return newCLIError("partial-failure", confirmed.Error(), "inspect the slot before running another mutation", 7, err)

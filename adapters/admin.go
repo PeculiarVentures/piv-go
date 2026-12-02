@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -63,6 +64,34 @@ type ManagementKeyTouchAdapter interface {
 	// requireTouch is true.
 	ChangeManagementKeyWithTouch(session *Session, newAlgorithm byte, newKey []byte, requireTouch bool) error
 }
+
+// ErrManagementKeyChangeUnsupported reports an unsupported rotation policy.
+var ErrManagementKeyChangeUnsupported = errors.New("management key rotation is not supported")
+
+// ManagementKeyChangeValidator checks adapter policy for an explicit new
+// management key before confirmation or a dry run. It may read the card, but
+// must not authenticate or mutate it.
+type ManagementKeyChangeValidator interface {
+	ValidateManagementKeyChange(ctx context.Context, session *Session, algorithm byte, key []byte) error
+}
+
+// ManagementKeyMutationError reports a failure after a management key write
+// took effect or may have taken effect. Verified reports that the new key was
+// accepted before transaction cleanup failed.
+type ManagementKeyMutationError struct {
+	Stage    string
+	Verified bool
+	Err      error
+}
+
+func (e *ManagementKeyMutationError) Error() string {
+	if e.Verified {
+		return fmt.Sprintf("management key changed and verified before %s failed: %v", e.Stage, e.Err)
+	}
+	return fmt.Sprintf("management key may have changed (%s failed): %v", e.Stage, e.Err)
+}
+
+func (e *ManagementKeyMutationError) Unwrap() error { return e.Err }
 
 // ManagementKeyAlgorithmAdapter resolves the algorithm used for ambiguous
 // management key encodings such as 24-byte YubiKey management keys.

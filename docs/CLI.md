@@ -72,7 +72,7 @@ Use credentialed operations safely:
 
 ```sh
 piv pin verify --reader "YubiKey 5C NFC"
-piv mgm rotate --reader "YubiKey 5C NFC" --dry-run
+piv mgm rotate --reader "YubiKey 5C NFC" --new-alg aes128 --dry-run
 piv setup reset --reader "YubiKey 5C NFC" --dry-run
 ```
 
@@ -126,8 +126,26 @@ error.
 YubiKey slot policies: `key generate` and `key import` accept
 `--pin-policy never|once|always` and `--touch-policy never|always|cached`
 (default omits the policy tags, so the device applies its own defaults instead
-of preserving the slot's previous policies). `mgm rotate` accepts `--touch`
-to require touch confirmation for management operations.
+of preserving the slot's previous policies).
+
+### Management key rotation
+
+`mgm rotate` validates the new key and `--new-alg` before showing a dry-run
+plan or asking for confirmation. The key lengths are 16 bytes for `aes128`,
+24 bytes for `aes192` and `3des`, and 32 bytes for `aes256`.
+
+- SafeNet requires `--new-alg aes128` with a 16-byte new key. An existing
+  3DES, AES-192, or AES-256 key can still authenticate if the token supports
+  it. Use `--alg` to specify the current key's algorithm.
+- YubiKey requires firmware 5.4.2 or later for AES management keys. Use
+  `--touch` to require touch confirmation for management operations on
+  compatible models.
+  [Yubico command documentation](https://docs.yubico.com/yesdk/yubikey-api/Yubico.YubiKey.Piv.Commands.SetManagementKeyCommand.html)
+
+`partial-failure` (exit code 7) means the write may have changed the card or
+the CLI verified the new key and then failed to close the card transaction.
+Check the management key status and confirm which credential is active before
+retrying rotation.
 
 ## YubiKey 6 preview algorithms (pqc-v1)
 

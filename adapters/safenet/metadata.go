@@ -5,12 +5,41 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// ErrManagementKeyRotationRequiresAES128 reports that SafeNet accepts only
+// AES-128 as the new management key algorithm.
+var ErrManagementKeyRotationRequiresAES128 = fmt.Errorf("%w: SafeNet requires AES-128 for the new key", adapters.ErrManagementKeyChangeUnsupported)
+
+// ValidateManagementKeyChange checks the SafeNet policy for the new key.
+func (a *Adapter) ValidateManagementKeyChange(_ context.Context, _ *adapters.Session, algorithm byte, key []byte) error {
+	return validateManagementKeyChange(algorithm, key)
+}
+
+func validateManagementKeyChange(algorithm byte, key []byte) error {
+	if err := piv.ValidateManagementKey(algorithm, key); err != nil {
+		return fmt.Errorf("new management key: %w", err)
+	}
+	if algorithm != piv.AlgAES128 {
+		return ErrManagementKeyRotationRequiresAES128
+	}
+	return nil
+}
+
 // ChangeManagementKey writes the SafeNet admin FF840B object after mutual authentication.
 func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) error {
+	if err := validateManagementKeyChange(newAlgorithm, newKey); err != nil {
+		return err
+	}
+	if err := requireSessionClient(session); err != nil {
+		return err
+	}
+	if err := session.ValidateManagementCredentials(); err != nil {
+		return fmt.Errorf("current management key: %w", err)
+	}
 	if err := selectAdminApplet(session.Client); err != nil {
 		return err
 	}
@@ -20,14 +49,20 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	if err := readManagementMetadata(session.Client); err != nil {
 		return err
 	}
-	if err := session.AuthenticateManagementKey(a); err != nil {
+	// Current-key inference updates its session. Publish new credentials to
+	// the caller's session only after the write has been verified.
+	if err := session.Clone().AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate current management key: %w", err)
 	}
 	if err := session.Client.PutData(0xFF840B, buildManagementKeyObject(newAlgorithm, newKey)); err != nil {
-		return fmt.Errorf("store SafeNet management key object: %w", err)
+		cause := fmt.Errorf("store SafeNet management key object: %w", err)
+		if internalutil.CardWriteMayHaveChanged(err) {
+			return &adapters.ManagementKeyMutationError{Stage: "write", Err: cause}
+		}
+		return cause
 	}
 	if err := session.Client.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
-		return fmt.Errorf("verify new management key: %w", err)
+		return &adapters.ManagementKeyMutationError{Stage: "verification", Err: err}
 	}
 	session.ManagementAlgorithm = newAlgorithm
 	session.ManagementKey = append([]byte(nil), newKey...)

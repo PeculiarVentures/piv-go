@@ -385,6 +385,7 @@ func TestYubiKeyAdapterChangeManagementKeyUsesVendorCommand(t *testing.T) {
 	newKey := []byte{0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x04, 0x04, 0x04, 0x05, 0x05, 0x05, 0x05, 0x06, 0x06, 0x06, 0x06}
 
 	mock := emulator.NewCard()
+	mock.SetSuccessResponse(yubiKeyInsGetVersion, []byte{5, 7, 0})
 	mock.SetSuccessResponse(0xF7, encodeManagementMetadataTLV(piv.AlgAES192, true, 0x01))
 	mock.EnqueueResponse(0x87, challengeResp, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0x87, nil, uint16(iso7816.SwSuccess))
@@ -434,6 +435,7 @@ func TestYubiKeyAdapterChangeManagementKeyIncludesObserverComments(t *testing.T)
 	newKey := []byte{0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x04, 0x04, 0x04, 0x05, 0x05, 0x05, 0x05, 0x06, 0x06, 0x06, 0x06}
 
 	mock := emulator.NewCard()
+	mock.SetSuccessResponse(yubiKeyInsGetVersion, []byte{5, 7, 0})
 	mock.SetSuccessResponse(0xF7, encodeManagementMetadataTLV(piv.AlgAES192, true, 0x01))
 	mock.EnqueueResponse(0x87, challengeResp, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0x87, nil, uint16(iso7816.SwSuccess))
