@@ -210,9 +210,11 @@ lacks native key metadata, generation can still be acknowledged as
 is a one-shot operation because later reads cannot establish the current
 private-key identity. When private-key state is unknown, the command requires
 a readable certificate key or public-key template. That evidence can outlive
-the private key, so the plan warns that replacement may also populate an
-empty slot. After a partial replacement or a one-shot result, inspect the
-slot before explicitly reprovisioning it.
+the private key. The `--dry-run` plan and interactive confirmation warn
+that replacement may populate an empty slot. Since `--yes` skips interactive
+confirmation, review the `--dry-run` plan before using it. After a partial
+replacement or a one-shot result, inspect the slot before explicitly
+reprovisioning it.
 
 Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
