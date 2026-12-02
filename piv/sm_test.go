@@ -2,6 +2,7 @@ package piv
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/x509"
 	"encoding/hex"
@@ -98,6 +99,81 @@ func (tr transcript) options(t *testing.T) SecureMessagingOptions {
 		t.Fatal(err)
 	}
 	return SecureMessagingOptions{Roots: roots, CurrentTime: at, EphemeralKey: eph, HostID: hostID}
+}
+
+func TestSecureMessagingClientKeepsTransactionScope(t *testing.T) {
+	tr := loadTranscript(t)
+	card := &replayCard{t: t, tr: tr}
+	ctx := context.Background()
+	client := NewClient(card)
+	var secure *Client
+	if err := client.WithTransaction(ctx, func(scoped *Client) error {
+		if err := scoped.Select(); err != nil {
+			return err
+		}
+		var err error
+		if secure, err = scoped.OpenSecureMessaging(tr.options(t)); err != nil {
+			return err
+		}
+		if !secure.InTransaction() {
+			t.Fatal("secure client lost the active scope")
+		}
+		return secure.WithTransaction(ctx, func(nested *Client) error {
+			return nested.VerifyPairingCode(tr.PairingCode)
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if secure.InTransaction() {
+		t.Fatal("secure client still active after the transaction")
+	}
+	if err := secure.VerifyPIN(tr.PIN); !errors.Is(err, errTransactionEnded) {
+		t.Fatalf("expired secure client accepted APDU: %v", err)
+	}
+}
+
+func TestTransactionSelectKeepsPreviouslyOpenedSecureMessaging(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		logged bool
+	}{{"legacy client", false}, {"logged legacy client", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := loadTranscript(t)
+			card := &replayCard{t: t, tr: tr}
+			if err := NewClient(card).Select(); err != nil {
+				t.Fatal(err)
+			}
+			channel, err := OpenSecureMessaging(card, tr.options(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var transport Card = channel
+			if tc.logged {
+				transport = WithAPDULogger(transport, NewWriterAPDULogger(nil, nil))
+			}
+			client := NewClient(transport)
+			ctx := context.Background()
+			err = client.WithTransaction(ctx, func(scoped *Client) error {
+				if err := scoped.SelectForTransaction(); err != nil {
+					return err
+				}
+				return scoped.VerifyPairingCode(tr.PairingCode)
+			})
+			if err != nil {
+				t.Fatalf("managed transaction on legacy SM client: %v", err)
+			}
+			if err := client.Select(); err == nil || !strings.Contains(err.Error(), "SELECT ends secure messaging") {
+				t.Fatalf("explicit SELECT behavior changed: %v", err)
+			}
+			if err := channel.Close(); err != nil {
+				t.Fatal(err)
+			}
+			err = client.WithTransaction(ctx, (*Client).SelectForTransaction)
+			if !errors.Is(err, ErrSecureMessagingClosed) {
+				t.Fatalf("closed secure channel was accepted: %v", err)
+			}
+		})
+	}
 }
 
 func TestSecureMessagingReplaysAgainstGoodpiv(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -126,6 +127,54 @@ func TestYubiKeyAdapterPUKStatus6A88(t *testing.T) {
 	}
 	if status.RetriesLeft != -1 {
 		t.Fatalf("expected unknown retries (-1), got %d", status.RetriesLeft)
+	}
+}
+
+func TestManagedAuthenticationDoesNotHideManagementMetadataFailures(t *testing.T) {
+	transportErr := errors.New("management metadata transport failed")
+	for _, tc := range []struct {
+		name string
+		data []byte
+		sw   uint16
+		err  error
+		want error
+	}{
+		{name: "unsupported metadata falls back", sw: iso7816.SwInsNotSupported},
+		{name: "missing algorithm", sw: iso7816.SwSuccess, want: piv.ErrMalformedPublicObject},
+		{name: "malformed TLV", data: []byte{1, 2, piv.Alg3DES}, sw: iso7816.SwSuccess, want: piv.ErrMalformedPublicObject},
+		{name: "authorization failure", sw: iso7816.SwSecurityNotSatisfied, want: iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+		{name: "transport failure", err: transportErr, want: transportErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.RegisterPrefixHandler([]byte{0x00, 0xF7, 0x00, byte(piv.SlotManagement)}, func(card *emulator.Card, raw []byte) ([]byte, error) {
+				if !card.InTransaction {
+					t.Errorf("management metadata was read outside the mutation transaction: %X", raw)
+				}
+				if tc.err != nil {
+					return nil, tc.err
+				}
+				return emulator.BuildResponse(tc.data, tc.sw), nil
+			})
+			card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+			card.SetSuccessResponse(0xDB, nil)
+			card.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, yubiKeyTestPoint(t))))
+			enqueueManagementAuth(card)
+			session := newYubiKeyPolicySession(card)
+			session.ManagementAlgorithm = 0
+			_, err := NewAdapter().GenerateKey(session, piv.SlotSignature, piv.AlgECCP256, 0, 0)
+			if tc.want == nil {
+				auth := findCommand(card, 0x87)
+				if err != nil || len(auth) < 4 || auth[2] != piv.Alg3DES {
+					t.Fatalf("expected legacy 3DES authentication, got %X, error %v", auth, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
+			}
+			requireNoKeyMutation(t, card)
+		})
 	}
 }
 

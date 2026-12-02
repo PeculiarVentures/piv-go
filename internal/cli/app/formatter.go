@@ -198,6 +198,9 @@ func (f *Formatter) renderSlotTable(writer io.Writer, slots []SlotView) {
 		if slot.PublicKeySource != "" {
 			publicKey, source = slot.KeyAlgorithm, string(slot.PublicKeySource)
 		}
+		if slot.PublicKeyRecovered {
+			source += " (recovered from certificate)"
+		}
 		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", slot.Name, slot.Hex, key, publicKey, source, cert)
 	}
 	_ = table.Flush()

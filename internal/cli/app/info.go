@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/base64"
 	"errors"
 	"math/big"
@@ -110,7 +111,7 @@ func (s *InfoService) Info(ctx context.Context, request InfoRequest) (response R
 
 	var slots []SlotView
 	if sections["slots"] || sections["summary"] {
-		slots, err = describePrimarySlots(target.Runtime)
+		slots, err = describePrimarySlots(ctx, target)
 		if err != nil {
 			return Response{}, err
 		}
@@ -120,7 +121,7 @@ func (s *InfoService) Info(ctx context.Context, request InfoRequest) (response R
 	}
 
 	if sections["capabilities"] {
-		result.Capabilities = buildCapabilityViews(capabilityReport)
+		result.Capabilities = buildCapabilityViews(capabilityReport, target.Runtime.Adapter)
 	}
 
 	if sections["credentials"] {
@@ -178,7 +179,7 @@ func (s *InfoService) SlotList(ctx context.Context, global GlobalOptions) (respo
 		_ = target.Close()
 	}()
 
-	slots, err := describePrimarySlots(target.Runtime)
+	slots, err := describePrimarySlots(ctx, target)
 	if err != nil {
 		return Response{}, err
 	}
@@ -209,7 +210,7 @@ func (s *InfoService) SlotShow(ctx context.Context, request SlotRequest) (respon
 		_ = target.Close()
 	}()
 
-	slot, err := describeSlot(target.Runtime, request.Slot)
+	slot, err := describeSelectedSlot(ctx, target, request.Slot)
 	if err != nil {
 		return Response{}, err
 	}
@@ -240,9 +241,17 @@ func (s *InfoService) CertExport(ctx context.Context, request ExportRequest) (re
 		_ = target.Close()
 	}()
 
-	certData, err := readCertificate(target.Runtime, request.Slot)
+	var certData []byte
+	err = target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		certData, err = readCertificate(runtime, request.Slot)
+		return err
+	})
 	if err != nil {
-		return Response{}, NotFoundError("the requested certificate is not present", "inspect slot state with piv slot show <slot>", err)
+		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
+			return Response{}, NotFoundError("the requested certificate is not present", "inspect slot state with piv slot show <slot>", err)
+		}
+		return Response{}, err
 	}
 	format := request.Format
 	if format == "" {
@@ -301,9 +310,17 @@ func (s *InfoService) KeyPublic(ctx context.Context, request ExportRequest) (res
 		_ = target.Close()
 	}()
 
-	publicKey, err := readPublicKey(target.Runtime, request.Slot)
+	var publicKey crypto.PublicKey
+	err = target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+		var err error
+		publicKey, err = readPublicKey(runtime, request.Slot)
+		return err
+	})
 	if err != nil {
-		return Response{}, NotFoundError("the requested public key is not present", "inspect slot state with piv slot show <slot>", err)
+		if errors.Is(err, piv.ErrPublicKeyNotFound) || iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
+			return Response{}, NotFoundError("the requested public key is not present", "inspect slot state with piv slot show <slot>", err)
+		}
+		return Response{}, err
 	}
 	format := request.Format
 	if format == "" {
@@ -661,9 +678,13 @@ func normalizeInfoSections(sections []string) (map[string]bool, error) {
 	return resolved, nil
 }
 
-func buildCapabilityViews(report adapters.CapabilityReport) []CapabilityView {
+func buildCapabilityViews(report adapters.CapabilityReport, adapter adapters.Adapter) []CapabilityView {
 	result := make([]CapabilityView, 0, len(report.Items))
 	for _, item := range report.Items {
+		if item.ID == adapters.CapabilityGenerateKey && checkKeyGenerationCapability(adapter, piv.PinPolicyDefault, piv.TouchPolicyDefault) != nil {
+			item.Support = adapters.CapabilityUnsupported
+			item.Notes = "Managed generation requires an adapter that supports the selected token model"
+		}
 		result = append(result, CapabilityView{ID: string(item.ID), Label: item.Label, Support: string(item.Support), Notes: item.Notes})
 	}
 	return result

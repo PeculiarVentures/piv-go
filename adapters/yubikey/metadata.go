@@ -21,9 +21,15 @@ func (a *Adapter) ManagementKeyAlgorithm(session *adapters.Session, key []byte) 
 	case 24:
 		session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "reading YubiKey management metadata for 24-byte key")
 		metadata, err := readManagementKeyMetadata(session.Client)
-		if err != nil || metadata.Algorithm == 0 {
-			session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "falling back to 3DES for 24-byte key")
+		if isMetadataUnsupported(err) {
+			session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "GET METADATA is unsupported; using 3DES for 24-byte key")
 			return piv.Alg3DES, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("yubikey: read management key algorithm: %w", err)
+		}
+		if metadata.Algorithm != piv.Alg3DES && metadata.Algorithm != piv.AlgAES192 {
+			return 0, fmt.Errorf("yubikey: 24-byte management key does not match algorithm 0x%02X", metadata.Algorithm)
 		}
 		session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "resolved management key algorithm 0x%02X from metadata", metadata.Algorithm)
 		return metadata.Algorithm, nil
@@ -109,11 +115,15 @@ func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
 	}
 	tlvs, err := iso7816.ParseAllTLV(resp.Data)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("yubikey: parse metadata: %w: %w", piv.ErrMalformedPublicObject, err)
 	}
 	values := make(map[uint][]byte, len(tlvs))
 	for _, tlv := range tlvs {
-		values[tlv.Tag] = append([]byte(nil), tlv.Value...)
+		if _, duplicate := values[tlv.Tag]; duplicate && tlv.Tag >= yubiKeyMetadataTagAlgorithm && tlv.Tag <= yubiKeyMetadataTagRetries {
+			return nil, fmt.Errorf("yubikey: duplicate metadata tag 0x%02X: %w", tlv.Tag, piv.ErrMalformedPublicObject)
+		}
+		// ParseAllTLV already owns a copy of each value.
+		values[tlv.Tag] = tlv.Value
 	}
 	return values, nil
 }
@@ -144,16 +154,27 @@ func readManagementKeyMetadata(client *piv.Client) (yubiKeyManagementMetadata, e
 	if err != nil {
 		return yubiKeyManagementMetadata{}, err
 	}
-	policy := values[yubiKeyMetadataTagPolicy]
-	metadata := yubiKeyManagementMetadata{
-		Algorithm:    piv.Alg3DES,
-		DefaultValue: len(values[yubiKeyMetadataTagIsDefault]) > 0 && values[yubiKeyMetadataTagIsDefault][0] != 0x00,
+	algorithm := values[yubiKeyMetadataTagAlgorithm]
+	if len(algorithm) != 1 {
+		return yubiKeyManagementMetadata{}, fmt.Errorf("yubikey: incomplete management key metadata: %w", piv.ErrMalformedPublicObject)
 	}
-	if algorithm := values[yubiKeyMetadataTagAlgorithm]; len(algorithm) > 0 {
-		metadata.Algorithm = algorithm[0]
+	switch algorithm[0] {
+	case piv.Alg3DES, piv.AlgAES128, piv.AlgAES192, piv.AlgAES256:
+	default:
+		return yubiKeyManagementMetadata{}, fmt.Errorf("yubikey: unknown management key algorithm 0x%02X: %w", algorithm[0], piv.ErrMalformedPublicObject)
 	}
-	if len(policy) > 1 {
+	metadata := yubiKeyManagementMetadata{Algorithm: algorithm[0]}
+	if policy, ok := values[yubiKeyMetadataTagPolicy]; ok {
+		if len(policy) != 2 {
+			return yubiKeyManagementMetadata{}, fmt.Errorf("yubikey: invalid management key policy: %w", piv.ErrMalformedPublicObject)
+		}
 		metadata.TouchPolicy = policy[1]
+	}
+	if defaultValue, ok := values[yubiKeyMetadataTagIsDefault]; ok {
+		if len(defaultValue) != 1 || defaultValue[0] > 1 {
+			return yubiKeyManagementMetadata{}, fmt.Errorf("yubikey: invalid management key default flag: %w", piv.ErrMalformedPublicObject)
+		}
+		metadata.DefaultValue = defaultValue[0] != 0
 	}
 	return metadata, nil
 }
@@ -192,12 +213,15 @@ func readSlotMetadata(client *piv.Client, slot piv.Slot) (yubiKeySlotMetadata, e
 	}
 	algorithm := values[yubiKeyMetadataTagAlgorithm]
 	policy := values[yubiKeyMetadataTagPolicy]
-	publicKeyEncoded := values[yubiKeyMetadataTagPublicKey]
-	if len(algorithm) == 0 || len(policy) < 2 {
-		return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: incomplete slot metadata")
+	publicKeyEncoded, hasPublicKey := values[yubiKeyMetadataTagPublicKey]
+	if len(algorithm) != 1 || len(policy) != 2 {
+		return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: incomplete slot metadata: %w", piv.ErrMalformedPublicObject)
 	}
 	var publicKey any
-	if len(publicKeyEncoded) > 0 {
+	if hasPublicKey {
+		if len(publicKeyEncoded) == 0 {
+			return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: empty slot metadata public key: %w", piv.ErrMalformedPublicObject)
+		}
 		publicKey, err = piv.ParsePublicKeyObject(iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, publicKeyEncoded)))
 		if err != nil {
 			return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: parse slot public key: %w", err)
@@ -209,6 +233,14 @@ func readSlotMetadata(client *piv.Client, slot piv.Slot) (yubiKeySlotMetadata, e
 			if algorithm[0] == piv.AlgEd25519 || algorithm[0] == piv.AlgX25519 {
 				opaque.Algorithm = algorithm[0]
 			}
+		}
+		actualAlgorithm, err := piv.PublicKeyAlgorithm(publicKey)
+		if err != nil {
+			return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: metadata public key does not match algorithm: %w: %w", piv.ErrMalformedPublicObject, err)
+		}
+		if actualAlgorithm != algorithm[0] {
+			return yubiKeySlotMetadata{}, fmt.Errorf("yubikey: metadata public key does not match algorithm %02X (got %02X): %w",
+				algorithm[0], actualAlgorithm, piv.ErrMalformedPublicObject)
 		}
 	}
 

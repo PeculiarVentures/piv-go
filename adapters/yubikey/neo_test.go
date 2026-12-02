@@ -27,6 +27,7 @@ func TestNEOImportRSA2048UsesChainedShortAPDUs(t *testing.T) {
 		t.Fatalf("generate key: %v", err)
 	}
 	mock := emulator.NewCard()
+	mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
 	enqueueManagementAuth(mock)
 	mock.SetSuccessResponse(InsImportKey, nil)
 	mock.SetSuccessResponse(0xDB, nil)
@@ -81,6 +82,9 @@ func TestNEOImportRSA2048UsesChainedShortAPDUs(t *testing.T) {
 			t.Fatalf("parse PUT DATA: %v", err)
 		}
 		putPayload = append(putPayload, parsed.Data...)
+		if parsed.Cla != 0x10 && len(putPayload) < 20 {
+			putPayload = nil
+		}
 	}
 	if putPayload == nil {
 		t.Fatal("expected PUT DATA storing the imported public key")
@@ -95,7 +99,12 @@ func TestNEOImportRSA2048UsesChainedShortAPDUs(t *testing.T) {
 	}
 	stored := iso7816.EncodeTLV(0x53, object.Value)
 	readBack := emulator.NewCard()
-	readBack.SetSuccessResponse(0xCB, stored)
+	readBack.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	tag, err := PublicKeyObjectID(piv.SlotSignature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setYubiKeyDataResponse(readBack, tag, stored, iso7816.SwSuccess)
 	got, err := NewAdapter().ReadPublicKey(newYubiKeyPolicySession(readBack), piv.SlotSignature)
 	if err != nil {
 		t.Fatalf("ReadPublicKey() without metadata error = %v", err)
@@ -109,6 +118,25 @@ func TestNEOImportRSA2048UsesChainedShortAPDUs(t *testing.T) {
 // TestNEOReadPublicKeyFallsBackToCertificate covers F2a: without metadata,
 // a slot object holding a certificate (no 7F49 template) serves the key
 // from the certificate.
+func TestYubiKey4AllowsRSAImportOnRestrictedGenerationFirmware(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0xFD, []byte{4, 2, 8})
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	enqueueManagementAuth(card)
+	card.SetSuccessResponse(InsImportKey, nil)
+	card.SetSuccessResponse(0xDB, nil)
+	if err := NewAdapter().ImportKey(newYubiKeyPolicySession(card), piv.SlotSignature, piv.AlgRSA2048, privateKey, 0, 0); err != nil {
+		t.Fatalf("RSA import on 4.2.8: %v", err)
+	}
+	if findCommand(card, InsImportKey) == nil {
+		t.Fatal("import did not reach the card")
+	}
+}
+
 func TestNEOReadPublicKeyFallsBackToCertificate(t *testing.T) {
 	certDER := mustCreateYubiKeyTestCertificate(t)
 	certObj := iso7816.EncodeTLV(0x53, append(
@@ -116,7 +144,7 @@ func TestNEOReadPublicKeyFallsBackToCertificate(t *testing.T) {
 		append(iso7816.EncodeTLV(0x71, []byte{0x00}), iso7816.EncodeTLV(0xFE, nil)...)...,
 	))
 	mock := emulator.NewCard()
-	mock.SetSuccessResponse(0xCB, certObj)
+	setYubiKeySlotObjectResponse(t, mock, piv.SlotSignature, certObj)
 
 	trace := adapters.NewTraceCollector(adapters.TraceModeAdapterOnly)
 	session := newYubiKeyPolicySession(mock)

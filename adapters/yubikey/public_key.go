@@ -1,0 +1,156 @@
+package yubikey
+
+import (
+	"crypto"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/PeculiarVentures/piv-go/adapters"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
+)
+
+// PublicKeyObjectID is a piv-go convention in Yubico's documented undefined
+// object namespace (5FFF82..5FFF95 and 5FFF9A..5FFF9E). It is not a NIST object
+// assignment. Only marked piv-go records can be replaced.
+func PublicKeyObjectID(slot piv.Slot) (uint, error) {
+	if _, err := piv.ObjectIDForSlot(slot); err != nil {
+		return 0, err
+	}
+	return 0x5FFF00 | uint(slot), nil
+}
+
+func mutationError(slot piv.Slot, operation, stage string, keyChanged bool, err error) error {
+	return &adapters.SlotMutationError{Slot: slot, Operation: operation, Stage: stage, PrivateKeyMayHaveChanged: keyChanged, Err: err}
+}
+
+func publicWriteError(slot piv.Slot, operation, stage string, priorMutation, keyChanged bool, err error) error {
+	if priorMutation || internalutil.CardWriteMayHaveChanged(err) {
+		return mutationError(slot, operation, stage, keyChanged, err)
+	}
+	return fmt.Errorf("yubikey: %s slot %s at %s: %w", operation, slot, stage, err)
+}
+
+// legacyStorage permits the nonstandard certificate-slot convention only on
+// positively identified NEO/4 applets. Other failures must not trigger fallback.
+func legacyStorage(client *piv.Client, err error) bool {
+	if !iso7816.IsStatus(err, iso7816.SwFileNotFound) && !iso7816.IsStatus(err, iso7816.SwWrongData) {
+		return false
+	}
+	version, versionErr := readVersion(client)
+	return versionErr == nil && (strings.HasPrefix(version, "1.") || strings.HasPrefix(version, "3.") || strings.HasPrefix(version, "4."))
+}
+
+type replacementPublicStorage struct {
+	tag           uint
+	checkMetadata bool
+	unavailable   error
+}
+
+func isStandaloneUnsupported(err error) bool {
+	return iso7816.IsStatus(err, iso7816.SwWrongData) || isMetadataUnsupported(err)
+}
+
+// inspectStandaloneStorage checks ownership without writing to a tag that
+// other applications may also use. A successful, nonempty read must parse as a
+// complete managed record before any caller may overwrite it.
+func inspectStandaloneStorage(client *piv.Client, tag uint) (owned bool, unavailable error, err error) {
+	data, err := client.GetData(tag)
+	switch {
+	case isNotFound(err):
+		return false, nil, nil
+	case isStandaloneUnsupported(err):
+		return false, err, nil
+	case err != nil:
+		return false, nil, err
+	}
+	_, err = piv.ParseManagedPublicKeyObject(data)
+	if errors.Is(err, piv.ErrPublicKeyNotFound) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("yubikey: standalone public key object %06X cannot be replaced: %w", tag, err)
+	}
+	return true, nil, nil
+}
+
+func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot, operation string) (replacementPublicStorage, error) {
+	var storage replacementPublicStorage
+	tag, err := PublicKeyObjectID(slot)
+	if err != nil {
+		return storage, err
+	}
+	owned, unavailable, err := inspectStandaloneStorage(session.Client, tag)
+	if err != nil {
+		return storage, fmt.Errorf("%s slot %s: inspect standalone public key storage: %w", operation, slot, err)
+	}
+	metadata, metaErr := readSlotMetadata(session.Client, slot)
+	empty := isNotFound(metaErr)
+	if metaErr != nil && !empty && !isMetadataUnsupported(metaErr) {
+		return storage, fmt.Errorf("%s slot %s: read slot metadata: %w", operation, slot, metaErr)
+	}
+	checkMetadata := metaErr == nil || empty
+	// When the old key lacks public metadata, qualify backup storage before
+	// replacement even though the new key may expose its public component.
+	qualifyFallback := metadata.PublicKey == nil && !empty
+	if qualifyFallback && unavailable != nil {
+		if !legacyStorage(session.Client, unavailable) {
+			return storage, fmt.Errorf("%s slot %s: standalone public key storage unavailable: %w", operation, slot, unavailable)
+		}
+		tag, unavailable = 0, nil
+	}
+	if err := session.AuthenticateManagementKey(a); err != nil {
+		return storage, fmt.Errorf("authenticate management key: %w", err)
+	}
+	// Invalidate existing public evidence before replacing the private key,
+	// so an ambiguous private command response cannot leave a stale copy.
+	if owned || qualifyFallback && tag != 0 {
+		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			if owned || !legacyStorage(session.Client, err) {
+				return storage, mutationError(slot, operation, "qualify and clear public storage", false, err)
+			}
+			tag = 0
+		}
+	}
+	if err := session.Client.DeleteCertificate(slot); err != nil {
+		return storage, mutationError(slot, operation, "clear previous certificate", false, err)
+	}
+	return replacementPublicStorage{tag: tag, checkMetadata: checkMetadata, unavailable: unavailable}, nil
+}
+
+func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {
+	if s.checkMetadata {
+		metadata, err := readSlotMetadata(client, slot)
+		if err != nil {
+			return err
+		}
+		if metadata.Algorithm != algorithm {
+			return piv.ErrPublicKeyConflict
+		}
+		if metadata.PublicKey != nil {
+			if !piv.PublicKeysEqual(metadata.PublicKey, key) {
+				return piv.ErrPublicKeyConflict
+			}
+			return nil
+		}
+		// The replacement can expose its algorithm without a public key.
+		// The preflight has already checked the fallback location.
+		if s.unavailable != nil {
+			return fmt.Errorf("yubikey: metadata omitted the public key and standalone storage is unavailable: %w", s.unavailable)
+		}
+	}
+	return storePublicKey(client, s.tag, slot, algorithm, key)
+}
+
+func storePublicKey(client *piv.Client, tag uint, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {
+	if tag == 0 {
+		return client.StoreGeneratedPublicKey(slot, algorithm, key)
+	}
+	data, err := piv.EncodePublicKeyObject(algorithm, key)
+	if err != nil {
+		return err
+	}
+	return client.PutData(tag, data)
+}

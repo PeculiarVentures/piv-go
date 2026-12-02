@@ -2,18 +2,21 @@ package piv
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
 // Client provides high-level PIV operations on a smart card.
 type Client struct {
-	card Card
+	card            Card
+	transactionGate chan struct{}
+	transaction     *atomic.Bool
 }
 
 // NewClient creates a new PIV Client using the provided card transport.
 func NewClient(card Card) *Client {
-	return &Client{card: card}
+	return &Client{card: card, transactionGate: make(chan struct{}, 1)}
 }
 
 // Select sends the SELECT command to activate the PIV application on the card.
@@ -380,6 +383,15 @@ func (c *Client) Decapsulate(algorithm byte, slot Slot, ciphertext []byte) ([]by
 }
 
 func (c *Client) sendCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
+	if c == nil || c.card == nil {
+		return nil, fmt.Errorf("piv: card transport is required")
+	}
+	if c.transaction == nil {
+		c.transactionGate <- struct{}{}
+		defer func() { <-c.transactionGate }()
+	} else if !c.InTransaction() {
+		return nil, errTransactionEnded
+	}
 	raw, err := c.card.Transmit(cmd.Bytes())
 	if err != nil {
 		return nil, err

@@ -1,0 +1,433 @@
+# Managed slot public keys
+
+Use the YubiKey and SafeNet adapters for managed key generation, import and
+certificate operations. The low-level `piv.Client` methods remain raw command
+primitives; they do not perform the adapter lifecycle or select vendor storage.
+
+## Data model and interoperability
+
+Appendix A of SP 800-73-5 Part 1 defines the ordinary certificate object fields
+`70` (certificate), `71` (CertInfo), and `FE` (error detection code) in tables
+11 and 16–18. Tables 21–40 retain optional `72` (MSCUID) for historic
+retired key-management certificates. [NIST SP 800-73-5 Part 1, Appendix A](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt1-5.pdf)
+
+[Part 2](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf),
+section 3.3.2, table 12, defines `7F49` as the public-key response template for GENERATE
+ASYMMETRIC KEY PAIR. It is not an extra certificate-object field. Neither part
+assigns a general standalone managed-public-key object.
+
+Installed certificates use `53 { 70 <DER> 71 01 00 FE 00 }`. No public template
+is added to them. Certificate removal clears that object after preserving the
+public component elsewhere, except for the explicit legacy convention below.
+Reads tolerate legacy MSCUID fields and existing legacy templates. CertInfo `00` is
+uncompressed; `01` uses standard GZIP. Managed adapters decode GZIP with a 64 KiB maximum
+output size before X.509 parsing and return DER for certificate export. Corrupt
+streams, oversized output and reserved CertInfo encodings remain errors. Inspection
+retains original tag-70 bytes in `CertRaw`, independently of decoded `CertDER`.
+The low-level `ParseCertificateObject` and `Client.GetCertificate` retain their
+raw-payload contract; `ParseCertificateObjectDER` explicitly requests decoding.
+
+| Device path | Standalone public representation | Qualification and limitations |
+| --- | --- | --- |
+| YubiKey requiring standalone public storage | `5FFF00 OR slot`, e.g. `5FFF9C`; `53 { 80 01 <algorithm> 81 <piv-go:public-key:1> 7F49 <template> }` | Version-marked piv-go convention in Yubico's documented undefined-object namespace; not a NIST assignment. Read before writing; only missing/empty objects or recognized managed records may be changed. |
+| YubiKey with authoritative native public metadata | Native GET METADATA | Preferred without allocating a duplicate standalone record. The new metadata public key is checked after generation/import; an existing owned copy is invalidated during replacement. |
+| Identified NEO/4 applet rejecting undefined objects | Legacy `7F49`-only public object in the slot certificate location | Explicit nonstandard compatibility convention. Only `6A82`/`6A80` rejection plus PIV GET VERSION `1.x`, `3.x` or `4.x` enables it. While a certificate is installed it becomes the public representation; removal restores the template. Middleware may reject a template-only certificate location. |
+| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated keys retain the vendor mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
+
+[Yubico documents undefined DataTags](https://docs.yubico.com/yesdk/users-manual/application-piv/piv-objects.html)
+and their approximate 3,052-byte per-object capacity. The supported public-key
+encodings fit that bound, including ML-DSA-87. These per-slot identifiers are a
+shared application namespace, not an exclusive reservation. The adapter inspects
+existing content before any destructive operation and refuses to overwrite foreign
+or malformed records. It never repurposes Admin Data, attestation, Microsoft
+objects, biometrics or another slot's objects. A successful empty PUT is only a
+runtime capability probe; it does not establish full-object durability after
+reconnect or middleware interoperability. Writes can still fail because of device
+capacity or firmware, and hardware qualification remains necessary.
+
+## Resolution and inspection
+
+`adapters/slots.DescribeSlot` reads each physical object once. Composite adapter
+reads, including SafeNet certificate fallback, hold one card transaction.
+Direct SDK reads use the current applet selection. Select PIV before issuing
+commands, or run them under a selected `Session.WithTransactionContext` scope.
+YubiKey native metadata is read first and stored templates take precedence over
+certificate-derived keys. The resolver checks every known algorithm constraint,
+including metadata without a public key and multiple copies with identical raw
+bytes. Native metadata can report an empty physical slot while old public copies
+remain. SafeNet `6A80` normalization is limited to its known public object
+identifiers. Algorithm-only objects are malformed. Missing objects and
+recognized empty encodings remain valid absence states.
+
+`SlotDescription` separates these observations:
+
+- `KeyState`, `KeyPresent`, `KeyUnknownReason`: physical private-key observation.
+  A stored template or certificate cannot establish private-key presence or
+  absence. Without authoritative metadata this stays `unknown`/`unobservable`.
+- `ManagedKeyState`: logical evidence from a persisted public template or native public-key
+  metadata. `present` means a managed public record exists, `absent` means empty/missing public
+  storage, `unknown` includes certificate-only evidence, and `error` means the
+  available storage could not be interpreted. It is not proof of key possession.
+- `PublicKey`, `PublicKeySource`: chosen public material and its provenance
+  (`metadata`, `stored_template`, or `certificate`). Native metadata wins even
+  when another copy disagrees; stale material is withheld when metadata proves
+  physical absence.
+- `PublicKeyRecovered`: the selected stored template was recovered from a
+  certificate. It remains useful for public-key reads and can be replaced by
+  a new certificate when independent slot evidence does not contradict it.
+  Previously stored templates without a recovery marker retain their meaning.
+- `PublicKeyError`: malformed objects, contradictions, authorization failures or
+  transport errors, retained even if native metadata provides a key.
+- `PublicKeyConsistent`: native metadata confirmed the selected key without a
+  public-object error. Matching public copies without metadata remain unverified.
+- `CertState`, `CertDER`, `CertRaw`, `CertError`: independent certificate observation;
+  decoded DER and the original tag-70 payload are distinct.
+- `CertSource`: standard certificate object, vendor mirror, or attestation object.
+  Mirror-only compatibility data does not establish standard-object availability.
+- `Slot`: the reference inspected to produce the description.
+
+`ReadPublicKey` keeps its existing return type and refuses conflicting or
+unreadable evidence. `errors.Is` distinguishes `piv.ErrPublicKeyNotFound`,
+`piv.ErrMalformedPublicObject` and `piv.ErrPublicKeyConflict`. Underlying transport
+and ISO status errors remain wrapped. An empty native slot with no public remnants
+returns not-found; stale templates/certificates accompanying native absence are
+reported as a conflict. Attestation slot F9 uses its vendor metadata/certificate
+path rather than a nonexistent standard slot mapping.
+
+The CLI JSON exposes `key_state`, `managed_key_state`, `public_key_source`,
+`public_key_recovered`, `public_key_error` and `public_key_consistent`.
+Conflicts use `public-key-conflict` (exit 6), malformed
+objects `invalid-public-object` (exit 7), and partial mutations `partial-failure`
+(exit 7); authorization and transport failures keep their normal mappings.
+
+## Mutation and migration
+
+Generation/import validates the slot, algorithm, policy and import material,
+including known device/firmware restrictions, before any card mutation. Unknown
+or preview firmware may require a command probe; a failed probe after public
+cleanup is explicitly a partial operation. Model-specific FIPS restrictions use
+read-only vendor device information. That identity check switches applets and
+requires a plaintext session. YubiKey 4 firmware from 4.2.0 through 4.3.4
+rejects RSA generation during preflight. Supported RSA import and ECC are
+available through their ordinary checks. Generation and import of RSA-3072,
+RSA-4096, Ed25519 and X25519 use the 5.7.0 minimum from YubiKey Manager and the
+PIV Tool release notes. The Technical Manual describes generation and import
+commands under 5.7.4. Preview applets may report version `0.0.1` and rely on the
+card command. The preflight check is independent of physical qualification.
+[YubiKey Manager](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py)
+[PIV Tool release notes](https://developers.yubico.com/yubico-piv-tool/Release_Notes.html)
+[Technical Manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-5.7.html)
+
+Managed replacement invalidates
+previous public copies and certificates before replacing the private key, then
+stores the new public component. A failed or lost key command therefore cannot
+leave the previous certificate or template advertised as belonging to the
+replacement. Native metadata remains authoritative.
+
+ECDSA import, including the low-level `piv.Client.ImportKey` call, requires a
+complete, self-consistent Go `*ecdsa.PrivateKey`. Callers constructing keys
+manually must supply both public coordinates matching the private scalar.
+
+Certificate installation checks DER against independent public-key evidence
+and any native algorithm before writing. Native confirmation of an empty
+private-key slot refuses installation. Complete YubiKey metadata allows
+installation of a matching certificate or deletion of an old certificate after
+external key replacement. Ordinary inspection continues to report stale
+public copies.
+
+An installed certificate alone supplies the public key until removal. Removal
+preserves that material with a provenance marker before clearing the certificate.
+On YubiKey standalone storage the marker is `piv-go:public-key:cert:1` in tag
+`81`. On the legacy shared-object path and in SafeNet mirrors tag `82`
+holds the marker followed by the algorithm byte. These objects use the field
+order `7F49 82 71 FE`, with the error detection code last.
+A new certificate can supersede certificate-derived evidence. Existing unmarked
+templates and generated or imported keys still constrain certificate changes.
+If deletion reports a conflict with a recovered record, confirm that the
+current certificate belongs to the slot key, then export and reimport that
+certificate into the same slot before retrying deletion.
+
+A matching SafeNet standard certificate is a no-op when the mirror is empty
+or holds only an independent matching key template. Repeating installation
+can finish clearing a stale mirror certificate after a partial migration.
+Deletion can clear an invalid DER or GZIP payload in a recognized container
+when independent public-key evidence is available. Unreadable or unrecognized
+objects still stop the operation.
+
+SafeNet key deletion clears the standard and mirror public copies before
+changing private state. The vendor-only SafeNet `ResetSlot` refuses a slot whose
+standard object still contains a certificate or legacy template, or whose state
+cannot be read. Once the check passes, it clears the vendor mirror before the
+private state and reports partial or ambiguous writes by stage. Full key deletion
+includes the standard object.
+Unrecognized or inaccessible objects and conflicts in independent key evidence
+stop these operations before destructive writes. Without native metadata,
+consistency checks compare public copies and can miss an externally changed
+private key when all copies agree. Proving possession requires an active
+cryptographic operation.
+
+Managed key and certificate mutations run within a card transaction so that
+ownership checks, private-key commands and public writes cannot interleave with
+another client. `Session.WithTransactionContext` provides a context-aware scope;
+its callback receives an isolated session using the scoped client. Nested managed
+calls reuse the scope, while a retained scoped client cannot be used after it ends.
+
+Use one PIV client per transport handle and use the callback's scoped client for
+all commands in a transaction. Calling the root client from that callback waits
+on its own transaction gate. For secure messaging, establish the channel inside
+the scope using the scoped client's `OpenSecureMessaging` method so the resulting
+client retains the same transaction lifetime. The historical raw secure-channel
+constructor also preserves its established PIV selection when entering a managed
+transaction, so it is not sent a prohibited SELECT.
+
+Context cancellation bounds waiting for the client lock. Transport acquisition
+is cancellable when the card implements the optional
+`BeginContext(context.Context)` method. The legacy `Begin()` fallback can block
+past the deadline. If it acquires the card after cancellation, the scope ends
+without running the callback. An already-sent APDU follows the transport's
+own cancellation behavior.
+
+The optional `CertificateMutationAdapter` takes certificate DER for installation
+and nil for removal. `CertificateChangeNeeded` previews the result with read
+commands. `ApplyCertificateChange` independently inspects and validates the
+current card state before performing any writes. The preview passes no state to
+the final call. Both accept the scoped session, and the apply call authenticates
+only when a write is needed. The YubiKey `KeyDeletionMutationAdapter` similarly
+checks the physical slot in its mutation scope and reports a no-op when it is
+confirmed empty and has no stale public copy. `SlotDescription` is available for
+inspection and display.
+
+The CLI gathers interactive confirmation and management credentials outside
+the card transaction. It rechecks current state in a short final transaction.
+Where the management algorithm needs on-card metadata, the adapter reads it
+during authentication in that scope. YubiKey uses the legacy 3DES path for a
+24-byte key when GET METADATA is unsupported. Malformed, authorization and
+transport failures are reported.
+
+Managed key generation and import in the CLI require a device adapter that
+supports the operation. Explicit `--adapter standard` and automatic selection
+for an unrecognized reader report an unsupported operation. Use the matching
+vendor adapter for a supported device. SafeNet key import is unavailable.
+
+Explicit `--adapter standard --raw-cert` retains the legacy opaque-payload
+workflow, including repeated identical import and later replacement/removal. This
+exception skips X.509 interpretation of healthy containers; it does not suppress
+transport, TLV or GZIP failures. Managed vendor adapters continue to require a
+parseable, consistent certificate key. Standard CLI certificate export decodes
+CertInfo while the low-level client's raw-payload API remains unchanged.
+
+No read migrates or overwrites card data. Existing `7F49`-only objects and SafeNet
+mirror certificates remain readable. Certificate removal preserves the public key
+in qualified storage when it needs to survive independently of the certificate.
+Generation and import replace old records.
+`piv.Client.StoreGeneratedPublicKey` remains available for source compatibility,
+but is deprecated because it writes that nonstandard convention.
+
+Card writes are not atomic. `var partial *adapters.SlotMutationError; errors.As(err, &partial)` exposes
+the operation, failed stage and `PrivateKeyMayHaveChanged`. The latter includes
+lost command responses and generated keys whose persistence failed. Generation
+can return the new public key alongside that error. Do not treat such an error
+as success or blindly retry: public storage may already have been cleared, and
+the private key may already have changed. Read back native metadata where possible
+and explicitly repair/re-provision the selected slot. Public cleanup failures
+are also partial operations even when no private-key command ran.
+
+If YubiKey metadata confirms that the private key is absent, repeating
+`piv key delete` or `ApplyKeyDeletion` can finish public cleanup. With
+management authentication, it clears a recognized slot certificate or legacy
+template and any owned standalone record that remains. It skips MOVE KEY and
+refuses unreadable, malformed and unrecognized objects. Once cleanup succeeds,
+another deletion is a no-op.
+
+`piv.TransactionEndError` distinguishes failure to release a card transaction
+from failure of its callback. It retains the callback and End causes for
+`errors.Is`/`errors.As`, and `CallbackSucceeded` reports that the callback returned
+success. A confirmed write followed by End failure must not be blindly repeated:
+the CLI reports the confirmed change before its cleanup error. Read-only and
+no-op callbacks do not imply that a mutation was performed.
+
+## Validation and hardware qualification
+
+Stateful emulator tests cover reconnects, generation/replacement, YubiKey import,
+certificate installation/removal, certificate-only recovery, stale/conflicting
+objects, missing/empty/malformed/read-error states, native-only persistence,
+algorithm context, prevalidation and partial failures. New `managed_*` APDU
+fixtures describe the new flows; historical capture fixtures are retained.
+
+| Family/firmware | Emulator coverage | New lifecycle hardware qualification |
+| --- | --- | --- |
+| YubiKey NEO, PIV applet 1.0.4 / device 3.4.9 | No metadata, rejected undefined objects and legacy fallback | Standalone recovery and corrupt certificate cleanup rechecked for P-256 in slot `9C` on `7ee4c0f`. Legacy fallback tested on the emulator only. |
+| YubiKey 4, PIV applet and device firmware 4.2.8 | No metadata and protected standalone storage | Standalone recovery and corrupt certificate cleanup rechecked for P-256 in slot `9C` on `7ee4c0f`. Legacy fallback tested on the emulator only. |
+| YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
+| YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Stale certificate repair and corrupt certificate cleanup rechecked with native metadata for P-256 in slot `9C` on `7ee4c0f`. |
+| YubiKey 5, modeled version 5.7.4 | P-256 lifecycle | Pending |
+| YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle rechecked in slot `9C` on `7ee4c0f`. Private-key deletion and partial-deletion recovery were qualified on `4585e3a`. PQC hardware qualification remains pending. |
+| SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
+
+### YubiKey NEO hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed twice over PC/SC on the
+YubiKey NEO listed above, using revision `b6e71c1`. The test covered P-256
+generation, replacement and import in slot `9C`, plus certificate installation
+and removal. Fresh challenge signatures after reconnects verified against
+the recovered public key. `yubico-piv-tool` 2.7.3 independently exported the
+installed standard certificate with an exact DER match.
+
+GET METADATA returned `6D00`. GET DATA successfully read the marked standalone
+record at `5FFF9C`. A separate certificate-only test cleared that record and
+recovered the public key from the certificate after reconnecting. Managed
+certificate removal restored `5FFF9C` with the same key, and a fresh signature
+verified after another reconnect. Key deletion returned the expected
+unsupported-operation error, leaving both objects unchanged and the key usable.
+
+### YubiKey 4 hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed over PC/SC on a YubiKey 4
+with device firmware and PIV applet version `4.2.8`, using revision
+`09df3a9`. In slot `9C`, the test verified P-256 key generation, replacement
+and import, certificate installation and removal, and signatures after
+reconnects. `yubico-piv-tool` 2.7.3 exported the installed standard certificate
+with an exact DER match.
+
+GET METADATA returned `6D00`. The card accepted the standalone record at
+`5FFF9C`. A certificate-only test cleared that record, then verified a
+signature against the key recovered from the certificate after reconnecting.
+Managed certificate removal restored the same public key to `5FFF9C` and a
+fresh signature verified after another reconnect. The adapter rejected
+private-key deletion as unsupported, leaving both public objects unchanged.
+
+### YubiKey 5C NFC hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed over PC/SC on a YubiKey 5C NFC
+with device firmware and PIV applet version `5.4.3`, using revision
+`3a27150`. In slot `9C`, the test covered P-256 key generation, replacement
+and import, certificate installation and removal, and signatures after
+reconnects. `yubico-piv-tool` 2.7.3 exported the standard certificate with
+an exact DER match.
+
+GET METADATA returned `9000` and supplied the public key that verified the
+card's signature. GET DATA for `5FFF9C` returned `6A82` with native storage.
+A matching marked copy remained consistent with metadata. A marked copy
+with a different key triggered `ErrPublicKeyConflict` in `ReadPublicKey`
+and in `SlotDescription.PublicKeyError`. Slot inspection retained the metadata
+key as authoritative. After the matching copy was restored, managed
+replacement cleared it and the new metadata key verified a fresh signature.
+The installed certificate's public key also matched the metadata key.
+The adapter rejected key deletion as unsupported on 5.4.3, leaving the
+objects and metadata key unchanged and the key usable.
+
+### YubiKey 5C NFC - Enhanced PIN preview hardware result
+
+On 2026-11-30, `TestPublicKeyLifecycle` passed over PC/SC on the preview
+YubiKey listed above, using revision `4585e3a`. PIV GET VERSION returned
+`0.0.1`. The test covered P-256 key generation, replacement and import,
+certificate installation and removal, and signatures after reconnects in
+slot `9C`. `yubico-piv-tool` 2.7.3 independently exported the installed
+standard certificate with an exact DER match.
+
+`ApplyKeyDeletion` sent one MOVE KEY and cleared the standard object.
+GET METADATA returned `6A88`, both public objects were absent, and a repeat
+returned `changed=false` without sending MOVE KEY or PUT DATA.
+
+To reproduce partial deletion, a separate probe installed a matching
+certificate and marked standalone record for a fresh P-256 key. An
+authenticated MOVE KEY returned `9000`. After reconnecting, GET METADATA
+returned `6A88` and both public objects still returned `9000`.
+`ApplyKeyDeletion` cleared the two recognized objects with one PUT DATA
+each and sent zero MOVE KEY commands. After another reconnect, GET METADATA
+returned `6A88` and both GET DATA requests returned `6A82`. Another retry
+returned `changed=false` without writes.
+
+### YubiKey hardware rechecks on `7ee4c0f`
+
+On 2026-11-30, all four YubiKeys passed `TestPublicKeyLifecycle` over
+PC/SC on revision `7ee4c0fcd38c01cf220a7acf9e49456ee2e63a6c`, which
+includes the PC/SC changes from PR #33. Each run covered P-256 generation,
+replacement and import in disposable slot `9C`, certificate installation
+and removal, and fresh signatures after reconnecting. The test compared the
+installed certificate's exact DER with an independent `yubico-piv-tool`
+export. All four runs retained the existing PIV profile.
+
+#### YubiKey NEO and YubiKey 4
+
+GET METADATA returned `6D00` on both cards. Each card rejected a
+mismatched certificate while the independent public record was available,
+then removed a deliberately invalid DER payload while keeping the key usable.
+After the test cleared the standalone record, importing a valid but mismatched
+certificate left `5FFF9C` empty. Deleting that certificate produced a
+certificate-derived record at `5FFF9C` that was readable after reconnecting.
+Installing the correct certificate cleared the stale recovered record.
+Deleting the correct certificate recovered the matching public key at
+`5FFF9C` with its provenance marker. Fresh signatures after reconnects
+continued to verify with the original private key's public component.
+Legacy fallback coverage for these devices remains emulator-only.
+
+#### YubiKey 5C NFC 5.4.3
+
+Raw PIV generation replaced the private key while leaving the previous
+certificate in the standard object. After reconnecting, slot inspection
+reported the conflict and retained the new key from GET METADATA.
+Reimporting the stale DER was rejected. Importing the certificate for the
+new key succeeded and repeating that import was a no-op.
+
+After a second raw key replacement, certificate deletion cleared both the
+stale certificate and the stale, library-owned record at `5FFF9C`.
+The adapter also removed deliberately invalid DER using the independent
+metadata key. After reconnecting, both public objects were absent,
+repeating certificate deletion was a no-op, and a fresh signature verified
+with the current key.
+
+#### YubiKey 6 Alpha
+
+The Enhanced PIN preview ran firmware `6.0.0.alpha.8` with PIV applet
+`0.0.1` and AES-192 management authentication. After the lifecycle test,
+a fresh PC/SC connection found both the standard certificate and the
+standalone public object absent. The P-256 key from GET METADATA verified
+a fresh card signature. The MOVE KEY and partial-deletion recovery results
+above apply to revision `4585e3a`.
+
+### Running hardware qualification
+
+Run the opt-in test once per exact model and firmware. Use `-count=1` to
+force a fresh run against the device each time. The test replaces one
+disposable P-256 signing-capable slot without resetting the card. After each
+reconnect, it verifies a fresh challenge signature against the public key
+recovered from the card. It also requires an independent reader to export the
+installed standard certificate. For YubiKey this is `yubico-piv-tool`. Argument and reader preflight
+run before mutation, and slot values are lowercase. SafeNet requires its own
+explicitly qualified verifier rather than assuming Yubico-specific middleware
+can select a Fusion applet:
+
+```sh
+PIV_TEST_ALLOW_KEY_REPLACEMENT=1 \
+PIV_TEST_ADAPTER=yubikey \
+PIV_TEST_READER='exact PC/SC reader name' \
+PIV_TEST_SERIAL='decimal YubiKey serial' \
+PIV_TEST_MODEL='exact ykman model' \
+PIV_TEST_DEVICE_FIRMWARE='exact ykman firmware' \
+PIV_TEST_SLOT=9c \
+PIV_TEST_MANAGEMENT_ALGORITHM=03 \
+PIV_TEST_PIN="$TEST_CARD_PIN" \
+PIV_TEST_MANAGEMENT_KEY="$TEST_CARD_MANAGEMENT_KEY" \
+go test -count=1 -tags hardware ./integration -run '^TestPublicKeyLifecycle$' -v
+```
+
+For SafeNet use `PIV_TEST_ADAPTER=safenet`, the hardware serial as hexadecimal,
+and the actual management algorithm/key (normally AES-128, `08`). Its serial
+is checked in the transaction before each mutation. The SafeNet run also
+clears the test key's generated mirror with its certificate installed, then
+removes the certificate and checks the recovered mirror's field order and
+the original key's signature after reconnecting. Model and firmware labels
+are recorded as supplied and must be independently inventoried. YubiKey inventory
+uses reader-bound `ykman info` and verifies the expected serial in each mutation
+transaction, including NEO through the PIV/OTP fallback and PIV restore. `PIV_TEST_PIV_TOOL` can select the YubiKey reader
+executable; its reader selector uses libykpiv's exact `@<PC/SC name>` form.
+SafeNet uses `PIV_TEST_SAFENET_VERIFIER`, an independently qualified
+executable implementing `probe --reader <reader> --slot <lowercase-slot>` and
+`read-certificate --reader <reader> --slot <lowercase-slot> --output <pem-file>`.
+The probe must establish that the standard object is readable or definitively
+absent before generation; it must not mutate the card. This executable is supplied
+by the qualification environment and is not bundled or prequalified by piv-go.
+Save device
+identification, firmware, test output and middleware version with qualification
+results before updating this table.

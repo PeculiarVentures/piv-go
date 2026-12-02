@@ -1,6 +1,7 @@
 package piv
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
@@ -75,6 +76,25 @@ func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateK
 	return c.sendImportKey(slot, algorithm, data)
 }
 
+// ValidateKeyImport validates all import inputs without transmitting an APDU.
+func ValidateKeyImport(algorithm byte, privateKey crypto.PrivateKey, pinPolicy, touchPolicy byte) error {
+	if key, ok := privateKey.(*rsa.PrivateKey); ok {
+		if key == nil || key.N == nil || key.D == nil || len(key.Primes) != 2 || key.Primes[0] == nil || key.Primes[1] == nil {
+			return fmt.Errorf("piv: invalid RSA private key")
+		}
+		if err := key.Validate(); err != nil {
+			return err
+		}
+	}
+	if key, ok := privateKey.(ed25519.PrivateKey); ok && len(key) == ed25519.PrivateKeySize {
+		if !bytes.Equal(key, ed25519.NewKeyFromSeed(key.Seed())) {
+			return fmt.Errorf("piv: Ed25519 public/private key mismatch")
+		}
+	}
+	_, err := encodeImportKeyData(algorithm, privateKey, pinPolicy, touchPolicy)
+	return err
+}
+
 // sendImportKey issues IMPORT KEY (INS 0xFE), splitting payloads above the
 // short-APDU limit into chained commands (CLA 0x10 intermediates, CLA 0x00
 // final), mirroring ykman and PutData. Legacy firmware without extended-APDU
@@ -114,6 +134,29 @@ func (c *Client) importKeyChunk(cla byte, slot Slot, algorithm byte, chunk []byt
 }
 
 func encodeImportKeyData(algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) ([]byte, error) {
+	switch k := privateKey.(type) {
+	case *rsa.PrivateKey:
+		if k == nil {
+			return nil, fmt.Errorf("piv: nil RSA private key")
+		}
+	case *ecdsa.PrivateKey:
+		if k == nil || k.Curve == nil || k.D == nil || k.X == nil || k.Y == nil || k.D.Sign() <= 0 || k.D.Cmp(k.Curve.Params().N) >= 0 {
+			return nil, fmt.Errorf("piv: invalid ECDSA private key")
+		}
+		x, y := k.Curve.ScalarBaseMult(k.D.Bytes())
+		if x.Cmp(k.X) != 0 || y.Cmp(k.Y) != 0 {
+			return nil, fmt.Errorf("piv: ECDSA public/private key mismatch")
+		}
+	case *ecdh.PrivateKey:
+		if k == nil {
+			return nil, fmt.Errorf("piv: nil ECDH private key")
+		}
+	case *OpaquePrivateKey:
+		if k == nil {
+			return nil, fmt.Errorf("piv: nil opaque private key")
+		}
+	}
+
 	if err := checkPolicyValue("PIN policy", pinPolicy); err != nil {
 		return nil, err
 	}
@@ -198,20 +241,18 @@ func encodeImportKeyData(algorithm byte, privateKey crypto.PrivateKey, pinPolicy
 }
 
 func rsaImportHalfLength(algorithm byte, key *rsa.PrivateKey) (int, error) {
-	halfLengths := map[byte]int{AlgRSA1024: 64, AlgRSA2048: 128, AlgRSA3072: 192, AlgRSA4096: 256}
-	halfLen, ok := halfLengths[algorithm]
+	modulusLen, ok := rsaModulusLength(algorithm)
 	if !ok {
 		return 0, fmt.Errorf("piv: unsupported import algorithm 0x%02X", algorithm)
 	}
-	wantBits := halfLen * 16
 	// Generated keys may carry a modulus up to 7 bits short of the nominal
 	// size (leading zero bits); the halves encoding pads each factor to the
 	// fixed half length either way.
-	bits := key.N.BitLen()
-	if bits > wantBits || bits <= wantBits-8 {
-		return 0, fmt.Errorf("piv: unsupported import: RSA-%d requires a %d-bit key, got %d bits: not supported", wantBits, wantBits, bits)
+	if key.Size() != modulusLen {
+		wantBits := modulusLen * 8
+		return 0, fmt.Errorf("piv: unsupported import: RSA-%d requires a %d-bit key, got %d bits: not supported", wantBits, wantBits, key.N.BitLen())
 	}
-	return halfLen, nil
+	return modulusLen / 2, nil
 }
 
 func ecdsaImportScalarLength(algorithm byte, key *ecdsa.PrivateKey) (int, error) {

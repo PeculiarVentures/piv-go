@@ -24,8 +24,14 @@ func neoCLIProfile(t *testing.T, object []byte) func() piv.Card {
 		card.RegisterINSHandler(0xA4, func(_ *emulator.Card, _ []byte) ([]byte, error) {
 			return emulator.BuildSuccessResponse(nil), nil
 		})
-		card.RegisterINSHandler(0xCB, func(_ *emulator.Card, _ []byte) ([]byte, error) {
-			if object == nil {
+		card.RegisterINSHandler(0xCB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+			command, err := iso7816.ParseCommand(raw)
+			if err != nil {
+				return nil, err
+			}
+			// The shared standard slot object is independent of undefined tags.
+			standard := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(piv.ObjectCertDigitalSig))
+			if object == nil || !bytes.Equal(command.Data, standard) {
 				return emulator.BuildResponse(nil, uint16(iso7816.SwFileNotFound)), nil
 			}
 			return emulator.BuildSuccessResponse(object), nil

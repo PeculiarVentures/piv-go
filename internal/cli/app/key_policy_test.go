@@ -11,9 +11,11 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -140,11 +142,84 @@ func TestKeyImportRejectsKeyMismatch(t *testing.T) {
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o644); err != nil {
 		t.Fatalf("write key: %v", err)
 	}
-	service := NewMutationService(nil, nil, bytes.NewReader(nil), &bytes.Buffer{})
-	_, err = service.KeyImport(context.Background(), KeyImportRequest{Slot: piv.SlotSignature, Algorithm: piv.AlgECCP256, AlgorithmName: "p256", Path: path})
-	if err == nil {
-		t.Fatal("expected key mismatch error")
+	card := emulator.NewCard()
+	stubSelect(card)
+	service := NewMutationService(newPQCResolver(card, "YubiKey Test"), nil, bytes.NewReader(nil), &bytes.Buffer{})
+	_, err = service.KeyImport(context.Background(), KeyImportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotSignature, Algorithm: piv.AlgECCP256, AlgorithmName: "p256", Path: path})
+	if err == nil || !strings.Contains(err.Error(), "key type mismatch") || hasAPDU(card, 0xFE) || hasAPDU(card, 0x87) {
+		t.Fatalf("invalid private key should fail before import or authentication: %v", err)
 	}
+}
+
+func TestManagedKeyMutationsRejectUnsupportedTargets(t *testing.T) {
+	ctx := context.Background()
+	der := mustTestCertificate(t)
+	wantKey, err := piv.CertificatePublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, reader, adapter string
+		action                string
+	}{
+		{name: "explicit standard generation", reader: "YubiKey Test", adapter: "standard", action: "generate"},
+		{name: "explicit standard import", reader: "YubiKey Test", adapter: "standard", action: "import"},
+		{name: "auto unknown generation", reader: "Generic PIV Test", action: "generate"},
+		{name: "auto unknown import", reader: "Generic PIV Test", action: "import"},
+		{name: "SafeNet import", reader: "SafeNet Fusion Test", action: "import"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card, service, options := newCertificateMutationTestService(t, tc.reader)
+			options.Adapter = tc.adapter
+			stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: certificateTestObject(der)})
+			service.input = mutationInput(func() string {
+				t.Error("unsupported operation requested private material or a credential")
+				return ""
+			})
+			managementKey := SecretRequest{Label: "management key", ReadFromStdin: true}
+			var err error
+			if tc.action == "generate" {
+				_, err = service.KeyGenerate(ctx, KeyGenerateRequest{Global: options, Slot: piv.SlotSignature, Algorithm: piv.AlgECCP256, AlgorithmName: "p256", ManagementKey: managementKey})
+			} else {
+				_, err = service.KeyImport(ctx, KeyImportRequest{Global: options, Slot: piv.SlotSignature, Algorithm: piv.AlgECCP256, AlgorithmName: "p256", Path: "-", ManagementKey: managementKey})
+			}
+			if mapped := (&ErrorMapper{}).Map(err); mapped == nil || mapped.Code != "unsupported-capability" || !strings.Contains(mapped.Hint, "--adapter") {
+				t.Fatalf("unsupported %s error = %+v", tc.action, mapped)
+			}
+			for _, ins := range []byte{0x87, 0x47, 0xFE, 0xDB} {
+				if hasAPDU(card.Card, ins) {
+					t.Fatalf("unsupported %s transmitted INS %02X", tc.action, ins)
+				}
+			}
+			card.requireClosed(t, 0)
+
+			info := NewInfoService(service.targets)
+			response, err := info.KeyPublic(ctx, ExportRequest{Global: options, Slot: piv.SlotSignature, Format: "der"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := x509.ParsePKIXPublicKey(response.rawOutput)
+			if err != nil || !piv.PublicKeysEqual(key, wantKey) {
+				t.Fatalf("public key after rejected replacement = %v, %v", key, err)
+			}
+		})
+	}
+}
+
+func TestSafeNetUnsupportedGenerationDoesNotAuthenticate(t *testing.T) {
+	card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
+	service.input = strings.NewReader("01020304050607080102030405060708\n")
+	_, err := service.KeyGenerate(context.Background(), KeyGenerateRequest{
+		Global: options, Slot: piv.SlotSignature, Algorithm: piv.AlgRSA3072, AlgorithmName: "rsa3072",
+		ManagementKey: SecretRequest{Label: "management key", ReadFromStdin: true},
+	})
+	if mapped := (&ErrorMapper{}).Map(err); mapped == nil || mapped.Code != "unsupported-capability" {
+		t.Fatalf("SafeNet RSA-3072 generation error = %+v", mapped)
+	}
+	if hasAPDU(card.Card, 0x87) || hasAPDU(card.Card, 0x47) || hasAPDU(card.Card, 0xDB) {
+		t.Fatal("unsupported SafeNet generation authenticated or changed card state")
+	}
+	card.requireClosed(t, 1)
 }
 
 func TestGenerateKeyPairWithPoliciesRejectsPoliciesOnStandardToken(t *testing.T) {

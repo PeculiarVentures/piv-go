@@ -3,6 +3,7 @@ package piv
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -222,6 +223,20 @@ type SecureChannel struct {
 
 // ErrSecureMessagingClosed is a command on a session that has ended.
 var ErrSecureMessagingClosed = errors.New("piv: the secure messaging session has ended")
+
+// OpenSecureMessaging establishes a secure client within an active transaction.
+// Select PIV before opening the channel. The returned client shares the scope
+// of the original client and can be used until the transaction callback ends.
+func (c *Client) OpenSecureMessaging(opts SecureMessagingOptions) (*Client, error) {
+	if !c.InTransaction() {
+		return nil, errors.New("piv: opening a scoped secure channel requires an active transaction")
+	}
+	channel, err := OpenSecureMessaging(c.card, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{card: channel, transaction: c.transaction}, nil
+}
 
 // OpenSecureMessaging establishes secure messaging with the card, whose PIV
 // application must already be selected. It validates the card's CVC and the
@@ -464,9 +479,28 @@ func (s *SecureChannel) ContentSigner() *x509.Certificate { return s.signer }
 // CipherSuite returns the session's cipher suite.
 func (s *SecureChannel) CipherSuite() byte { return s.suite.id }
 
-// Begin, End and Close pass through to the card.
-func (s *SecureChannel) Begin() error { return s.inner.Begin() }
-func (s *SecureChannel) End() error   { return s.inner.End() }
+// Begin starts a transaction on an open secure channel's card.
+func (s *SecureChannel) Begin() error { return s.BeginContext(context.Background()) }
+
+// End releases the transport transaction even if the secure channel failed.
+func (s *SecureChannel) End() error { return s.inner.End() }
+
+// BeginContext forwards transaction acquisition to the underlying card.
+func (s *SecureChannel) BeginContext(ctx context.Context) error {
+	if !s.open {
+		return ErrSecureMessagingClosed
+	}
+	return beginCardTransaction(ctx, s.inner)
+}
+
+func (s *SecureChannel) preservePIVSelection() (bool, error) {
+	if !s.open {
+		return false, ErrSecureMessagingClosed
+	}
+	return true, nil
+}
+
+// Close ends the secure channel and closes its underlying card.
 func (s *SecureChannel) Close() error {
 	s.open = false
 	return s.inner.Close()

@@ -163,11 +163,16 @@ type SlotView struct {
 	// failure. Public material alone cannot establish private-key presence.
 	// Consumers should report
 	// skip/slot_state_unknown rather than treating the slot as empty.
-	KeyUnknown      bool                     `json:"key_unknown,omitempty"`
-	KeyAlgorithm    string                   `json:"key_algorithm,omitempty"`
-	PublicKeySource adapters.PublicKeySource `json:"public_key_source,omitempty"`
-	CertPresent     bool                     `json:"cert_present"`
-	CertLabel       string                   `json:"cert_label,omitempty"`
+	KeyUnknown          bool                     `json:"key_unknown,omitempty"`
+	KeyState            adapters.SlotState       `json:"key_state,omitempty"`
+	ManagedKeyState     adapters.SlotState       `json:"managed_key_state,omitempty"`
+	PublicKeyError      string                   `json:"public_key_error,omitempty"`
+	PublicKeyConsistent bool                     `json:"public_key_consistent"`
+	KeyAlgorithm        string                   `json:"key_algorithm,omitempty"`
+	PublicKeySource     adapters.PublicKeySource `json:"public_key_source,omitempty"`
+	PublicKeyRecovered  bool                     `json:"public_key_recovered,omitempty"`
+	CertPresent         bool                     `json:"cert_present"`
+	CertLabel           string                   `json:"cert_label,omitempty"`
 }
 
 // CredentialsView summarizes the observable credential state.

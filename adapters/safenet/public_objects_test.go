@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -242,7 +243,7 @@ func TestDirectReadersPreserveStandardFailuresWithMissingCardAuthMirror(t *testi
 	}
 }
 
-func TestReadPublicKeyPreservesDERErrorAfterStandardObjectChanges(t *testing.T) {
+func TestReadPublicKeyUsesOneSnapshotBeforeStandardObjectChanges(t *testing.T) {
 	standardTag, err := piv.ObjectIDForSlot(piv.SlotCardAuth)
 	if err != nil {
 		t.Fatal(err)
@@ -270,10 +271,17 @@ func TestReadPublicKeyPreservesDERErrorAfterStandardObjectChanges(t *testing.T) 
 		return nil, fmt.Errorf("unexpected GET DATA: %X", command.Data)
 	})
 	_, err = NewAdapter().ReadPublicKey(adapters.NewSession(piv.NewClient(card)), piv.SlotCardAuth)
-	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
-		t.Fatalf("read error = %v, want changed object's DER error %v", err, wantErr)
+	if !errors.Is(err, piv.ErrPublicKeyNotFound) {
+		t.Fatalf("first snapshot should be absent: %v", err)
 	}
-	if standardReads != 2 || mirrorReads != 1 {
-		t.Fatalf("standard/mirror reads = %d/%d, want initial standard read, mirror probe, and standard certificate fallback", standardReads, mirrorReads)
+	if standardReads != 1 || mirrorReads != 1 {
+		t.Fatalf("standard/mirror reads = %d/%d, want exactly one read of each object", standardReads, mirrorReads)
+	}
+	_, err = NewAdapter().ReadPublicKey(adapters.NewSession(piv.NewClient(card)), piv.SlotCardAuth)
+	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
+		t.Fatalf("next snapshot must expose the new DER error: %v", err)
+	}
+	if standardReads != 2 || mirrorReads != 2 {
+		t.Fatalf("expected one read per object per call, got %d/%d", standardReads, mirrorReads)
 	}
 }

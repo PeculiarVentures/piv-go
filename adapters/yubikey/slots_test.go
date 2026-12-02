@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"errors"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -29,7 +30,7 @@ func TestYubiKeyAdapterDescribeSlotRetiredSlot(t *testing.T) {
 	retiredSlot := piv.Slot(0x82)
 
 	mock := emulator.NewCard()
-	mock.SetSuccessResponse(0xCB, object)
+	setYubiKeySlotObjectResponse(t, mock, retiredSlot, object)
 	x, y := elliptic.P256().ScalarBaseMult([]byte{2})
 	metadataPoint := internalutil.MustEncodeUncompressedPoint(elliptic.P256(), x, y)
 	mock.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, false, metadataPoint))
@@ -51,7 +52,7 @@ func TestYubiKeyAdapterDescribeSlotRetiredSlot(t *testing.T) {
 	if description.KeyError != nil {
 		t.Fatalf("present key must not carry KeyError: %v", description.KeyError)
 	}
-	if !description.CertPresent || description.CertLabel != "CN=YubiKey Slot" {
+	if !description.CertPresent || description.CertLabel != "CN=YubiKey Slot" || description.CertSource != adapters.CertificateSourceStandard || description.Slot != retiredSlot {
 		t.Fatalf("stored certificate must be reported present: %+v", description)
 	}
 	if !bytes.Equal(description.CertDER, certificateDER) {
@@ -80,13 +81,13 @@ func TestYubiKeyAdapterDescribeSlotRetiredSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse GET DATA command: %v", err)
 		}
-		if !bytes.HasPrefix(parsed.Data, wantObject) {
-			t.Fatalf("GET DATA payload = % X, want prefix % X", parsed.Data, wantObject)
+		if !bytes.HasPrefix(parsed.Data, wantObject) && !bytes.Equal(parsed.Data, []byte{0x5C, 3, 0x5F, 0xFF, 0x82}) {
+			t.Fatalf("unexpected GET DATA payload: % X", parsed.Data)
 		}
 		seen++
 	}
-	if seen != 1 {
-		t.Fatalf("expected one read of 0x5FC10D, got %d", seen)
+	if seen != 2 {
+		t.Fatalf("expected two distinct public-object reads, got %d", seen)
 	}
 }
 
@@ -109,7 +110,7 @@ func TestYubiKeyDescribeSlotPublicObjectWithMetadataFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := emulator.NewCard()
-			card.SetSuccessResponse(0xCB, stored)
+			setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, stored)
 			card.SetResponse(0xF7, nil, tc.metadataSW)
 			d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotAuthentication)
 			if err != nil {
@@ -121,8 +122,8 @@ func TestYubiKeyDescribeSlotPublicObjectWithMetadataFailure(t *testing.T) {
 			if tc.wantError && !iso7816.IsStatus(d.KeyError, tc.metadataSW) {
 				t.Fatalf("KeyError = %v, want metadata status %04X", d.KeyError, tc.metadataSW)
 			}
-			if len(card.TransmittedCommands) != 2 {
-				t.Fatalf("APDU count = %d, want one GET DATA and one GET METADATA", len(card.TransmittedCommands))
+			if len(card.TransmittedCommands) != 3 {
+				t.Fatalf("APDU count = %d, want two distinct GET DATA reads and one GET METADATA", len(card.TransmittedCommands))
 			}
 		})
 	}
@@ -159,7 +160,7 @@ func TestYubiKeyAdapterDescribeSlotReadsEachSourceOnce(t *testing.T) {
 	publicKeyObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 
 	mock := emulator.NewCard()
-	mock.SetSuccessResponse(0xCB, publicKeyObject)
+	setYubiKeySlotObjectResponse(t, mock, piv.SlotSignature, publicKeyObject)
 	mock.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, false, point))
 
 	if _, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(mock), piv.SlotSignature); err != nil {
@@ -175,8 +176,8 @@ func TestYubiKeyAdapterDescribeSlotReadsEachSourceOnce(t *testing.T) {
 	if insCounts[0xF7] != 1 {
 		t.Fatalf("expected exactly one GET METADATA (0xF7), got %d: % X", insCounts[0xF7], mock.TransmittedCommands)
 	}
-	if insCounts[0xCB] != 1 {
-		t.Fatalf("expected exactly one GET DATA (0xCB) read, got %d: % X", insCounts[0xCB], mock.TransmittedCommands)
+	if insCounts[0xCB] != 2 {
+		t.Fatalf("expected one GET DATA read per object (two total), got %d: % X", insCounts[0xCB], mock.TransmittedCommands)
 	}
 }
 
@@ -184,20 +185,20 @@ func TestYubiKeyDescribeSlotMetadataAbsenceOverridesStaleStoredKey(t *testing.T)
 	point := internalutil.MustEncodeUncompressedPoint(elliptic.P256(), elliptic.P256().Params().Gx, elliptic.P256().Params().Gy)
 	stored := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 	card := emulator.NewCard()
-	card.SetSuccessResponse(0xCB, stored)
+	setYubiKeySlotObjectResponse(t, card, piv.SlotSignature, stored)
 	card.SetResponse(0xF7, nil, uint16(iso7816.SwReferencedDataNotFound))
 	d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotSignature)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.KeyState != adapters.SlotStateAbsent || d.KeyPresent || d.PublicKey == nil || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate || d.KeyUnknownReason != "" {
+	if d.KeyState != adapters.SlotStateAbsent || d.KeyPresent || d.PublicKey != nil || d.PublicKeySource != "" || d.KeyUnknownReason != "" || !errors.Is(d.PublicKeyError, piv.ErrPublicKeyConflict) {
 		t.Fatalf("metadata absence must win over stale public storage: %+v", d)
 	}
 }
 
 func TestYubiKeyDescribeSlotMetadataWithoutPublicKeyPreservesCertificateKey(t *testing.T) {
 	card := emulator.NewCard()
-	card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
+	setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
 	card.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, false, nil))
 	d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotAuthentication)
 	if err != nil {
@@ -210,7 +211,7 @@ func TestYubiKeyDescribeSlotMetadataWithoutPublicKeyPreservesCertificateKey(t *t
 
 func TestYubiKeyDescribeSlotCertificateOnlyWithoutMetadataKeepsPublicKey(t *testing.T) {
 	card := emulator.NewCard()
-	card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
+	setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
 	card.SetResponse(0xF7, nil, uint16(iso7816.SwInsNotSupported))
 	d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotAuthentication)
 	if err != nil {
@@ -223,7 +224,7 @@ func TestYubiKeyDescribeSlotCertificateOnlyWithoutMetadataKeepsPublicKey(t *test
 
 func TestYubiKeyDescribeSlotMalformedObjectStaysErrorWithoutMetadata(t *testing.T) {
 	card := emulator.NewCard()
-	card.SetSuccessResponse(0xCB, []byte{0x54, 0x00})
+	setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, []byte{0x54, 0x00})
 	card.SetResponse(0xF7, nil, uint16(iso7816.SwInsNotSupported))
 	d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotAuthentication)
 	if err != nil {
@@ -236,7 +237,7 @@ func TestYubiKeyDescribeSlotMalformedObjectStaysErrorWithoutMetadata(t *testing.
 
 func TestYubiKeyDescribeSlotMalformedMetadataKeepsCertificate(t *testing.T) {
 	card := emulator.NewCard()
-	card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
+	setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
 	card.SetSuccessResponse(0xF7, []byte{0x01})
 	d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotAuthentication)
 	if err != nil {

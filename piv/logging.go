@@ -1,6 +1,7 @@
 package piv
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"sync"
@@ -89,6 +90,21 @@ func (c *LoggedCard) Begin() error {
 		return fmt.Errorf("piv: logged card transport is required")
 	}
 	return c.inner.Begin()
+}
+
+// BeginContext starts a transaction, forwarding context to the wrapped card.
+func (c *LoggedCard) BeginContext(ctx context.Context) error {
+	if c == nil || c.inner == nil {
+		return fmt.Errorf("piv: logged card transport is required")
+	}
+	return beginCardTransaction(ctx, c.inner)
+}
+
+func (c *LoggedCard) preservePIVSelection() (bool, error) {
+	if c == nil || c.inner == nil {
+		return false, fmt.Errorf("piv: logged card transport is required")
+	}
+	return preservePIVSelection(c.inner)
 }
 
 // End ends a transaction on the wrapped card.

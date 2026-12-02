@@ -10,10 +10,9 @@ package piv
 //
 // Phase B adds host-side encodings for opaque ML-DSA public keys and a
 // card-backed crypto.Signer used by the manual TBS/CSR builders. The
-// standard library x509 package parses ML-DSA DER structurally but
-// reports Unknown algorithms and x509.CreateCertificate rejects opaque
-// keys, so certificate and certification-request bytes are assembled
-// manually with encoding/asn1 instead.
+// standard library rejects the PIV opaque key representation, so
+// certificate and certification-request bytes are assembled with
+// encoding/asn1.
 //
 // Certificate import strictness is unchanged: ML-DSA slot certificates
 // still require cert import --raw-cert (see internal/cli/app/mutation.go);
@@ -250,19 +249,9 @@ func ParseMLDSACertificateDER(der []byte) (*MLDSACertificate, error) {
 		return nil, fmt.Errorf("piv: parse ML-DSA certificate: outer signature OID %s does not match TBS signature OID %s",
 			outer.SignatureAlgorithm.Algorithm, tbs.Signature.Algorithm)
 	}
-	if !tbs.PublicKey.Algorithm.paramsAbsent() {
-		return nil, fmt.Errorf("piv: parse ML-DSA certificate: subject public key parameters must be absent")
-	}
-	keyAlgorithm, ok := MLDSAAlgorithmForOID(tbs.PublicKey.Algorithm.Algorithm)
-	if !ok {
-		return nil, fmt.Errorf("piv: parse ML-DSA certificate: unsupported subject public key OID %s", tbs.PublicKey.Algorithm.Algorithm)
-	}
-	publicKey, err := mldsaBitStringBytes("subject public key", tbs.PublicKey.SubjectPublicKey)
+	keyAlgorithm, publicKey, err := tbs.PublicKey.publicKey()
 	if err != nil {
 		return nil, err
-	}
-	if size, _ := MLDSAPublicKeyLength(keyAlgorithm); len(publicKey) != size {
-		return nil, fmt.Errorf("piv: parse ML-DSA certificate: subject public key length %d does not match algorithm 0x%02X (want %d)", len(publicKey), keyAlgorithm, size)
 	}
 	signature, err := mldsaBitStringBytes("signature value", outer.SignatureValue)
 	if err != nil {
@@ -279,6 +268,22 @@ func ParseMLDSACertificateDER(der []byte) (*MLDSACertificate, error) {
 		PublicKey:          publicKey,
 		Signature:          signature,
 	}, nil
+}
+
+func (spki mldsaSubjectPublicKeyInfo) publicKey() (byte, []byte, error) {
+	if !spki.Algorithm.paramsAbsent() {
+		return 0, nil, fmt.Errorf("piv: parse ML-DSA certificate: subject public key parameters must be absent")
+	}
+	algorithm, ok := MLDSAAlgorithmForOID(spki.Algorithm.Algorithm)
+	if !ok {
+		return 0, nil, fmt.Errorf("piv: parse ML-DSA certificate: unsupported subject public key OID %s", spki.Algorithm.Algorithm)
+	}
+	size, _ := MLDSAPublicKeyLength(algorithm)
+	if len(spki.SubjectPublicKey.Bytes) != size {
+		return 0, nil, fmt.Errorf("piv: parse ML-DSA certificate: subject public key length %d does not match algorithm 0x%02X (want %d)", len(spki.SubjectPublicKey.Bytes), algorithm, size)
+	}
+	key, err := mldsaBitStringBytes("subject public key", spki.SubjectPublicKey)
+	return algorithm, key, err
 }
 
 // mldsaBitStringBytes enforces the BIT STRING unused-bits check shared by

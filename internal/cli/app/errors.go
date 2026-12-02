@@ -9,8 +9,11 @@ import (
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/adapters/safenet"
+	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/pcsc"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 var wrongPINPattern = regexp.MustCompile(`wrong pin,?\s*(\d+) retries remaining`)
@@ -48,6 +51,20 @@ func (e *CLIError) Unwrap() error {
 	return e.Cause
 }
 
+// ConfirmedMutationError reports a successful changing callback followed by
+// an error ending its transaction.
+type ConfirmedMutationError struct {
+	Action string
+	Slot   piv.Slot
+	Err    error
+}
+
+func (e *ConfirmedMutationError) Error() string {
+	return fmt.Sprintf("%s in slot %s completed before card transaction cleanup failed", e.Action, SlotName(e.Slot))
+}
+
+func (e *ConfirmedMutationError) Unwrap() error { return e.Err }
+
 // ErrorMapper translates low-level errors into the stable CLI error contract.
 type ErrorMapper struct{}
 
@@ -59,6 +76,33 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	var cliErr *CLIError
 	if errors.As(err, &cliErr) {
 		return cliErr
+	}
+	var confirmed *ConfirmedMutationError
+	if errors.As(err, &confirmed) {
+		return newCLIError("partial-failure", confirmed.Error(), "inspect the slot before running another mutation", 7, err)
+	}
+	var partial *adapters.SlotMutationError
+	if errors.As(err, &partial) {
+		return newCLIError("partial-failure", partial.Error(), "inspect the slot before retrying; public storage may already have changed", 7, err)
+	}
+	if errors.Is(err, piv.ErrPublicKeyConflict) {
+		hint := "inspect the native key metadata, stored public key and certificate"
+		if errors.Is(err, adapters.ErrCertificateRecoveredKeyConflict) {
+			hint = "if the current certificate belongs to the slot key, export and reimport it into the same slot, then retry certificate deletion"
+		}
+		return newCLIError("public-key-conflict", "the slot contains conflicting public key material", hint, 6, err)
+	}
+	if errors.Is(err, piv.ErrMalformedPublicObject) {
+		return newCLIError("invalid-public-object", "the slot contains malformed public data", "inspect the slot data objects before replacing them", 7, err)
+	}
+	if errors.Is(err, piv.ErrPublicKeyNotFound) {
+		return NotFoundError("the slot public key is not available", "inspect slot state with piv slot show <slot>", err)
+	}
+	if errors.Is(err, yubikey.ErrCertificateAlgorithmUnsupported) {
+		return UnsupportedError(err.Error(), "use a slot backed by an algorithm that supports certificates", err)
+	}
+	if errors.Is(err, safenet.ErrSlotResetPublicObject) {
+		return RefusedError(err.Error(), "inspect the standard slot object with piv slot show", err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return TransportError("the operation timed out", "increase --timeout or rerun with --trace ops", err)

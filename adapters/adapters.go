@@ -49,6 +49,16 @@ type KeyDeletionAdapter interface {
 	DeleteKey(session *Session, slot piv.Slot) error
 }
 
+// KeyDeletionMutationAdapter inspects and applies private-key deletion and
+// public-object cleanup. A slot with nothing to delete returns false.
+type KeyDeletionMutationAdapter interface {
+	// KeyDeletionNeeded checks whether deletion or cleanup is needed without
+	// authenticating or writing.
+	KeyDeletionNeeded(session *Session, slot piv.Slot) (bool, error)
+	// ApplyKeyDeletion rechecks the slot and acts in the same transaction.
+	ApplyKeyDeletion(session *Session, slot piv.Slot) (bool, error)
+}
+
 // KeyAttestationAdapter defines device-specific key attestation behavior.
 //
 // Tokens that can prove a slot key was generated on-device implement this
@@ -94,6 +104,18 @@ type CertificateAdapter interface {
 	// DeleteCertificate removes the certificate while preserving any
 	// vendor-specific slot state required by the token.
 	DeleteCertificate(session *Session, slot piv.Slot) error
+}
+
+// CertificateMutationAdapter previews and applies a certificate change. A nil
+// certData removes the certificate. A non-nil value must be valid certificate
+// DER. The adapter owns all slot inspection and validation.
+type CertificateMutationAdapter interface {
+	// CertificateChangeNeeded inspects the current state without authenticating
+	// or writing. ApplyCertificateChange independently revalidates that state.
+	CertificateChangeNeeded(session *Session, slot piv.Slot, certData []byte) (bool, error)
+	// ApplyCertificateChange returns true after the requested writes complete.
+	// It only authenticates when a write is needed.
+	ApplyCertificateChange(session *Session, slot piv.Slot, certData []byte) (bool, error)
 }
 
 // SerialNumberAdapter defines vendor-specific serial number retrieval.

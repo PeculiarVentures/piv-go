@@ -138,9 +138,7 @@ func newSigningTestCard(t *testing.T, withMetadata bool, pinPolicy byte) *emulat
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetSuccessResponse(0x20, nil)
 	card.SetSuccessResponse(0x87, signatureObject)
-	card.RegisterINSHandler(0xCB, func(_ *emulator.Card, _ []byte) ([]byte, error) {
-		return emulator.BuildSuccessResponse(publicKeyObject), nil
-	})
+	stubCertificateObjects(card, map[uint][]byte{piv.ObjectCertDigitalSig: publicKeyObject})
 	if withMetadata {
 		card.SetSuccessResponse(0xF7, encodeYubiKeySlotMetadata(pinPolicy, point))
 	}
@@ -203,6 +201,16 @@ func hasINS(commands [][]byte, ins byte) bool {
 	return false
 }
 
+func countINS(commands [][]byte, ins byte) int {
+	count := 0
+	for _, command := range commands {
+		if len(command) > 1 && command[1] == ins {
+			count++
+		}
+	}
+	return count
+}
+
 func assertCommandOrder(t *testing.T, commands [][]byte, firstINS byte, secondINS byte) {
 	t.Helper()
 	firstIndex := -1
@@ -233,12 +241,12 @@ func assertCommandOrder(t *testing.T, commands [][]byte, firstINS byte, secondIN
 // TestKeyDeleteUnknownSlotStateRefusesNoOp covers the P2 regression where
 // KeyDelete returned success Changed=false ("key is already absent") without
 // sending MOVE KEY when the slot state was unknown (public object absent,
-// metadata read 6F00). Unknown must surface as an explicit error.
+// unavailable metadata). Unknown must surface as an explicit error.
 func TestKeyDeleteUnknownSlotStateRefusesNoOp(t *testing.T) {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetResponse(0xCB, nil, uint16(iso7816.SwFileNotFound))
-	card.SetResponse(0xF7, nil, uint16(iso7816.SwUnknown))
+	card.SetResponse(0xF7, nil, uint16(iso7816.SwInsNotSupported))
 	targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
 		"YubiKey Test": func() piv.Card { return card },
 	}}, nil, bytes.NewReader(nil), &bytes.Buffer{})

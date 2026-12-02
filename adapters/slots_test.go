@@ -5,8 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"fmt"
 	"math/big"
 	"os"
@@ -288,9 +290,104 @@ func TestDescribeSlotMLDSACertificateOnly(t *testing.T) {
 	}
 }
 
-func TestDescribeSlotPreservesCertificatePayloadForCompressedInfo(t *testing.T) {
-	// ParseCertificateObject historically returns tag 70 verbatim even when
-	// certificate info says compressed. Inspection keeps that same payload.
+func TestDescribeSlotMLDSACertificateSignedByECDSA(t *testing.T) {
+	golden, err := os.ReadFile("../piv/testdata/mldsa44-leaf.der")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq, err := piv.ParseMLDSACertificateDER(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &piv.OpaquePublicKey{Algorithm: pq.Algorithm, Raw: pq.PublicKey}
+	der := makeECDSASignedMLDSACertificate(t, want)
+	if _, err := piv.ParseMLDSACertificateDER(der); err == nil {
+		t.Fatal("ML-DSA certificate verification profile must reject an ECDSA signature")
+	}
+	key, err := piv.CertificatePublicKey(der)
+	if err != nil || !piv.PublicKeysEqual(key, want) {
+		t.Fatalf("certificate key = %T, %v", key, err)
+	}
+
+	description := adapterslots.DescribeDataObject(iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, der)), nil)
+	if description.CertState != adaptercore.SlotStatePresent || description.KeyState != adaptercore.SlotStateUnknown ||
+		description.KeyAlgorithm != "mldsa44" || description.PublicKeySource != adaptercore.PublicKeySourceCertificate ||
+		description.PublicKeyError != nil || !piv.PublicKeysEqual(description.PublicKey, want) ||
+		description.CertLabel != "CN=ML-DSA leaf" {
+		t.Fatalf("slot inspection = key %T, algorithm %q, label %q, error %v",
+			description.PublicKey, description.KeyAlgorithm, description.CertLabel, description.PublicKeyError)
+	}
+}
+
+func makeECDSASignedMLDSACertificate(t *testing.T, key *piv.OpaquePublicKey) []byte {
+	t.Helper()
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ECDSA issuer"},
+		NotBefore: now, NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &issuer.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err = x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := piv.MarshalMLDSAPKIXPublicKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaSHA256 := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}}
+	tbs, err := asn1.Marshal(struct {
+		Version   int `asn1:"explicit,tag:0"`
+		Serial    *big.Int
+		Signature pkix.AlgorithmIdentifier
+		Issuer    asn1.RawValue
+		Validity  struct{ NotBefore, NotAfter time.Time }
+		Subject   pkix.RDNSequence
+		PublicKey asn1.RawValue
+	}{
+		Version: 2, Serial: big.NewInt(2), Signature: ecdsaSHA256,
+		Issuer:    asn1.RawValue{FullBytes: ca.RawSubject},
+		Validity:  struct{ NotBefore, NotAfter time.Time }{now, now.Add(time.Hour)},
+		Subject:   pkix.Name{CommonName: "ML-DSA leaf"}.ToRDNSequence(),
+		PublicKey: asn1.RawValue{FullBytes: spki},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(tbs)
+	signature, err := ecdsa.SignASN1(rand.Reader, issuer, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := asn1.Marshal(struct {
+		TBS       asn1.RawValue
+		Algorithm pkix.AlgorithmIdentifier
+		Signature asn1.BitString
+	}{asn1.RawValue{FullBytes: tbs}, ecdsaSHA256, asn1.BitString{Bytes: signature, BitLength: 8 * len(signature)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cert.CheckSignatureFrom(ca); err != nil {
+		t.Fatalf("verify ECDSA issuer signature: %v", err)
+	}
+	return der
+}
+
+func TestDescribeSlotPreservesRawPayloadForBrokenCompressedCertificate(t *testing.T) {
+	// A truncated GZIP payload remains observable in CertRaw while CertDER
+	// is unavailable; the presence of raw data must not become unknown absence.
 	compressed := []byte{0x1f, 0x8b, 0x08, 0x00}
 	inner := append(iso7816.EncodeTLV(0x70, compressed), iso7816.EncodeTLV(0x71, []byte{0x01})...)
 	card := emulator.NewCard()
@@ -299,8 +396,8 @@ func TestDescribeSlotPreservesCertificatePayloadForCompressedInfo(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.CertState != adaptercore.SlotStateError || !bytes.Equal(d.CertDER, compressed) {
-		t.Fatalf("compressed tag 70 must remain raw and unparsed: %+v", d)
+	if d.CertState != adaptercore.SlotStateError || d.CertError == nil || d.CertUnknown || len(d.CertDER) != 0 || !bytes.Equal(d.CertRaw, compressed) {
+		t.Fatalf("broken compressed tag 70 must retain its raw payload and decode error: %+v", d)
 	}
 }
 

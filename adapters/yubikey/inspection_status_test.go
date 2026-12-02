@@ -47,7 +47,7 @@ func TestInspectionMetadataFailuresRemainErrors(t *testing.T) {
 					return emulator.BuildResponse(tc.data, tc.sw), nil
 				})
 				// Valid fallback material must not hide a metadata failure.
-				card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, yubiKeyTestPoint(t)))))
+				setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, yubiKeyTestPoint(t)))))
 				card.SetResponse(0x20, nil, 0x63C3)
 				session := newSlotDescriptionSession(card)
 				adapter := NewAdapter()
@@ -64,6 +64,15 @@ func TestInspectionMetadataFailuresRemainErrors(t *testing.T) {
 				}
 				if err == nil {
 					t.Fatal("expected metadata failure, got nil")
+				}
+				if malformed := errors.Is(err, piv.ErrMalformedPublicObject); malformed != (tc.sw == iso7816.SwSuccess) {
+					t.Fatalf("only a malformed success response should classify as malformed, got %v", err)
+				}
+				if operation == "public-key" && tc.sw == iso7816.SwReferencedDataNotFound {
+					if !errors.Is(err, piv.ErrPublicKeyConflict) || errors.Is(err, piv.ErrPublicKeyNotFound) || len(card.TransmittedCommands) != 3 {
+						t.Fatalf("authoritative absence must expose stale evidence as a conflict: err=%v commands=%X", err, card.TransmittedCommands)
+					}
+					return
 				}
 				if tc.transportErr != nil && !errors.Is(err, tc.transportErr) {
 					t.Fatalf("transport cause lost: %v", err)
@@ -102,13 +111,13 @@ func TestPublicKeyFallbackReadsSharedObjectOnce(t *testing.T) {
 	for _, sw := range []uint16{iso7816.SwInsNotSupported, iso7816.SwClaNotSupported} {
 		card := emulator.NewCard()
 		card.SetResponse(0xF7, nil, sw)
-		card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
+		setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
 		key, err := NewAdapter().ReadPublicKey(newSlotDescriptionSession(card), piv.SlotAuthentication)
 		if err != nil || key == nil {
 			t.Fatalf("certificate fallback: key=%v err=%v", key, err)
 		}
-		if len(card.TransmittedCommands) != 2 || card.TransmittedCommands[1][1] != 0xCB {
-			t.Fatalf("expected one shared object read after metadata: %X", card.TransmittedCommands)
+		if len(card.TransmittedCommands) != 3 || card.TransmittedCommands[1][1] != 0xCB || card.TransmittedCommands[2][1] != 0xCB {
+			t.Fatalf("expected one read of each public object after metadata: %X", card.TransmittedCommands)
 		}
 	}
 }
@@ -116,7 +125,7 @@ func TestPublicKeyFallbackReadsSharedObjectOnce(t *testing.T) {
 func TestPublicKeyFallbackPreservesMalformedTemplateError(t *testing.T) {
 	card := emulator.NewCard()
 	inner := append(iso7816.EncodeTLV(0x7F49, []byte{0x86}), iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))...)
-	card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0x53, inner))
+	setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, inner))
 	if key, err := NewAdapter().ReadPublicKey(newSlotDescriptionSession(card), piv.SlotAuthentication); err == nil || key != nil {
 		t.Fatalf("malformed template must not be hidden by certificate fallback: key=%v err=%v", key, err)
 	}

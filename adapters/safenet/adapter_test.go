@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -399,11 +400,21 @@ func TestSafeNetAdapterReadPublicKeyUsesMirrorCertificateFallback(t *testing.T) 
 }
 
 func TestSafeNetAdapterPutCertificatePreservesMirrorPublicKey(t *testing.T) {
-	publicKeyObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, internalutil.MustEncodeUncompressedPoint(elliptic.P256(), elliptic.P256().Params().Gx, elliptic.P256().Params().Gy))))
+	cert := mustCreateSafeNetTestCertificate(t)
+	parsed, err := x509.ParseCertificate(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := parsed.PublicKey.(*ecdsa.PublicKey).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKeyObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 	challenge := []byte{0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
 	challengeResp := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, challenge))
 
 	mock := emulator.NewCard()
+	mock.SetSuccessResponse(0xA4, nil)
 	mock.EnqueueResponse(0x87, challengeResp, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0x87, nil, uint16(iso7816.SwSuccess))
 	mock.SetSuccessResponse(0xCB, publicKeyObject)
@@ -416,15 +427,10 @@ func TestSafeNetAdapterPutCertificatePreservesMirrorPublicKey(t *testing.T) {
 		ManagementKey:       defaultManagementKey,
 	}
 
-	if err := NewAdapter().PutCertificate(session, piv.SlotAuthentication, []byte("cert")); err != nil {
+	if err := NewAdapter().PutCertificate(session, piv.SlotAuthentication, cert); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	for _, command := range mock.TransmittedCommands {
-		if len(command) > 10 && command[1] == 0xDB && bytes.Equal(command[5:10], []byte{0x5C, 0x03, 0xFF, 0xF3, 0x05}) {
-			t.Fatalf("expected no PUT DATA to mirror object FFF305, but found one")
-		}
-	}
 	var seenStandardSlot bool
 	for _, command := range mock.TransmittedCommands {
 		if len(command) > 10 && command[1] == 0xDB && bytes.Equal(command[5:10], []byte{0x5C, 0x03, 0x5F, 0xC1, 0x05}) {
@@ -508,90 +514,70 @@ func TestFinalizeGenerateKeyStoresAndVerifiesMirrorObject(t *testing.T) {
 	publicKey := &ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}
 	obj, err := encodePublicObject(piv.AlgECCP256, publicKey)
 	if err != nil {
-		t.Fatalf("encode public object: %v", err)
+		t.Fatal(err)
 	}
-
 	mock := emulator.NewCard()
 	mock.SetSuccessResponse(0xDB, nil)
-	mock.EnqueueResponse(0xCB, []byte{0x8A, 0x01, 0x05, 0x80, 0x01, piv.AlgECCP256, 0x9D, 0x01, 0x55}, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0xCB, obj, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0xCB, obj, uint16(iso7816.SwSuccess))
-
-	session := &adapters.Session{Client: piv.NewClient(mock), ReaderName: "SafeNet eToken Fusion"}
-	if err := NewAdapter().FinalizeGenerateKey(session, piv.SlotSignature, piv.AlgECCP256, publicKey); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	mock.EnqueueResponse(0xCB, []byte{0x8A, 1, 5, 0x80, 1, piv.AlgECCP256, 0x9D, 1, 0x55}, iso7816.SwSuccess)
+	mock.EnqueueResponse(0xCB, obj, iso7816.SwSuccess)
+	if err := NewAdapter().FinalizeGenerateKey(&adapters.Session{Client: piv.NewClient(mock)}, piv.SlotSignature, piv.AlgECCP256, publicKey); err != nil {
+		t.Fatal(err)
 	}
-
-	if len(mock.TransmittedCommands) != 4 {
-		t.Fatalf("expected 4 commands, got %d", len(mock.TransmittedCommands))
+	if len(mock.TransmittedCommands) != 3 {
+		t.Fatalf("expected three commands, got %d", len(mock.TransmittedCommands))
 	}
-	if mock.TransmittedCommands[0][1] != 0xDB {
-		t.Fatalf("expected first command to be PUT DATA, got %02X", mock.TransmittedCommands[0][1])
+	read, err := iso7816.ParseCommand(mock.TransmittedCommands[2])
+	if err != nil {
+		t.Fatal(err)
 	}
-	if mock.TransmittedCommands[1][1] != 0xCB {
-		t.Fatalf("expected second command to be GET DATA for generation metadata, got %02X", mock.TransmittedCommands[1][1])
-	}
-	if mock.TransmittedCommands[2][1] != 0xCB {
-		t.Fatalf("expected third command to be GET DATA for standard slot presence, got %02X", mock.TransmittedCommands[2][1])
-	}
-	if mock.TransmittedCommands[3][1] != 0xCB {
-		t.Fatalf("expected fourth command to be GET DATA for mirror object verification, got %02X", mock.TransmittedCommands[3][1])
-	}
-	if !bytes.Equal(mock.TransmittedCommands[0][5:10], []byte{0x5C, 0x03, 0xFF, 0xF3, 0x0A}) {
-		t.Fatalf("expected PUT DATA to mirror object FFF30A, got % X", mock.TransmittedCommands[0][5:10])
-	}
-	if !bytes.Equal(mock.TransmittedCommands[1][5:10], []byte{0x4D, 0x03, 0xFF, 0x90, 0x0C}) {
-		t.Fatalf("expected GET DATA for generation object FF900C, got % X", mock.TransmittedCommands[1][5:10])
-	}
-	if !bytes.Equal(mock.TransmittedCommands[2][5:10], []byte{0x5C, 0x03, 0x5F, 0xC1, 0x0A}) {
-		t.Fatalf("expected GET DATA for standard slot object 5FC10A, got % X", mock.TransmittedCommands[2][5:10])
-	}
-	if !bytes.Equal(mock.TransmittedCommands[3][5:10], []byte{0x5C, 0x03, 0xFF, 0xF3, 0x0A}) {
-		t.Fatalf("expected GET DATA to verify mirror object FFF30A, got % X", mock.TransmittedCommands[3][5:10])
+	if read.Ins != 0xCB || !bytes.Equal(read.Data, []byte{0x5C, 3, 0xFF, 0xF3, 0x0A}) {
+		t.Fatalf("finalization must verify the new mirror: %X", read.Data)
 	}
 }
 
-func TestFinalizeGenerateKeyStoresStandardPublicKeyWhenAbsent(t *testing.T) {
-	publicKey := &ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}
-	obj, err := encodePublicObject(piv.AlgECCP256, publicKey)
-	if err != nil {
-		t.Fatalf("encode public object: %v", err)
-	}
-
+func TestFinalizeGenerateKeyReportsPartialFailure(t *testing.T) {
+	key := &ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}
 	mock := emulator.NewCard()
-	mock.SetSuccessResponse(0xDB, nil)
-	mock.EnqueueResponse(0xCB, []byte{0x8A, 0x01, 0x05, 0x80, 0x01, piv.AlgECCP256, 0x9D, 0x01, 0x55}, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwFileNotFound))
-	mock.EnqueueResponse(0xCB, obj, uint16(iso7816.SwSuccess))
+	mock.SetResponse(0xDB, nil, iso7816.SwSecurityNotSatisfied)
+	err := NewAdapter().FinalizeGenerateKey(&adapters.Session{Client: piv.NewClient(mock)}, piv.SlotSignature, piv.AlgECCP256, key)
+	var partial *adapters.SlotMutationError
+	if !errors.As(err, &partial) || !partial.PrivateKeyMayHaveChanged || !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+		t.Fatalf("expected partial persistence failure: %v", err)
+	}
+}
 
-	session := &adapters.Session{Client: piv.NewClient(mock), ReaderName: "SafeNet eToken Fusion"}
-	if err := NewAdapter().FinalizeGenerateKey(session, piv.SlotSignature, piv.AlgECCP256, publicKey); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(mock.TransmittedCommands) != 5 {
-		t.Fatalf("expected 5 commands, got %d", len(mock.TransmittedCommands))
-	}
-	if mock.TransmittedCommands[0][1] != 0xDB {
-		t.Fatalf("expected first command to be PUT DATA to mirror object, got %02X", mock.TransmittedCommands[0][1])
-	}
-	if !bytes.Equal(mock.TransmittedCommands[0][5:10], []byte{0x5C, 0x03, 0xFF, 0xF3, 0x0A}) {
-		t.Fatalf("expected mirror object write to FFF30A, got % X", mock.TransmittedCommands[0][5:10])
-	}
-	if mock.TransmittedCommands[1][1] != 0xCB {
-		t.Fatalf("expected second command to be GET DATA for generation metadata, got %02X", mock.TransmittedCommands[1][1])
-	}
-	if mock.TransmittedCommands[2][1] != 0xCB {
-		t.Fatalf("expected third command to be GET DATA for standard slot presence, got %02X", mock.TransmittedCommands[2][1])
-	}
-	if mock.TransmittedCommands[3][1] != 0xDB {
-		t.Fatalf("expected fourth command to be PUT DATA for standard generated public key, got %02X", mock.TransmittedCommands[3][1])
-	}
-	if !bytes.Equal(mock.TransmittedCommands[3][5:10], []byte{0x5C, 0x03, 0x5F, 0xC1, 0x0A}) {
-		t.Fatalf("expected PUT DATA to slot object 5FC10A, got % X", mock.TransmittedCommands[3][5:10])
-	}
-	if mock.TransmittedCommands[4][1] != 0xCB {
-		t.Fatalf("expected fifth command to be GET DATA for mirror object verification, got %02X", mock.TransmittedCommands[4][1])
+func TestPrepareGenerateKeyClassifiesClearFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		writes []uint16
+		stage  string
+	}{
+		{name: "first write rejected", writes: []uint16{iso7816.SwSecurityNotSatisfied}},
+		{name: "standard clear rejected after mirror cleared", writes: []uint16{iso7816.SwSuccess, iso7816.SwSecurityNotSatisfied}, stage: "clear previous certificate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xA4, nil)
+			card.SetSuccessResponse(0xCB, nil)
+			enqueueManagementAuthenticate(card)
+			for _, status := range tc.writes {
+				card.EnqueueResponse(0xDB, nil, status)
+			}
+			session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+			_, err := NewAdapter().GenerateKey(session, piv.SlotSignature, piv.AlgECCP384, 0, 0)
+			var partial *adapters.SlotMutationError
+			if !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+				t.Fatalf("error = %v, want denied clear", err)
+			}
+			if errors.As(err, &partial) != (tc.stage != "") || partial != nil && (partial.PrivateKeyMayHaveChanged || partial.Stage != tc.stage) {
+				t.Fatalf("unexpected partial mutation detail: %v", err)
+			}
+			for _, command := range card.TransmittedCommands {
+				if command[1] == 0x47 {
+					t.Fatal("failed preparation reached the generate command")
+				}
+			}
+		})
 	}
 }
 
@@ -605,59 +591,169 @@ func TestGenerateKeyEmulationProducesTraceAlignedAPDULog(t *testing.T) {
 		ManagementKey: []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08},
 	}
 
-	if err := client.Select(); err != nil {
-		t.Fatalf("select PIV application: %v", err)
-	}
-
 	adapter := NewAdapter()
-	if err := adapter.PrepareGenerateKey(session, piv.SlotAuthentication, piv.AlgECCP256); err != nil {
-		t.Fatalf("prepare key generation: %v", err)
+	if _, err := adapter.GenerateKey(session, piv.SlotAuthentication, piv.AlgECCP256, 0, 0); err != nil {
+		t.Fatalf("generate managed key: %v", err)
 	}
 
-	publicKey, err := client.GenerateKeyPair(piv.SlotAuthentication, piv.AlgECCP256)
-	if err != nil {
-		t.Fatalf("generate key pair: %v", err)
-	}
-
-	if err := adapter.FinalizeGenerateKey(session, piv.SlotAuthentication, piv.AlgECCP256, publicKey); err != nil {
-		t.Fatalf("finalize key generation: %v", err)
-	}
-
-	normalizedLog := testtrace.RequireMatchFile(t, "testdata/generate_key_ecc_p256_9a_apdu_trace.txt", mock.APDULog())
+	normalizedLog := testtrace.RequireMatchFile(t, "testdata/managed_generate_key_ecc_p256_9a_apdu_trace.txt", mock.APDULog())
 	if len(normalizedLog) == 0 {
 		t.Fatal("expected normalized APDU trace")
 	}
 }
 
-func TestResetSlotClearsSafeNetObjects(t *testing.T) {
-	challenge := []byte{0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
-	challengeResp := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, challenge))
-
-	mock := emulator.NewCard()
-	mock.EnqueueResponse(0x87, challengeResp, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0x87, nil, uint16(iso7816.SwSuccess))
-	mock.SetSuccessResponse(0xA4, nil)
-	mock.EnqueueResponse(0xCB, []byte{0x76, 0x34, 0x2E, 0x30, 0x30}, uint16(iso7816.SwSuccess))
-	mock.SetSuccessResponse(0xDB, nil)
-
-	session := &adapters.Session{
-		Client:              piv.NewClient(mock),
-		ManagementAlgorithm: piv.AlgAES128,
-		ManagementKey:       []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08},
+func TestResetSlotClearsMirrorBeforePrivateState(t *testing.T) {
+	const slot = piv.SlotAuthentication
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	generation, _ := generationObjectTag(slot)
+	oldKey := &ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}
+	oldMirror, err := encodePublicObject(piv.AlgECCP256, oldKey)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if err := NewAdapter().ResetSlot(session, piv.SlotAuthentication); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	rejected := iso7816.StatusError(iso7816.SwSecurityNotSatisfied)
+	lost := errors.New("lost reset response")
+	writes := []struct {
+		tag  uint
+		data []byte
+	}{
+		{mirror, []byte{0x53, 0}},
+		{generation, []byte{0x7F, 0x48, 0}},
+		{generation, []byte{0x7F, 0x49, 0}},
 	}
-
-	putDataCount := 0
-	for _, command := range mock.TransmittedCommands {
-		if len(command) > 1 && command[1] == 0xDB {
-			putDataCount++
-		}
+	for _, tc := range []struct {
+		name                  string
+		failAt                int
+		cause                 error
+		stage                 string
+		keyMayHaveChanged     bool
+		oldPrivate, oldMirror bool
+	}{
+		{"success", -1, nil, "", false, false, false},
+		{"mirror rejected", 0, rejected, "", false, true, true},
+		{"mirror response lost", 0, lost, "clear mirror public object", false, true, false},
+		{"private write rejected", 1, rejected, "clear private key", false, true, false},
+		{"private response lost", 1, lost, "clear private key", true, false, false},
+		{"generation public write rejected", 2, rejected, "clear generation public object", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xA4, nil)
+			enqueueManagementAuthenticate(card)
+			adminSelected := false
+			card.RegisterPrefixHandler([]byte{0x01, 0xA4}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				adminSelected = true
+				return emulator.BuildSuccessResponse(nil), nil
+			})
+			mirrorData, privatePresent := oldMirror, true
+			card.RegisterINSHandler(0xCB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+				if raw[0] == 0x81 {
+					return emulator.BuildSuccessResponse([]byte{0x76, '4', '.', '0', '0'}), nil
+				}
+				tag, err := dataTagFromGetDataCommand(raw)
+				if err != nil {
+					return nil, err
+				}
+				switch tag {
+				case standard:
+					return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
+				case mirror:
+					return emulator.BuildSuccessResponse(mirrorData), nil
+				default:
+					t.Fatalf("unexpected GET DATA tag %X", tag)
+					return nil, nil
+				}
+			})
+			seen := 0
+			card.RegisterINSHandler(0xDB, func(card *emulator.Card, raw []byte) ([]byte, error) {
+				index := seen
+				seen++
+				tag, data, err := decodeSafeNetPutDataCommand(raw)
+				if !card.InTransaction || !adminSelected || err != nil || index >= len(writes) || tag != writes[index].tag || !bytes.Equal(data, writes[index].data) {
+					t.Fatalf("unexpected reset write %X, error %v", raw, err)
+				}
+				if index == tc.failAt && tc.cause == rejected {
+					return emulator.BuildResponse(nil, iso7816.SwSecurityNotSatisfied), nil
+				}
+				switch index {
+				case 0:
+					mirrorData = data
+				case 1:
+					privatePresent = false
+				}
+				if index == tc.failAt {
+					return nil, tc.cause
+				}
+				return emulator.BuildSuccessResponse(nil), nil
+			})
+			session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+			adapter := NewAdapter()
+			err := adapter.ResetSlot(session, slot)
+			wantWrites := len(writes)
+			if tc.failAt >= 0 {
+				wantWrites = tc.failAt + 1
+			}
+			if !errors.Is(err, tc.cause) || seen != wantWrites || privatePresent != tc.oldPrivate {
+				t.Fatalf("reset error=%v, writes=%d, private key present=%t", err, seen, privatePresent)
+			}
+			var partial *adapters.SlotMutationError
+			if errors.As(err, &partial) != (tc.stage != "") || partial != nil &&
+				(partial.Operation != "reset slot" || partial.Stage != tc.stage || partial.PrivateKeyMayHaveChanged != tc.keyMayHaveChanged) {
+				t.Fatalf("incorrect partial reset: %v", err)
+			}
+			reconnected := adapters.NewSession(piv.NewClient(card))
+			got, err := adapter.ReadPublicKey(reconnected, slot)
+			if tc.oldMirror {
+				if err != nil || !piv.PublicKeysEqual(got, oldKey) {
+					t.Fatalf("definitively rejected mirror write changed the old public key: %v", err)
+				}
+			} else if got != nil || !errors.Is(err, piv.ErrPublicKeyNotFound) {
+				t.Fatalf("reset left stale public evidence after reconnect: key=%v, error=%v", got, err)
+			}
+		})
 	}
-	if putDataCount != 3 {
-		t.Fatalf("expected 3 PUT DATA commands, got %d", putDataCount)
+}
+
+func TestResetSlotRefusesProtectedOrUnreadableStandardObject(t *testing.T) {
+	const slot = piv.SlotAuthentication
+	point, err := (&ecdsa.PublicKey{Curve: elliptic.P256(), X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy}).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
+	disconnected := errors.New("standard object read lost")
+	for _, tc := range []struct {
+		name string
+		data []byte
+		sw   uint16
+		err  error
+		want error
+	}{
+		{"certificate", buildCertificateObject(mustCreateSafeNetTestCertificate(t)), iso7816.SwSuccess, nil, ErrSlotResetPublicObject},
+		{"legacy public template", template, iso7816.SwSuccess, nil, ErrSlotResetPublicObject},
+		{"malformed public object", []byte{0x53, 0x01, 0x70}, iso7816.SwSuccess, nil, piv.ErrMalformedPublicObject},
+		{"authorization failure", nil, iso7816.SwSecurityNotSatisfied, nil, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+		{"transport failure", nil, 0, disconnected, disconnected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xA4, nil)
+			card.RegisterINSHandler(0xCB, func(card *emulator.Card, raw []byte) ([]byte, error) {
+				if !card.InTransaction {
+					t.Errorf("standard object inspection ran outside the transaction: %X", raw)
+				}
+				if tc.err != nil {
+					return nil, tc.err
+				}
+				return emulator.BuildResponse(tc.data, tc.sw), nil
+			})
+			session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+			if err := NewAdapter().ResetSlot(session, slot); !errors.Is(err, tc.want) {
+				t.Fatalf("reset = %v; want %v", err, tc.want)
+			}
+			requireNoSafeNetCertificateWrite(t, card)
+		})
 	}
 }
 

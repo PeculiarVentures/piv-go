@@ -2,6 +2,7 @@ package piv
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"errors"
@@ -12,6 +13,78 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/emulator"
 )
+
+func gzipCertificatePayload(t *testing.T, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestParseCertificateObjectDER(t *testing.T) {
+	der := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
+	for _, tc := range []struct {
+		name string
+		cert []byte
+		info []byte
+	}{
+		{name: "legacy without CertInfo", cert: der},
+		{name: "uncompressed", cert: der, info: []byte{0}},
+		{name: "gzip", cert: gzipCertificatePayload(t, der), info: []byte{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := iso7816.EncodeTLV(0x70, tc.cert)
+			if tc.info != nil {
+				inner = append(inner, iso7816.EncodeTLV(0x71, tc.info)...)
+			}
+			data := iso7816.EncodeTLV(0x53, inner)
+			got, err := ParseCertificateObjectDER(data)
+			if err != nil || !bytes.Equal(got, der) {
+				t.Fatalf("DER = %X, error = %v", got, err)
+			}
+			raw, err := ParseCertificateObject(data)
+			if err != nil || !bytes.Equal(raw, tc.cert) {
+				t.Fatalf("raw tag 70 = %X, error = %v", raw, err)
+			}
+		})
+	}
+}
+
+func TestParseCertificateObjectDERRejectsInvalidCompression(t *testing.T) {
+	valid := gzipCertificatePayload(t, []byte{0x30, 0})
+	badChecksum := bytes.Clone(valid)
+	badChecksum[len(badChecksum)-8] ^= 0xff
+	for _, tc := range []struct {
+		name string
+		cert []byte
+		info []byte
+	}{
+		{name: "invalid gzip", cert: []byte("not gzip"), info: []byte{1}},
+		{name: "truncated gzip", cert: valid[:len(valid)-1], info: []byte{1}},
+		{name: "invalid checksum", cert: badChecksum, info: []byte{1}},
+		{name: "trailing garbage", cert: append(bytes.Clone(valid), 0x42), info: []byte{1}},
+		{name: "oversized gzip", cert: gzipCertificatePayload(t, bytes.Repeat([]byte{0}, 64*1024+1)), info: []byte{1}},
+		{name: "reserved compression", cert: valid, info: []byte{2}},
+		{name: "reserved flag", cert: valid, info: []byte{0x81}},
+		{name: "empty CertInfo", cert: valid},
+		{name: "multi-byte CertInfo", cert: valid, info: []byte{0, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := iso7816.EncodeTLV(0x70, tc.cert)
+			inner = append(inner, iso7816.EncodeTLV(0x71, tc.info)...)
+			got, err := ParseCertificateObjectDER(iso7816.EncodeTLV(0x53, inner))
+			if err == nil || got != nil {
+				t.Fatalf("invalid compression returned %d decoded bytes and error %v", len(got), err)
+			}
+		})
+	}
+}
 
 func TestClient_ReadCertificate_Success(t *testing.T) {
 	mock := emulator.NewCard()

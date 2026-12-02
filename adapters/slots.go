@@ -38,6 +38,17 @@ const (
 	PublicKeySourceCertificate    PublicKeySource = "certificate"
 )
 
+// CertificateSource identifies the physical object containing a certificate.
+// A mirror certificate is readable compatibility data, but does not establish
+// that independent PIV middleware can read the standard certificate object.
+type CertificateSource string
+
+const (
+	CertificateSourceStandard    CertificateSource = "standard"
+	CertificateSourceMirror      CertificateSource = "mirror"
+	CertificateSourceAttestation CertificateSource = "attestation"
+)
+
 // SlotDescription summarizes the observable state of a PIV slot.
 //
 // One DescribeSlot call reads each physical data object at most once, so all
@@ -48,8 +59,25 @@ const (
 // object establishes private-key presence or absence. PublicKey can be known
 // while KeyState is unknown.
 type SlotDescription struct {
-	KeyState   SlotState
-	KeyPresent bool
+	// Slot identifies the reference inspected for this description.
+	Slot piv.Slot
+	// ManagedKeyState describes logical evidence from persisted templates or
+	// authoritative native public-key metadata.
+	// It is independent of KeyState, which describes physical key observability.
+	ManagedKeyState SlotState
+	// PublicKeyError includes malformed, conflicting and unreadable public
+	// evidence even when authoritative metadata supplies PublicKey.
+	PublicKeyError error
+	// StandaloneKeyState and StandaloneKeyError describe the adapter's separate
+	// public storage object before native metadata is merged. Present means a
+	// recognized managed record; these fields never establish a private key.
+	StandaloneKeyState SlotState
+	StandaloneKeyError error
+	// PublicKeyConsistent is true only when native metadata confirms the public
+	// copies. Without native metadata matching copies remain unverified.
+	PublicKeyConsistent bool
+	KeyState            SlotState
+	KeyPresent          bool
 	// KeyUnknownReason describes a successful but private-key-blind read.
 	// It is empty for known states and read or parse errors.
 	KeyUnknownReason KeyUnknownReason
@@ -67,19 +95,27 @@ type SlotDescription struct {
 	// PublicKeySource is empty when no public key could be read. Callers must
 	// inspect KeyState separately before asserting private-key presence.
 	PublicKeySource PublicKeySource
-	CertState       SlotState
-	CertPresent     bool
-	CertLabel       string
+	// PublicKeyRecovered marks a stored public key derived from a certificate
+	// without independent evidence that it matches the private key.
+	PublicKeyRecovered bool
+	CertState          SlotState
+	CertPresent        bool
+	CertLabel          string
 	// CertUnknown reports that certificate absence could not be confirmed:
 	// the certificate read failed with an ambiguous error rather than a
 	// definitive not-found status. CertError carries that error.
 	CertUnknown bool
-	// CertDER is the certificate payload read from the slot. It is kept
-	// even when x509 parsing fails, with CertError carrying the failure.
-	CertDER []byte
+	// CertDER is the decoded certificate payload. It is kept on X.509 parse
+	// failures; CertRaw retains tag-70 bytes even if decompression fails.
+	CertDER    []byte
+	CertRaw    []byte
+	CertSource CertificateSource
 	// CertError carries a certificate read or parse error. It is nil when
 	// the certificate parsed successfully or was definitively absent.
 	CertError error
+	// InvalidCertificatePayload identifies a certificate decoding error in a
+	// structurally understood object. It excludes storage and transport errors.
+	InvalidCertificatePayload bool
 	// Metadata carries the normalized vendor metadata when the adapter
 	// could read it; nil when metadata is unavailable for the slot.
 	Metadata *KeyMetadata
@@ -98,7 +134,7 @@ func (d *SlotDescription) SetKeyState(state SlotState, err error) {
 func (d *SlotDescription) SetCertState(state SlotState, err error) {
 	d.CertState = state
 	d.CertPresent = state == SlotStatePresent
-	d.CertUnknown = state == SlotStateUnknown || state == SlotStateError && len(d.CertDER) == 0
+	d.CertUnknown = state == SlotStateUnknown || state == SlotStateError && len(d.CertDER) == 0 && len(d.CertRaw) == 0
 	d.CertError = err
 }
 
