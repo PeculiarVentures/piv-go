@@ -1,6 +1,7 @@
 package safenet
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -38,7 +39,7 @@ func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.Manag
 	if err := session.Client.Select(); err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: select PIV application: %w", err)
 	}
-	data, err := getMetadata(session.Client, 0xFF840B)
+	data, err := getCredentialMetadata(session.Client, 0xFF840B)
 	if err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: read management key status: %w", err)
 	}
@@ -116,6 +117,24 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte) error {
 		return err
 	}
 	return nil
+}
+
+func getCredentialMetadata(client *piv.Client, tag uint) ([]byte, error) {
+	var data []byte
+	// Keep the selection and retry together so another PC/SC client cannot change the applet between them.
+	err := client.WithTransaction(context.Background(), func(scoped *piv.Client) error {
+		var err error
+		data, err = getMetadata(scoped, tag)
+		if !iso7816.IsStatus(err, iso7816.SwLogicalChannelNotSupported) {
+			return err
+		}
+		if err := selectAdminApplet(scoped); err != nil {
+			return err
+		}
+		data, err = getMetadata(scoped, tag)
+		return err
+	})
+	return data, err
 }
 
 func getMetadata(client *piv.Client, tag uint) ([]byte, error) {

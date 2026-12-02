@@ -7,33 +7,35 @@ import (
 
 // Well-known ISO 7816 status words.
 const (
-	SwSuccess                uint16 = 0x9000
-	SwFileNotFound           uint16 = 0x6A82
-	SwSecurityNotSatisfied   uint16 = 0x6982
-	SwAuthBlocked            uint16 = 0x6983
-	SwConditionsNotMet       uint16 = 0x6985
-	SwWrongData              uint16 = 0x6A80
-	SwReferencedDataNotFound uint16 = 0x6A88
-	SwIncorrectP1P2          uint16 = 0x6A86
-	SwWrongLength            uint16 = 0x6700
-	SwInsNotSupported        uint16 = 0x6D00
-	SwClaNotSupported        uint16 = 0x6E00
-	SwUnknown                uint16 = 0x6F00
+	SwSuccess                    uint16 = 0x9000
+	SwFileNotFound               uint16 = 0x6A82
+	SwSecurityNotSatisfied       uint16 = 0x6982
+	SwAuthBlocked                uint16 = 0x6983
+	SwConditionsNotMet           uint16 = 0x6985
+	SwWrongData                  uint16 = 0x6A80
+	SwReferencedDataNotFound     uint16 = 0x6A88
+	SwIncorrectP1P2              uint16 = 0x6A86
+	SwWrongLength                uint16 = 0x6700
+	SwLogicalChannelNotSupported uint16 = 0x6881
+	SwInsNotSupported            uint16 = 0x6D00
+	SwClaNotSupported            uint16 = 0x6E00
+	SwUnknown                    uint16 = 0x6F00
 )
 
 var statusMessages = map[uint16]string{
-	SwSuccess:                "success",
-	SwFileNotFound:           "file not found",
-	SwSecurityNotSatisfied:   "security status not satisfied",
-	SwAuthBlocked:            "authentication method blocked",
-	SwConditionsNotMet:       "conditions of use not satisfied",
-	SwWrongData:              "wrong data",
-	SwReferencedDataNotFound: "referenced data not found",
-	SwIncorrectP1P2:          "incorrect P1/P2",
-	SwWrongLength:            "wrong length",
-	SwInsNotSupported:        "instruction not supported",
-	SwClaNotSupported:        "class not supported",
-	SwUnknown:                "unknown error",
+	SwSuccess:                    "success",
+	SwFileNotFound:               "file not found",
+	SwSecurityNotSatisfied:       "security status not satisfied",
+	SwAuthBlocked:                "authentication method blocked",
+	SwConditionsNotMet:           "conditions of use not satisfied",
+	SwWrongData:                  "wrong data",
+	SwReferencedDataNotFound:     "referenced data not found",
+	SwIncorrectP1P2:              "incorrect P1/P2",
+	SwWrongLength:                "wrong length",
+	SwLogicalChannelNotSupported: "logical channel not supported",
+	SwInsNotSupported:            "instruction not supported",
+	SwClaNotSupported:            "class not supported",
+	SwUnknown:                    "unknown error",
 }
 
 type statusWordCarrier interface {
