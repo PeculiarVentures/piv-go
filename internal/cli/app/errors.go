@@ -77,6 +77,9 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.As(err, &cliErr) {
 		return cliErr
 	}
+	if errors.Is(err, piv.ErrInvalidPINLength) {
+		return newCLIError("usage-error", "verification value must be 1 to 8 bytes long", "count bytes, including spaces and any multibyte characters", 1, err)
+	}
 	var managementMutation *adapters.ManagementKeyMutationError
 	if errors.As(err, &managementMutation) {
 		message := fmt.Sprintf("management key may have changed (%s failed)", managementMutation.Stage)

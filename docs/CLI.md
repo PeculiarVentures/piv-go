@@ -76,6 +76,12 @@ piv mgm rotate --reader "YubiKey 5C NFC" --new-alg aes128 --dry-run
 piv setup reset --reader "YubiKey 5C NFC" --dry-run
 ```
 
+PINs and PUKs retain leading and trailing spaces. The CLI removes one trailing
+LF, CRLF, or CR from environment variables and lines read from stdin. If this
+leaves the environment value empty, the CLI proceeds to the next configured
+input source. For `pin verify`, the SDK accepts 1 to 8 bytes and the token
+applies its own PIN rules.
+
 For `piv key sign`, the CLI resolves best-effort key metadata before deciding
 whether to call `VERIFY PIN`.
 

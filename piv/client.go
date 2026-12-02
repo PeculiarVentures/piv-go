@@ -43,20 +43,9 @@ func (c *Client) GetData(tag uint) ([]byte, error) {
 	return resp.Data, nil
 }
 
-// VerifyPIN sends the VERIFY command to authenticate the cardholder PIN.
+// VerifyPIN authenticates the cardholder PIN. The PIN must be 1 to 8 bytes long.
 func (c *Client) VerifyPIN(pin string) error {
-	resp, err := c.sendCommand(verifyPINCommand(pin))
-	if err != nil {
-		return fmt.Errorf("piv: verify pin: %w", err)
-	}
-	sw := resp.StatusWord()
-	if retries, ok := iso7816.IsPINRetryStatus(sw); ok {
-		return fmt.Errorf("piv: verify pin: wrong PIN, %d retries remaining: %w", retries, resp.Err())
-	}
-	if err := resp.Err(); err != nil {
-		return fmt.Errorf("piv: verify pin: %w", err)
-	}
-	return nil
+	return c.VerifyPINWithType(PINTypeCard, pin)
 }
 
 // GetCertificate reads the certificate from the specified slot.

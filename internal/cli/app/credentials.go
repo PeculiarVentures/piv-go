@@ -45,22 +45,26 @@ func IsInteractiveInput(input io.Reader) bool {
 	return term.IsTerminal(int(file.Fd()))
 }
 
-// ResolveString resolves one text secret.
+// ResolveString resolves a PIN or PUK, preserving whitespace in the value.
 func (r *CredentialResolver) ResolveString(request SecretRequest) (string, error) {
+	return r.resolveString(request, func(value string) string { return value })
+}
+
+func (r *CredentialResolver) resolveString(request SecretRequest, normalize func(string) string) (string, error) {
 	if request.EnvVar != "" {
-		if value := strings.TrimSpace(os.Getenv(request.EnvVar)); value != "" {
+		if value := normalize(trimCredentialLineEnding(os.Getenv(request.EnvVar))); value != "" {
 			return value, nil
 		}
 	}
 	if request.ReadFromStdin {
-		return r.readSecretLine(request.Label)
+		return r.readSecretLine(request.Label, normalize)
 	}
 	if r.interactive {
 		prompt := request.Prompt
 		if prompt == "" {
 			prompt = fmt.Sprintf("Enter %s: ", request.Label)
 		}
-		return r.promptSecret(prompt)
+		return r.promptSecret(prompt, normalize)
 	}
 	hint := ""
 	if request.EnvVar != "" {
@@ -73,11 +77,10 @@ func (r *CredentialResolver) ResolveString(request SecretRequest) (string, error
 
 // ResolveManagementKey resolves management key material from text input.
 func (r *CredentialResolver) ResolveManagementKey(request SecretRequest) ([]byte, error) {
-	value, err := r.ResolveString(request)
+	value, err := r.resolveString(request, strings.TrimSpace)
 	if err != nil {
 		return nil, err
 	}
-	value = strings.TrimSpace(value)
 	normalizedHex := strings.ReplaceAll(strings.ReplaceAll(value, ":", ""), " ", "")
 	if decoded, decodeErr := hex.DecodeString(normalizedHex); decodeErr == nil {
 		switch len(decoded) {
@@ -94,22 +97,22 @@ func (r *CredentialResolver) ResolveManagementKey(request SecretRequest) ([]byte
 	}
 }
 
-func (r *CredentialResolver) readSecretLine(label string) (string, error) {
+func (r *CredentialResolver) readSecretLine(label string, normalize func(string) string) (string, error) {
 	if r.reader == nil {
 		return "", UsageError(fmt.Sprintf("%s is required", label), "provide the secret through stdin")
 	}
-	line, err := r.reader.ReadString('\n')
+	line, err := readCredentialLine(r.reader)
 	if err != nil && err != io.EOF {
 		return "", IOError("unable to read stdin", "provide the required secret through stdin", err)
 	}
-	value := strings.TrimSpace(line)
+	value := normalize(line)
 	if value == "" {
 		return "", UsageError(fmt.Sprintf("%s is required", label), "provide a non-empty value through stdin")
 	}
 	return value, nil
 }
 
-func (r *CredentialResolver) promptSecret(prompt string) (string, error) {
+func (r *CredentialResolver) promptSecret(prompt string, normalize func(string) string) (string, error) {
 	if r.stderr != nil {
 		_, _ = fmt.Fprint(r.stderr, prompt)
 	}
@@ -121,19 +124,29 @@ func (r *CredentialResolver) promptSecret(prompt string) (string, error) {
 		if err != nil {
 			return "", IOError("unable to read interactive input", "retry the command or use --non-interactive with env or stdin", err)
 		}
-		value := strings.TrimSpace(string(secret))
+		value := normalize(string(secret))
 		if value == "" {
 			return "", UsageError("secret input is required", "provide a non-empty value")
 		}
 		return value, nil
 	}
-	line, err := r.reader.ReadString('\n')
+	line, err := readCredentialLine(r.reader)
 	if err != nil && err != io.EOF {
 		return "", IOError("unable to read interactive input", "retry the command or use --non-interactive with env or stdin", err)
 	}
-	value := strings.TrimSpace(line)
+	value := normalize(line)
 	if value == "" {
 		return "", UsageError("secret input is required", "provide a non-empty value")
 	}
 	return value, nil
+}
+
+func readCredentialLine(reader *bufio.Reader) (string, error) {
+	line, err := reader.ReadString('\n')
+	return trimCredentialLineEnding(line), err
+}
+
+func trimCredentialLineEnding(value string) string {
+	value = strings.TrimSuffix(value, "\n")
+	return strings.TrimSuffix(value, "\r")
 }
