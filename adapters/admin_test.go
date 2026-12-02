@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -78,12 +79,19 @@ func TestChangeManagementKeyRejectsInvalidInputBeforeDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			adapter := managementDispatchAdapter{}
-			runtime := adaptercore.NewRuntime(adaptercore.NewSession(piv.NewClient(emulator.NewCard())), adapter)
+			card := emulator.NewCard()
+			runtime := adaptercore.NewRuntime(adaptercore.NewSession(piv.NewClient(card)), adapter)
+			if err := adapteradmin.PreflightManagementKeyChange(context.Background(), runtime, tc.algorithm, tc.key, true); err == nil {
+				t.Fatal("preflight accepted an invalid management key")
+			}
 			if err := adapteradmin.ChangeManagementKey(runtime, tc.algorithm, tc.key); err == nil {
 				t.Fatal("ordinary dispatch accepted an invalid management key")
 			}
 			if err := adapteradmin.ChangeManagementKeyWithTouch(runtime, tc.algorithm, tc.key, true); err == nil {
 				t.Fatal("touch dispatch accepted an invalid management key")
+			}
+			if len(card.TransmittedCommands) != 0 {
+				t.Fatal("invalid management key reached the card")
 			}
 		})
 	}

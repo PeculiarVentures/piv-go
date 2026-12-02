@@ -10,6 +10,10 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// ErrAESManagementKeyRequiresNewerFirmware reports that the YubiKey firmware
+// is older than the first release with AES management key support.
+var ErrAESManagementKeyRequiresNewerFirmware = fmt.Errorf("%w: AES requires YubiKey firmware 5.4.2 or later", adapters.ErrManagementKeyChangeUnsupported)
+
 // ManagementKeyAlgorithm resolves the active YubiKey management key algorithm.
 func (a *Adapter) ManagementKeyAlgorithm(session *adapters.Session, key []byte) (byte, error) {
 	if err := requireSessionClient(session); err != nil {
@@ -84,7 +88,7 @@ func (a *Adapter) checkAESManagementKeySupport(session *adapters.Session) error 
 	// Major version zero is a preview placeholder. A NEO PIV applet also
 	// reports a different version from the device, but neither supports AES.
 	if parts[0] > 0 && (parts[0] < 5 || parts[0] == 5 && (parts[1] < 4 || parts[1] == 4 && parts[2] < 2)) {
-		return fmt.Errorf("%w: AES requires YubiKey firmware 5.4.2 or later (PIV version %s)", adapters.ErrManagementKeyChangeUnsupported, version)
+		return fmt.Errorf("%w (PIV version %s)", ErrAESManagementKeyRequiresNewerFirmware, version)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package yubikey
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -11,6 +12,53 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
+
+func TestPreflightManagementKeyChangeInfersYubiKeyAlgorithm(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		keySize     int
+		metadata    byte
+		version     []byte
+		wantErr     bool
+		wantCommand []byte
+	}{
+		{name: "invalid length", keySize: 17, wantErr: true},
+		{name: "legacy 3DES", keySize: 24, wantCommand: []byte{0xA4, yubiKeyInsGetMetadata}},
+		{name: "ambiguous AES-192", keySize: 24, metadata: piv.AlgAES192, version: []byte{5, 4, 2},
+			wantCommand: []byte{0xA4, yubiKeyInsGetMetadata, yubiKeyInsGetVersion}},
+		{name: "legacy rejects AES", keySize: 16, version: []byte{5, 4, 1}, wantErr: true,
+			wantCommand: []byte{0xA4, yubiKeyInsGetVersion}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xA4, nil)
+			if tc.metadata == 0 {
+				card.SetResponse(yubiKeyInsGetMetadata, nil, iso7816.SwInsNotSupported)
+			} else {
+				card.SetSuccessResponse(yubiKeyInsGetMetadata, encodeManagementMetadataTLV(tc.metadata, false, 0x01))
+			}
+			card.SetSuccessResponse(yubiKeyInsGetVersion, tc.version)
+			session := newYubiKeyPolicySession(card)
+			session.ManagementAlgorithm = 0
+			runtime := adapters.NewRuntime(session, NewAdapter())
+
+			err := admin.PreflightManagementKeyChange(context.Background(), runtime, 0, make([]byte, tc.keySize), false)
+			if (err != nil) != tc.wantErr || tc.version != nil && tc.wantErr && !errors.Is(err, ErrAESManagementKeyRequiresNewerFirmware) {
+				t.Fatalf("preflight returned %v, want error: %t", err, tc.wantErr)
+			}
+			var commands []byte
+			for _, command := range card.TransmittedCommands {
+				commands = append(commands, command[1])
+			}
+			if !bytes.Equal(commands, tc.wantCommand) {
+				t.Fatalf("preflight sent %X, want %X", commands, tc.wantCommand)
+			}
+			if session.ManagementAlgorithm != 0 || !bytes.Equal(session.ManagementKey, defaultManagementKey) {
+				t.Fatal("preflight changed the current management credentials")
+			}
+		})
+	}
+}
 
 func TestChangeManagementKeyPreflight(t *testing.T) {
 	for _, tc := range []struct {

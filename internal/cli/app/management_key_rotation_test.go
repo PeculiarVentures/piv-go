@@ -29,14 +29,19 @@ func TestMGMRotateRejectsInvalidPlansBeforeConfirmationOrWrite(t *testing.T) {
 		requireTouch bool
 		version      []byte
 		code         string
+		hint         string
 	}{
 		{name: "malformed current key", reader: "YubiKey Test", currAlg: piv.AlgAES192, newAlg: piv.AlgAES192, code: "usage-error"},
 		{name: "new algorithm omitted", reader: "YubiKey Test", currAlg: piv.AlgAES128, code: "usage-error"},
 		{name: "malformed SafeNet new key", reader: "SafeNet Fusion Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES128, code: "usage-error"},
-		{name: "unsupported SafeNet algorithm", reader: "SafeNet Fusion Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES192, code: "unsupported-capability"},
-		{name: "unsupported SafeNet touch", reader: "SafeNet Fusion Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES128, requireTouch: true, code: "unsupported-capability"},
-		{name: "unsupported YubiKey firmware", reader: "YubiKey Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES192, version: []byte{5, 4, 1}, code: "unsupported-capability"},
-		{name: "standard PIV", reader: "Standard Token", currAlg: piv.AlgAES128, newAlg: piv.AlgAES192, code: "unsupported-capability"},
+		{name: "unsupported SafeNet algorithm", reader: "SafeNet Fusion Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES192,
+			code: "unsupported-capability", hint: "use --new-alg aes128 with a 16-byte new key"},
+		{name: "unsupported SafeNet touch", reader: "SafeNet Fusion Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES128, requireTouch: true,
+			code: "unsupported-capability", hint: "piv info --sections capabilities"},
+		{name: "unsupported YubiKey firmware", reader: "YubiKey Test", currAlg: piv.AlgAES128, newAlg: piv.AlgAES192, version: []byte{5, 4, 1},
+			code: "unsupported-capability", hint: "--new-alg 3des with a 24-byte new key"},
+		{name: "standard PIV", reader: "Standard Token", currAlg: piv.AlgAES128, newAlg: piv.AlgAES192,
+			code: "unsupported-capability", hint: "piv info --sections capabilities"},
 	} {
 		for _, dryRun := range []bool{false, true} {
 			mode := "execute"
@@ -66,6 +71,9 @@ func TestMGMRotateRejectsInvalidPlansBeforeConfirmationOrWrite(t *testing.T) {
 				mapped := (&ErrorMapper{}).Map(err)
 				if mapped == nil || mapped.Code != tc.code || response.Result != nil || confirmation.Len() > 0 {
 					t.Fatalf("rotation result = %+v, error = %+v, confirmation = %t", response.Result, mapped, confirmation.Len() != 0)
+				}
+				if !strings.Contains(mapped.Hint, tc.hint) {
+					t.Fatalf("hint = %q, want it to include %q", mapped.Hint, tc.hint)
 				}
 				if hasAPDU(card.Card, 0x87) || hasAPDU(card.Card, 0xFF) || hasAPDU(card.Card, 0xDB) ||
 					hasAPDU(card.Card, 0xCB) || hasAPDU(card.Card, 0xF7) || hasAPDU(card.Card, 0xFD) != (tc.version != nil) {

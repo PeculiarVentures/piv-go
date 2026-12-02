@@ -90,8 +90,9 @@ func changePUK(session *adapters.Session, adapter adapters.Adapter, oldPUK strin
 	return session.Client.ChangePUK(oldPUK, newPUK)
 }
 
-// PreflightManagementKeyChange checks the explicit new key and adapter policy
-// without authenticating or writing the key.
+// PreflightManagementKeyChange checks the new key and adapter policy without
+// authenticating or writing the key. A zero algorithm uses inference on
+// adapters that support it, with a read-only transaction for card metadata.
 func PreflightManagementKeyChange(ctx context.Context, runtime *adapters.Runtime, newAlgorithm byte, newKey []byte, requireTouch bool) error {
 	if err := requireRuntime(runtime); err != nil {
 		return err
@@ -99,7 +100,7 @@ func PreflightManagementKeyChange(ctx context.Context, runtime *adapters.Runtime
 	if err := requireSessionClient(runtime.Session); err != nil {
 		return err
 	}
-	if err := piv.ValidateManagementKey(newAlgorithm, newKey); err != nil {
+	if err := validateNewManagementKey(runtime.Adapter, newAlgorithm, newKey); err != nil {
 		return fmt.Errorf("new management key: %w", err)
 	}
 	_, touchSupported := runtime.Adapter.(adapters.ManagementKeyTouchAdapter)
@@ -112,8 +113,24 @@ func PreflightManagementKeyChange(ctx context.Context, runtime *adapters.Runtime
 			return adapters.ErrManagementKeyChangeUnsupported
 		}
 	}
-	if validator, ok := runtime.Adapter.(adapters.ManagementKeyChangeValidator); ok {
-		return validator.ValidateManagementKeyChange(ctx, runtime.Session, newAlgorithm, newKey)
+	if newAlgorithm != 0 {
+		return validateManagementKeyChangePolicy(ctx, runtime.Session, runtime.Adapter, newAlgorithm, newKey)
+	}
+	return runtime.Session.WithTransactionContext(ctx, func(session *adapters.Session) error {
+		algorithm, err := adapters.ResolveManagementKeyAlgorithm(session, runtime.Adapter, newKey)
+		if err != nil {
+			return fmt.Errorf("new management key: %w", err)
+		}
+		if err := piv.ValidateManagementKey(algorithm, newKey); err != nil {
+			return fmt.Errorf("new management key: %w", err)
+		}
+		return validateManagementKeyChangePolicy(ctx, session, runtime.Adapter, algorithm, newKey)
+	})
+}
+
+func validateManagementKeyChangePolicy(ctx context.Context, session *adapters.Session, adapter adapters.Adapter, algorithm byte, key []byte) error {
+	if validator, ok := adapter.(adapters.ManagementKeyChangeValidator); ok {
+		return validator.ValidateManagementKeyChange(ctx, session, algorithm, key)
 	}
 	return nil
 }

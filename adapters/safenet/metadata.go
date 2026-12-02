@@ -10,6 +10,10 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// ErrManagementKeyRotationRequiresAES128 reports that SafeNet accepts only
+// AES-128 as the new management key algorithm.
+var ErrManagementKeyRotationRequiresAES128 = fmt.Errorf("%w: SafeNet requires AES-128 for the new key", adapters.ErrManagementKeyChangeUnsupported)
+
 // ValidateManagementKeyChange checks the SafeNet policy for the new key.
 func (a *Adapter) ValidateManagementKeyChange(_ context.Context, _ *adapters.Session, algorithm byte, key []byte) error {
 	return validateManagementKeyChange(algorithm, key)
@@ -20,7 +24,7 @@ func validateManagementKeyChange(algorithm byte, key []byte) error {
 		return fmt.Errorf("new management key: %w", err)
 	}
 	if algorithm != piv.AlgAES128 {
-		return fmt.Errorf("%w: SafeNet requires AES-128 for the new key", adapters.ErrManagementKeyChangeUnsupported)
+		return ErrManagementKeyRotationRequiresAES128
 	}
 	return nil
 }
