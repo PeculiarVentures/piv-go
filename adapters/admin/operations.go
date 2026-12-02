@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -89,26 +90,37 @@ func changePUK(session *adapters.Session, adapter adapters.Adapter, oldPUK strin
 	return session.Client.ChangePUK(oldPUK, newPUK)
 }
 
-// ChangeManagementKey requires adapter support because the underlying storage is token-specific.
-
-func ChangeManagementKey(runtime *adapters.Runtime, newAlgorithm byte, newKey []byte) error {
+// PreflightManagementKeyChange checks the explicit new key and adapter policy
+// without authenticating or writing the key.
+func PreflightManagementKeyChange(ctx context.Context, runtime *adapters.Runtime, newAlgorithm byte, newKey []byte, requireTouch bool) error {
 	if err := requireRuntime(runtime); err != nil {
 		return err
 	}
-	return changeManagementKey(runtime.Session, runtime.Adapter, newAlgorithm, newKey)
-}
-
-func changeManagementKey(session *adapters.Session, adapter adapters.Adapter, newAlgorithm byte, newKey []byte) error {
-	if err := requireSessionClient(session); err != nil {
+	if err := requireSessionClient(runtime.Session); err != nil {
 		return err
 	}
-	credentialAdapter, ok := adapter.(adapters.CredentialAdapter)
-	if !ok {
-		session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "adapter does not implement management key rotation")
-		return fmt.Errorf("adapters: management key rotation is not supported")
+	if err := piv.ValidateManagementKey(newAlgorithm, newKey); err != nil {
+		return fmt.Errorf("new management key: %w", err)
 	}
-	session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "delegating management key rotation to adapter")
-	return credentialAdapter.ChangeManagementKey(session, newAlgorithm, newKey)
+	_, touchSupported := runtime.Adapter.(adapters.ManagementKeyTouchAdapter)
+	_, changeSupported := runtime.Adapter.(adapters.CredentialAdapter)
+	if !touchSupported {
+		if requireTouch {
+			return touchManagementKeyUnsupported()
+		}
+		if !changeSupported {
+			return adapters.ErrManagementKeyChangeUnsupported
+		}
+	}
+	if validator, ok := runtime.Adapter.(adapters.ManagementKeyChangeValidator); ok {
+		return validator.ValidateManagementKeyChange(ctx, runtime.Session, newAlgorithm, newKey)
+	}
+	return nil
+}
+
+// ChangeManagementKey requires adapter support because the underlying storage is token-specific.
+func ChangeManagementKey(runtime *adapters.Runtime, newAlgorithm byte, newKey []byte) error {
+	return changeManagementKey(runtime, newAlgorithm, newKey, false, false)
 }
 
 // ChangeManagementKeyWithTouch rotates the management key, requesting touch
@@ -117,25 +129,51 @@ func changeManagementKey(session *adapters.Session, adapter adapters.Adapter, ne
 // falls back to ChangeManagementKey when touch is not required and fails as
 // unsupported when it is.
 func ChangeManagementKeyWithTouch(runtime *adapters.Runtime, newAlgorithm byte, newKey []byte, requireTouch bool) error {
+	return changeManagementKey(runtime, newAlgorithm, newKey, requireTouch, true)
+}
+
+func changeManagementKey(runtime *adapters.Runtime, newAlgorithm byte, newKey []byte, requireTouch, allowTouchAdapter bool) error {
 	if err := requireRuntime(runtime); err != nil {
 		return err
 	}
-	return changeManagementKeyWithTouch(runtime.Session, runtime.Adapter, newAlgorithm, newKey, requireTouch)
-}
-
-func changeManagementKeyWithTouch(session *adapters.Session, adapter adapters.Adapter, newAlgorithm byte, newKey []byte, requireTouch bool) error {
+	session, adapter := runtime.Session, runtime.Adapter
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
-	if touchAdapter, ok := adapter.(adapters.ManagementKeyTouchAdapter); ok {
-		session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "delegating touch-aware management key rotation to adapter")
-		return touchAdapter.ChangeManagementKeyWithTouch(session, newAlgorithm, newKey, requireTouch)
+	if err := validateNewManagementKey(adapter, newAlgorithm, newKey); err != nil {
+		return fmt.Errorf("new management key: %w", err)
+	}
+	if allowTouchAdapter {
+		if touchAdapter, ok := adapter.(adapters.ManagementKeyTouchAdapter); ok {
+			session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "delegating touch-aware management key rotation to adapter")
+			return touchAdapter.ChangeManagementKeyWithTouch(session, newAlgorithm, newKey, requireTouch)
+		}
 	}
 	if requireTouch {
 		session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "adapter does not implement touch-aware management key rotation")
-		return fmt.Errorf("adapters: touch-aware management key rotation is not supported")
+		return touchManagementKeyUnsupported()
 	}
-	return changeManagementKey(session, adapter, newAlgorithm, newKey)
+	if credentialAdapter, ok := adapter.(adapters.CredentialAdapter); ok {
+		session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "delegating management key rotation to adapter")
+		return credentialAdapter.ChangeManagementKey(session, newAlgorithm, newKey)
+	}
+	session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "adapter does not implement management key rotation")
+	return adapters.ErrManagementKeyChangeUnsupported
+}
+
+func validateNewManagementKey(adapter adapters.Adapter, algorithm byte, key []byte) error {
+	if algorithm == 0 {
+		if _, allowsInference := adapter.(adapters.ManagementKeyAlgorithmAdapter); allowsInference {
+			// Check the length without asking the card to resolve ambiguity.
+			_, err := adapters.ResolveManagementKeyAlgorithm(nil, nil, key)
+			return err
+		}
+	}
+	return piv.ValidateManagementKey(algorithm, key)
+}
+
+func touchManagementKeyUnsupported() error {
+	return fmt.Errorf("%w: adapter does not support touch-aware rotation", adapters.ErrManagementKeyChangeUnsupported)
 }
 
 // UnblockPIN resolves token-specific PIN recovery with a standard fallback.

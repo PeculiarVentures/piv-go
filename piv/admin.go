@@ -121,6 +121,13 @@ func managementAlgorithmFromKey(key []byte) (byte, error) {
 	}
 }
 
+// ValidateManagementKey checks that an explicit algorithm and key can be used
+// for management authentication, without communicating with a card.
+func ValidateManagementKey(algorithm byte, key []byte) error {
+	_, err := managementCipher(algorithm, key)
+	return err
+}
+
 func managementCipher(algorithm byte, key []byte) (cipherBlock, error) {
 	switch algorithm {
 	case Alg3DES:

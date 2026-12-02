@@ -1,9 +1,11 @@
 package yubikey
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -59,6 +61,34 @@ func (a *Adapter) PIVVersion(session *adapters.Session) (string, error) {
 	return readVersion(session.Client)
 }
 
+// ValidateManagementKeyChange checks YubiKey support for the explicit new key.
+func (a *Adapter) ValidateManagementKeyChange(ctx context.Context, session *adapters.Session, algorithm byte, key []byte) error {
+	if err := piv.ValidateManagementKey(algorithm, key); err != nil {
+		return fmt.Errorf("new management key: %w", err)
+	}
+	if algorithm == piv.Alg3DES {
+		return nil
+	}
+	return session.WithTransactionContext(ctx, a.checkAESManagementKeySupport)
+}
+
+func (a *Adapter) checkAESManagementKeySupport(session *adapters.Session) error {
+	version, err := a.PIVVersion(session)
+	if err != nil {
+		return fmt.Errorf("read YubiKey PIV version for management key rotation: %w", err)
+	}
+	parts, err := parseFirmwareVersion(version)
+	if err != nil {
+		return err
+	}
+	// Major version zero is a preview placeholder. A NEO PIV applet also
+	// reports a different version from the device, but neither supports AES.
+	if parts[0] > 0 && (parts[0] < 5 || parts[0] == 5 && (parts[1] < 4 || parts[1] == 4 && parts[2] < 2)) {
+		return fmt.Errorf("%w: AES requires YubiKey firmware 5.4.2 or later (PIV version %s)", adapters.ErrManagementKeyChangeUnsupported, version)
+	}
+	return nil
+}
+
 // ChangeManagementKey updates the active YubiKey management key.
 func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) error {
 	return a.ChangeManagementKeyWithTouch(session, newAlgorithm, newKey, false)
@@ -71,6 +101,14 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
+	if newAlgorithm != 0 {
+		if err := piv.ValidateManagementKey(newAlgorithm, newKey); err != nil {
+			return fmt.Errorf("new management key: %w", err)
+		}
+	}
+	if err := session.ValidateManagementCredentials(); err != nil {
+		return fmt.Errorf("current management key: %w", err)
+	}
 	session.Observe(adapters.LogLevelInfo, a, "change-management-key", "starting YubiKey management key rotation")
 	if newAlgorithm == 0 {
 		session.Observe(adapters.LogLevelDebug, a, "change-management-key", "resolving management key algorithm from new key material")
@@ -79,18 +117,31 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 			return err
 		}
 		newAlgorithm = algorithm
+		if err := piv.ValidateManagementKey(newAlgorithm, newKey); err != nil {
+			return fmt.Errorf("new management key: %w", err)
+		}
+	}
+	if newAlgorithm != piv.Alg3DES {
+		if err := a.checkAESManagementKeySupport(session); err != nil {
+			return err
+		}
 	}
 	session.Observe(adapters.LogLevelDebug, a, "change-management-key", "authenticating current management key")
-	if err := session.AuthenticateManagementKey(a); err != nil {
+	// Current-key inference updates its session. Publish new credentials to
+	// the caller's session only after the write has been verified.
+	if err := session.Clone().AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate current management key: %w", err)
 	}
 	session.Observe(adapters.LogLevelInfo, a, "change-management-key", "writing YubiKey management key metadata and value")
 	if err := setManagementKey(session.Client, newAlgorithm, newKey, requireTouch); err != nil {
+		if internalutil.CardWriteMayHaveChanged(err) {
+			return &adapters.ManagementKeyMutationError{Stage: "write", Err: err}
+		}
 		return err
 	}
 	session.Observe(adapters.LogLevelDebug, a, "change-management-key", "verifying the new management key")
 	if err := session.Client.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
-		return fmt.Errorf("verify new management key: %w", err)
+		return &adapters.ManagementKeyMutationError{Stage: "verification", Err: err}
 	}
 	session.ManagementAlgorithm = newAlgorithm
 	session.ManagementKey = append([]byte(nil), newKey...)

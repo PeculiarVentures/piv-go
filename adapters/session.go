@@ -100,6 +100,26 @@ func NewRuntime(session *Session, adapter Adapter) *Runtime {
 	return &Runtime{Session: session, Adapter: adapter}
 }
 
+// ValidateManagementCredentials checks the session's current key before I/O.
+// An ambiguous 24-byte key can be resolved later from card metadata.
+func (s *Session) ValidateManagementCredentials() error {
+	if len(s.ManagementKey) == 0 {
+		return fmt.Errorf("adapters: management key is required")
+	}
+	algorithm := s.ManagementAlgorithm
+	if algorithm == 0 {
+		if len(s.ManagementKey) == 24 {
+			return nil
+		}
+		var err error
+		algorithm, err = ResolveManagementKeyAlgorithm(nil, nil, s.ManagementKey)
+		if err != nil {
+			return err
+		}
+	}
+	return piv.ValidateManagementKey(algorithm, s.ManagementKey)
+}
+
 // AuthenticateManagementKey authenticates the session's configured management
 // credentials using the supplied adapter for algorithm resolution when needed.
 func (s *Session) AuthenticateManagementKey(adapter Adapter) error {
