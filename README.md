@@ -205,9 +205,12 @@ its algorithm are available. Read failures remain errors. `ReadPublicKey` keeps
 its existing return type; callers requiring this distinction should inspect the
 slot description instead.
 
-The CLI's existing unknown-state guard also refuses `key delete` on cards
-whose private-key presence cannot be established from metadata. A saved public
-template alone does not authorize that operation.
+Managed `piv key delete` prefers native deletion or vendor slot reset. On a
+YubiKey whose PIV applet is known to lack native deletion, explicitly opt in
+with `piv key delete <slot> --allow-replacement`. The command clears the old
+certificate and managed public data and generates a new P-256 key in the
+selected slot. A private key remains. The replacement path requires an
+available standalone slot object for retry protection.
 
 Managed generation/import invalidates old public copies and certificates before
 replacing a key. Certificate installation/removal preserves its public component

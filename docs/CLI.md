@@ -117,7 +117,8 @@ management key and PUK; it does not run the YubiKey credential-blocking flow.
 SafeNet `setup reset-slot` and `key delete` both clear the selected slot's
 standard certificate object and SafeNet mirror, then reset its private key and
 generation public object. YubiKey uses `key delete` for native deletion on
-supported firmware. A `partial-failure` identifies the failed stage and reports
+supported firmware and accepts `--allow-replacement` on eligible legacy
+applets. A `partial-failure` identifies the failed stage and reports
 whether the private key may have changed. If all writes finish and transaction
 cleanup fails, the CLI reports that the operation completed before the cleanup
 error.
@@ -182,10 +183,33 @@ to require touch confirmation for management operations.
 
 Attestation (`key attest`, INS `00 F9 <slot> 00`) and private-key deletion
 depend on the selected adapter and device firmware. Managed `key delete`
-also clears the public objects associated with the slot. Older YubiKey firmware
-that lacks native deletion reports `unsupported-capability` when a private key
-must be removed. The attestation slot (F9) stays read-only and rejects mutation
-before any APDU.
+also clears recognized public objects associated with the slot. Older YubiKey
+firmware that lacks native deletion reports `unsupported-capability` by default.
+The attestation slot (F9) stays read-only and rejects mutation before any APDU.
+
+Use `piv key delete <slot> --allow-replacement --dry-run` to preview legacy
+YubiKey replacement without supplying the management key. To apply, use
+`--allow-replacement` and follow the usual management authentication and
+confirmation flow. Noninteractive application requires `--yes`. The flag
+preserves native deletion and SafeNet reset when those are available.
+
+Replacement generates a fresh P-256 key on the card with its default policies
+and clears the old certificate and managed public data. It applies to slots
+9A, 9C, 9D and 9E, and to retired slots 82–95 on YubiKey 4 and later, subject
+to the applet accepting a versioned marker in the slot's standalone object.
+On NEO, the retired slots are unavailable. The management and attestation
+slots are outside this operation. If the standalone object is occupied by
+unrecognized data or cannot safely store the marker, replacement stops before
+generation.
+
+With native key metadata, the command verifies the replacement's fingerprint
+and reports `logical-deletion`. A repeat for the same replacement key reports
+`already-logically-deleted` and performs no write. When the applet explicitly
+lacks native key metadata, generation can still be acknowledged as
+`key-replaced`. A private key remains in both cases. The second outcome
+is a one-shot operation because later reads cannot establish the current
+private-key identity. After a partial replacement or a one-shot result,
+inspect the slot before explicitly reprovisioning it.
 
 Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
@@ -229,7 +253,9 @@ available. Applications that intentionally need raw key commands can call
 
 Slot JSON includes `key_state` (physical observation), `managed_key_state`
 (persisted logical record), `public_key_source`, `public_key_error`, and
-`public_key_consistent`. Missing public objects do not prove private-key absence.
+`public_key_consistent`. A recognized replacement has `key_state: "present"`,
+`managed_key_state: "absent"`, and `replacement_key_present: true`.
+Missing public objects do not prove private-key absence.
 Public-key export distinguishes missing keys from conflicts, malformed data,
 authorization failures and read errors. `partial-failure` means a multi-command
 mutation may already have changed card state; inspect the slot before retrying.
@@ -241,9 +267,10 @@ authenticating or writing.
 
 Key deletion dry-run JSON includes `deletion_plan` with the slot, strategy
 and observed private-key state, including a `none` plan when the slot is already
-empty. That preview requires no management authentication. Completed managed key
-deletion and SafeNet slot reset include `deletion` with the strategy, outcome and resulting private-key
-state. A SafeNet repeat skips absent public copies and may still issue the vendor
+empty. A replacement preview additionally reports whether the current key's
+identity is observable. A preview performs no management authentication.
+Completed managed key deletion and SafeNet slot reset include `deletion` with
+the strategy, outcome and resulting private-key state. A SafeNet repeat skips absent public copies and may still issue the vendor
 reset because public data alone cannot confirm private-key absence. An
 acknowledged reset reports `physical-deletion`.
 

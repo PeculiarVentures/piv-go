@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -49,6 +50,12 @@ func (a *Adapter) AttestKey(session *adapters.Session, slot piv.Slot) ([]byte, e
 	if !isAttestableSlot(slot) {
 		return nil, fmt.Errorf("yubikey: attestation is not supported for slot %s", slot)
 	}
+	return adapterslots.ReadWithTransaction(session, func(scoped *adapters.Session) ([]byte, error) {
+		return a.attestKey(scoped, slot)
+	})
+}
+
+func (a *Adapter) attestKey(session *adapters.Session, slot piv.Slot) ([]byte, error) {
 	session.Observe(adapters.LogLevelInfo, a, "attest-key", "starting YubiKey key attestation for %s", slot)
 	version, err := a.PIVVersion(session)
 	if err != nil {
@@ -76,6 +83,27 @@ func (a *Adapter) AttestKey(session *adapters.Session, slot piv.Slot) ([]byte, e
 				}
 				if !supported {
 					return nil, fmt.Errorf("yubikey: OTP status %s is not supported for key attestation, requires %s or later", otpVersion, attestationMinVersion)
+				}
+			}
+		}
+	}
+	if native, supportErr := supportsDeleteKeyVersion(version); supportErr == nil && !native {
+		marker, err := readReplacementMarker(session.Client, slot)
+		if err != nil {
+			return nil, err
+		}
+		if marker.kind == replacementVerified {
+			metadata, err := readSlotMetadata(session.Client, slot)
+			if err != nil && !isNotFound(err) && !isMetadataUnsupported(err) {
+				return nil, err
+			}
+			if marker.matches(metadata, err) {
+				empty, err := inspectReplacementStandard(session.Client, slot)
+				if err != nil {
+					return nil, err
+				}
+				if empty {
+					return nil, piv.ErrPublicKeyNotFound
 				}
 			}
 		}

@@ -216,19 +216,20 @@ func describeSlot(runtime *adapters.Runtime, slot piv.Slot) (SlotView, error) {
 		publicError = description.PublicKeyError.Error()
 	}
 	return SlotView{
-		Name:                SlotName(slot),
-		Hex:                 SlotHex(slot),
-		KeyPresent:          description.KeyPresent,
-		KeyUnknown:          description.KeyUnknown,
-		KeyState:            description.KeyState,
-		ManagedKeyState:     description.ManagedKeyState,
-		PublicKeyError:      publicError,
-		PublicKeyConsistent: description.PublicKeyConsistent,
-		KeyAlgorithm:        description.KeyAlgorithm,
-		PublicKeySource:     description.PublicKeySource,
-		PublicKeyRecovered:  description.PublicKeyRecovered,
-		CertPresent:         description.CertPresent,
-		CertLabel:           description.CertLabel,
+		Name:                  SlotName(slot),
+		Hex:                   SlotHex(slot),
+		KeyPresent:            description.KeyPresent,
+		KeyUnknown:            description.KeyUnknown,
+		KeyState:              description.KeyState,
+		ManagedKeyState:       description.ManagedKeyState,
+		ReplacementKeyPresent: description.ReplacementKeyPresent,
+		PublicKeyError:        publicError,
+		PublicKeyConsistent:   description.PublicKeyConsistent,
+		KeyAlgorithm:          description.KeyAlgorithm,
+		PublicKeySource:       description.PublicKeySource,
+		PublicKeyRecovered:    description.PublicKeyRecovered,
+		CertPresent:           description.CertPresent,
+		CertLabel:             description.CertLabel,
 	}, nil
 }
 

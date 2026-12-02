@@ -44,9 +44,10 @@ func legacyStorage(client *piv.Client, err error) bool {
 }
 
 type replacementPublicStorage struct {
-	tag           uint
-	checkMetadata bool
-	unavailable   error
+	tag            uint
+	checkMetadata  bool
+	unavailable    error
+	retainedMarker bool
 }
 
 func isStandaloneUnsupported(err error) bool {
@@ -56,24 +57,27 @@ func isStandaloneUnsupported(err error) bool {
 // inspectStandaloneStorage checks ownership without writing to a tag that
 // other applications may also use. A successful, nonempty read must parse as a
 // complete managed record before any caller may overwrite it.
-func inspectStandaloneStorage(client *piv.Client, tag uint) (owned bool, unavailable error, err error) {
+func inspectStandaloneStorage(client *piv.Client, slot piv.Slot, tag uint) (owned, marked bool, unavailable error, err error) {
 	data, err := client.GetData(tag)
 	switch {
 	case isNotFound(err):
-		return false, nil, nil
+		return false, false, nil, nil
 	case isStandaloneUnsupported(err):
-		return false, err, nil
+		return false, false, err, nil
 	case err != nil:
-		return false, nil, err
+		return false, false, nil, err
+	}
+	if parseReplacementMarker(slot, data).kind != 0 {
+		return false, true, nil, nil
 	}
 	_, err = piv.ParseManagedPublicKeyObject(data)
 	if errors.Is(err, piv.ErrPublicKeyNotFound) {
-		return false, nil, nil
+		return false, false, nil, nil
 	}
 	if err != nil {
-		return false, nil, fmt.Errorf("yubikey: standalone public key object %06X cannot be replaced: %w", tag, err)
+		return false, false, nil, fmt.Errorf("yubikey: standalone public key object %06X cannot be replaced: %w", tag, err)
 	}
-	return true, nil, nil
+	return true, false, nil, nil
 }
 
 func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot, operation string) (replacementPublicStorage, error) {
@@ -82,7 +86,7 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	if err != nil {
 		return storage, err
 	}
-	owned, unavailable, err := inspectStandaloneStorage(session.Client, tag)
+	owned, marked, unavailable, err := inspectStandaloneStorage(session.Client, slot, tag)
 	if err != nil {
 		return storage, fmt.Errorf("%s slot %s: inspect standalone public key storage: %w", operation, slot, err)
 	}
@@ -101,23 +105,62 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 		}
 		tag, unavailable = 0, nil
 	}
+	storage = replacementPublicStorage{tag: tag, checkMetadata: checkMetadata, unavailable: unavailable, retainedMarker: marked}
+	var standaloneData []byte
+	if owned || qualifyFallback && tag != 0 && !marked {
+		standaloneData = iso7816.EncodeTLV(0x53, nil)
+	}
+	preparation := keyReplacementPreparation{
+		standaloneData: standaloneData, clearStandard: true, allowLegacyStorage: !owned,
+	}
+	return a.startKeyReplacement(session, slot, operation, storage, preparation)
+}
+
+type keyReplacementPreparation struct {
+	standaloneData     []byte
+	clearStandard      bool
+	allowLegacyStorage bool
+	verifyMarker       bool
+}
+
+func (a *Adapter) startKeyReplacement(session *adapters.Session, slot piv.Slot, operation string, storage replacementPublicStorage, preparation keyReplacementPreparation) (replacementPublicStorage, error) {
 	if err := session.AuthenticateManagementKey(a); err != nil {
 		return storage, fmt.Errorf("authenticate management key: %w", err)
 	}
-	// Invalidate existing public evidence before replacing the private key,
-	// so an ambiguous private command response cannot leave a stale copy.
-	if owned || qualifyFallback && tag != 0 {
-		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			if owned || !legacyStorage(session.Client, err) {
+	// Invalidate old public evidence before the private command. Preserve
+	// any existing replacement marker on normal reprovisioning until the
+	// new key is confirmed. Deletion by replacement first writes its intent.
+	if preparation.standaloneData != nil {
+		if err := session.Client.PutData(storage.tag, preparation.standaloneData); err != nil {
+			if preparation.verifyMarker && (isNotFound(err) || isStandaloneUnsupported(err)) {
+				return storage, fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, err)
+			}
+			if !preparation.allowLegacyStorage || !legacyStorage(session.Client, err) {
 				return storage, mutationError(slot, operation, "qualify and clear public storage", false, err)
 			}
-			tag = 0
+			storage.tag = 0
+		}
+		if preparation.verifyMarker {
+			if err := verifyReplacementStorage(session.Client, storage.tag, preparation.standaloneData); err != nil {
+				return storage, mutationError(slot, operation, "verify replacement intent", false, err)
+			}
 		}
 	}
-	if err := session.Client.DeleteCertificate(slot); err != nil {
-		return storage, mutationError(slot, operation, "clear previous certificate", false, err)
+	if preparation.clearStandard {
+		if err := session.Client.DeleteCertificate(slot); err != nil {
+			return storage, mutationError(slot, operation, "clear previous certificate", false, err)
+		}
+		if preparation.verifyMarker {
+			empty, err := inspectReplacementStandard(session.Client, slot)
+			if err != nil {
+				return storage, mutationError(slot, operation, "verify previous certificate and public data were cleared", false, err)
+			}
+			if !empty {
+				return storage, mutationError(slot, operation, "verify previous certificate and public data were cleared", false, errors.New("standard slot object still contains public data"))
+			}
+		}
 	}
-	return replacementPublicStorage{tag: tag, checkMetadata: checkMetadata, unavailable: unavailable}, nil
+	return storage, nil
 }
 
 func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {
@@ -133,7 +176,18 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 			if !piv.PublicKeysEqual(metadata.PublicKey, key) {
 				return piv.ErrPublicKeyConflict
 			}
-			return nil
+			if !s.retainedMarker {
+				return nil
+			}
+			empty := iso7816.EncodeTLV(0x53, nil)
+			if err := client.PutData(s.tag, empty); err != nil {
+				return err
+			}
+			err := verifyReplacementStorage(client, s.tag, empty)
+			if isNotFound(err) {
+				return nil
+			}
+			return err
 		}
 		// The replacement can expose its algorithm without a public key.
 		// The preflight has already checked the fallback location.
@@ -141,7 +195,17 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 			return fmt.Errorf("yubikey: metadata omitted the public key and standalone storage is unavailable: %w", s.unavailable)
 		}
 	}
-	return storePublicKey(client, s.tag, slot, algorithm, key)
+	if !s.retainedMarker {
+		return storePublicKey(client, s.tag, slot, algorithm, key)
+	}
+	data, err := piv.EncodePublicKeyObject(algorithm, key)
+	if err != nil {
+		return err
+	}
+	if err := client.PutData(s.tag, data); err != nil {
+		return err
+	}
+	return verifyReplacementStorage(client, s.tag, data)
 }
 
 func storePublicKey(client *piv.Client, tag uint, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {

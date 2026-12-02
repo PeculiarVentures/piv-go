@@ -290,6 +290,47 @@ methods remain available. The `physical-deletion` outcome means the card
 acknowledged its native or vendor removal command. It carries no claim about
 media sanitization or whether a private key was present before the command.
 
+### YubiKey deletion by replacement
+
+`piv key delete <slot> --allow-replacement` opts into a fallback on known
+YubiKey applets that lack native MOVE KEY deletion. Native and vendor reset
+strategies retain precedence. An uncertain version, read, or native command
+failure never promotes a plan to replacement. Use `--dry-run` to preview the
+strategy without management credentials. The library exposes the same flow
+through the optional `adapters.KeyDeletionOptionsAdapter` and
+`PlanKeyDeletionWithOptions(..., adapters.KeyDeletionOptions{AllowReplacement: true})`.
+Pass the returned plan directly to `ApplyPlannedKeyDeletion`. Its internal
+recheck token is omitted from JSON.
+
+The card transaction rechecks the device serial and slot observations before
+authenticating. It reserves and reads back a versioned intent in the
+slot-specific standalone object (`5FFF00 OR slot`), clears recognized
+standard certificate or public data, and generates a fresh P-256 key with
+default policies on the card. The command does not publish the new public key
+as a managed object. A private key remains in the slot. Unsupported marker
+storage or an unrecognized object stops replacement before generation, even
+on an applet where ordinary generation can use the shared certificate object.
+The fallback applies to the four primary user slots and to retired slots
+82–95 on supported YubiKey 4 and later legacy applets.
+
+On applets such as 5.4.3, the adapter compares the generated public key with
+fresh native metadata and stores and verifies its fingerprint in the
+standalone marker. `logical-deletion` confirms this match.
+`already-logically-deleted` confirms the same replacement after reconnecting,
+without authenticating or writing. Managed public reads and cryptographic CLI
+operations omit the replacement while the fresh metadata matches and standard
+public storage stays empty. A stale marker cannot hide a different native key
+or newly written standard public data. Managed generation and import preserve
+the marker until they successfully finalize a new key.
+
+On applets with explicitly unsupported metadata, including NEO and YubiKey 4
+4.2.8, `key-replaced` acknowledges generation and records that a private key
+was installed. Current key identity remains unobservable after reconnecting.
+A marker by itself never hides a key or proves logical absence. An unresolved
+intent or an acknowledged one-shot marker prevents automatic repetition.
+After a lost GENERATE response or marker write failure, inspect and explicitly
+reprovision the slot instead of blindly attempting another replacement.
+
 `piv.TransactionEndError` distinguishes failure to release a card transaction
 from failure of its callback. It retains the callback and End causes for
 `errors.Is`/`errors.As`, and `CallbackSucceeded` reports that the callback returned
@@ -304,14 +345,18 @@ no-op callbacks do not imply that a mutation was performed.
 | SafeNet Fusion, modeled admin version v4.00, slot `9C` | Vendor slot reset and standard/mirror cleanup | Emulator verifies both public copies, private signing failure after reconnect, an unaffected slot, interrupted generation cleanup and retry. The unified hardware regression passed on `cb32910` for the tested Fusion card. |
 | YubiKey 5.7+, modeled 5.7.4, slot `9C` | Native MOVE KEY | Emulator covers an unsupported slot-metadata command, an ambiguous metadata failure, native command failure and public cleanup after native deletion. |
 | YubiKey 6 preview | Native MOVE KEY when the device accepts it | Existing firmware gates apply. New tests do not add a hardware qualification. |
-| YubiKey NEO, 4 and 5 before 5.7 | Private-key deletion unavailable | No replacement path is qualified. Recognized public remnants can still be cleared when native metadata confirms a private slot is empty. |
+| YubiKey NEO, 4 and 5 before 5.7 | Opt-in replacement on eligible applets | Emulator covers all primary and retired slot IDs on a modeled 5.4.3 applet, legacy one-shot outcomes, safe retries and external replacement. Physical qualification is pending. |
 
-Replacement would leave another private key in the slot. Before enabling it,
-record the device, firmware, slot, and algorithm and verify that the original
-key no longer performs the slot's cryptographic operation. On firmware that
-exposes the replacement key through native metadata, qualification also needs
-a durable representation that survives reconnect and stops hiding the slot as
-soon as a new key is generated or installed outside this library.
+The opt-in YubiKey hardware regression uses an explicitly selected disposable
+user slot. Set `PIV_TEST_ALLOW_REPLACEMENT_DELETION=1`,
+`PIV_TEST_REPLACEMENT_EVIDENCE=metadata` for applets exposing key metadata
+(or `acknowledged` for metadata-less applets), and the explicit reader, serial,
+model, device firmware, slot, management algorithm, management key and PIN
+variables described below. Run
+`go test -tags hardware ./integration -run '^TestYubiKeyDeletionByReplacement$' -count=1 -v`.
+It checks that the old public key no longer verifies card signatures and,
+where metadata is available, that a fresh external key is visible again.
+The hardware test was compiled without running it.
 
 The opt-in SafeNet hardware regression uses a disposable Signature slot
 (`9C`) on an explicitly identified Fusion card. It verifies signing before

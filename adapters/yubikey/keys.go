@@ -277,7 +277,7 @@ func (a *Adapter) ReadPublicKey(session *adapters.Session, slot piv.Slot) (crypt
 // When the key is already absent, it clears any remaining recognized public
 // objects. With explicitly unsupported metadata, it retains the MOVE KEY probe.
 func (a *Adapter) DeleteKey(session *adapters.Session, slot piv.Slot) error {
-	_, _, err := a.changeKeyDeletion(session, slot, applyKeyDeletionWithLegacyFallback)
+	_, _, err := a.changeKeyDeletion(session, slot, applyKeyDeletionWithLegacyFallback, nil)
 	return err
 }
 
@@ -289,17 +289,22 @@ const (
 	applyEmptyKeyDeletion
 	applyKeyPublicCleanup
 	applyKeyDeletionWithLegacyFallback
+	previewKeyReplacementDeletion
+	applyKeyReplacementDeletion
 )
 
 type keyDeletion struct {
 	move, clearStandard, clearStandalone bool
 	privateState                         adapters.SlotState
+	replacement                          *replacementDeletion
 }
 
 func (d keyDeletion) strategy() adapters.KeyDeletionStrategy {
 	switch {
 	case d.move:
 		return adapters.KeyDeletionNative
+	case d.replacement != nil:
+		return adapters.KeyDeletionReplacement
 	case d.clearStandard || d.clearStandalone:
 		return adapters.KeyDeletionPublicCleanup
 	default:
@@ -334,13 +339,23 @@ func (a *Adapter) ApplyKeyDeletion(session *adapters.Session, slot piv.Slot) (bo
 // PlanKeyDeletion reports the applicable native deletion or cleanup strategy
 // without authenticating or writing.
 func (a *Adapter) PlanKeyDeletion(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionPlan, error) {
-	plan, _, err := a.changeKeyDeletion(session, slot, previewKeyDeletion)
+	plan, _, err := a.changeKeyDeletion(session, slot, previewKeyDeletion, nil)
+	return plan, err
+}
+
+// PlanKeyDeletionWithOptions permits an explicitly opted-in replacement on
+// YubiKey firmware that does not support native key deletion.
+func (a *Adapter) PlanKeyDeletionWithOptions(session *adapters.Session, slot piv.Slot, options adapters.KeyDeletionOptions) (adapters.KeyDeletionPlan, error) {
+	if !options.AllowReplacement {
+		return a.PlanKeyDeletion(session, slot)
+	}
+	plan, _, err := a.changeKeyDeletion(session, slot, previewKeyReplacementDeletion, nil)
 	return plan, err
 }
 
 // DeleteKeyWithResult applies native deletion or resumes public cleanup.
 func (a *Adapter) DeleteKeyWithResult(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionResult, error) {
-	_, result, err := a.changeKeyDeletion(session, slot, applyKeyDeletion)
+	_, result, err := a.changeKeyDeletion(session, slot, applyKeyDeletion, nil)
 	return result, err
 }
 
@@ -352,19 +367,25 @@ func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Sl
 	}
 	switch plan.Strategy {
 	case adapters.KeyDeletionNone:
-		_, result, err := a.changeKeyDeletion(session, slot, applyEmptyKeyDeletion)
+		_, result, err := a.changeKeyDeletion(session, slot, applyEmptyKeyDeletion, nil)
 		return result, err
 	case adapters.KeyDeletionNative:
 		return a.DeleteKeyWithResult(session, slot)
+	case adapters.KeyDeletionReplacement:
+		if plan.Replacement == nil {
+			return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
+		}
+		_, result, err := a.changeKeyDeletion(session, slot, applyKeyReplacementDeletion, &plan)
+		return result, err
 	case adapters.KeyDeletionPublicCleanup:
-		_, result, err := a.changeKeyDeletion(session, slot, applyKeyPublicCleanup)
+		_, result, err := a.changeKeyDeletion(session, slot, applyKeyPublicCleanup, nil)
 		return result, err
 	default:
 		return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
 	}
 }
 
-func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode) (adapters.KeyDeletionPlan, adapters.KeyDeletionResult, error) {
+func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode, expected *adapters.KeyDeletionPlan) (adapters.KeyDeletionPlan, adapters.KeyDeletionResult, error) {
 	var plan adapters.KeyDeletionPlan
 	var result adapters.KeyDeletionResult
 	tag, err := PublicKeyObjectID(slot)
@@ -377,8 +398,19 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 			return err
 		}
 		plan = adapters.KeyDeletionPlan{Slot: slot, Strategy: deletion.strategy(), PrivateKeyState: deletion.privateState}
-		if mode == previewKeyDeletion {
+		if deletion.replacement != nil {
+			plan.Replacement = &deletion.replacement.plan
+		}
+		if mode == previewKeyDeletion || mode == previewKeyReplacementDeletion {
 			return nil
+		}
+		if mode == applyKeyReplacementDeletion {
+			if deletion.replacement == nil || plan.PrivateKeyState != expected.PrivateKeyState ||
+				*plan.Replacement != *expected.Replacement {
+				return adapters.ErrKeyDeletionPlanChanged
+			}
+			result, err = a.applyReplacementDeletion(scoped, slot, tag, *deletion.replacement)
+			return err
 		}
 		if plan.Needed() {
 			if mode == applyEmptyKeyDeletion {
@@ -424,7 +456,7 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, m
 		return keyDeletion{}, err
 	}
 	deletion := keyDeletion{
-		privateState: d.KeyState, clearStandalone: d.StandaloneKeyState == adapters.SlotStatePresent,
+		privateState: d.KeyState, clearStandalone: d.StandaloneKeyState == adapters.SlotStatePresent || inspection.replacement.kind != 0,
 		clearStandard: standard.PublicKey != nil || standard.CertState == adapters.SlotStatePresent || standard.InvalidCertificatePayload,
 	}
 	if isNotFound(metaErr) {
@@ -432,7 +464,15 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, m
 		// the recognized remnants, without probing MOVE KEY.
 		return deletion, nil
 	}
-	supported, err := a.preflightKeyDeletion(session, slot, mode == applyKeyDeletionWithLegacyFallback)
+	supported, version, err := a.preflightKeyDeletion(session, slot, mode == applyKeyDeletionWithLegacyFallback)
+	if (mode == previewKeyReplacementDeletion || mode == applyKeyReplacementDeletion) && version != "" && errors.Is(err, ErrKeyDeletionUnsupported) {
+		replacement, err := a.inspectReplacementDeletion(session, slot, version, metadata, metaErr, inspection, deletion.clearStandard)
+		if err != nil {
+			return keyDeletion{}, err
+		}
+		deletion.replacement = &replacement
+		return deletion, nil
+	}
 	if err != nil {
 		return keyDeletion{}, err
 	}
@@ -449,27 +489,30 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, m
 	return deletion, nil
 }
 
-func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot, preferOTP bool) (bool, error) {
+func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot, preferOTP bool) (bool, string, error) {
 	// A PIV-version response is sufficient to distinguish known-offered
 	// native support from older applets. Keep the historical OTP-first
 	// check for direct DeleteKey callers.
 	if !preferOTP {
 		version, err := readVersion(session.Client)
 		if err == nil || !deletionVersionUnavailable(err) {
-			return keyDeletionVersionSupport(slot, version, "PIV applet version", err)
+			supported, err := keyDeletionVersionSupport(slot, version, "PIV applet version", err)
+			return supported, version, err
 		}
 	}
 	version, err := a.OTPStatusVersion(session)
 	if err == nil || errors.Is(err, ErrPIVRestore) || !deletionVersionUnavailable(err) {
-		return keyDeletionVersionSupport(slot, version, "OTP status", err)
+		supported, err := keyDeletionVersionSupport(slot, version, "OTP status", err)
+		return supported, "", err
 	}
 	if preferOTP {
 		version, err := readVersion(session.Client)
 		if err == nil || !deletionVersionUnavailable(err) {
-			return keyDeletionVersionSupport(slot, version, "PIV applet version", err)
+			supported, err := keyDeletionVersionSupport(slot, version, "PIV applet version", err)
+			return supported, version, err
 		}
 	}
-	return false, nil
+	return false, "", nil
 }
 
 func deletionVersionUnavailable(err error) bool {
@@ -552,5 +595,5 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) e
 
 var (
 	_ adapters.KeyDeletionMutationAdapter = (*Adapter)(nil)
-	_ adapters.KeyDeletionResultAdapter   = (*Adapter)(nil)
+	_ adapters.KeyDeletionOptionsAdapter  = (*Adapter)(nil)
 )

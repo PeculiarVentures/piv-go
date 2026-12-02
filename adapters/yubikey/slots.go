@@ -31,6 +31,8 @@ type slotInspection struct {
 	standardData          []byte
 	standalone            adapters.SlotDescription
 	standaloneUnavailable error
+	standaloneData        []byte
+	replacement           replacementMarker
 }
 
 func validateReadableSlot(slot piv.Slot) error {
@@ -65,18 +67,29 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 	standardData := data
 	var standalone adapters.SlotDescription
 	var standaloneUnavailable error
+	var standaloneData []byte
+	var replacement replacementMarker
 	if slot != SlotAttestation {
 		tag, err := PublicKeyObjectID(slot)
 		if err != nil {
 			return slotInspection{}, err
 		}
 		data, readErr = session.Client.GetData(tag)
+		standaloneData = data
+		if isStandaloneUnsupported(readErr) {
+			standaloneUnavailable = readErr
+		}
+		if readErr == nil {
+			replacement = parseReplacementMarker(slot, data)
+			if replacement.kind != 0 {
+				readErr = iso7816.StatusError(iso7816.SwFileNotFound)
+			}
+		}
 		// Incorrect object-tag data is common on earlier firmware. An
 		// unsupported instruction/class permits a native-only view when
 		// metadata can independently supply the current key.
 		if iso7816.IsStatus(readErr, iso7816.SwWrongData) ||
 			isMetadataUnsupported(readErr) && (metadata.PublicKey != nil || isNotFound(metaErr)) {
-			standaloneUnavailable = readErr
 			readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 		}
 		standalone = adapterslots.DescribeStandaloneDataObject(data, readErr)
@@ -85,7 +98,12 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		description = adapterslots.MergePublicObjects(description, standalone)
 	}
 	metadataUnsupported := isMetadataUnsupported(metaErr)
+	confirmedReplacement := replacement.matches(metadata, metaErr) && replacementStandardEmpty(standard)
 	switch {
+	case confirmedReplacement:
+		description.SetKeyState(adapters.SlotStatePresent, nil)
+		description.ReplacementKeyPresent = true
+		description.ManagedKeyState = adapters.SlotStateAbsent
 	case metaErr == nil && metadata.PublicKey != nil:
 		session.Observe(adapters.LogLevelDebug, a, "describe-slot", "using YubiKey metadata to mark public key presence for %s", slot)
 		description.SetKeyState(adapters.SlotStatePresent, nil)
@@ -140,7 +158,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		}
 	}
 
-	if metaErr == nil {
+	if metaErr == nil && !confirmedReplacement {
 		normalized := keyMetadataForSlot(slot, metadata)
 		description.Metadata = &normalized
 	}
@@ -149,7 +167,11 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		session.Observe(adapters.LogLevelDebug, a, "describe-slot", "GET METADATA is unsupported; public storage cannot establish private-key presence for %s", slot)
 	}
 
-	return slotInspection{description: description, standard: standard, standardData: standardData, standalone: standalone, standaloneUnavailable: standaloneUnavailable}, nil
+	return slotInspection{
+		description: description, standard: standard, standardData: standardData,
+		standalone: standalone, standaloneUnavailable: standaloneUnavailable,
+		standaloneData: standaloneData, replacement: replacement,
+	}, nil
 }
 
 // isNotFound reports a definitive empty-slot status from GET_METADATA:

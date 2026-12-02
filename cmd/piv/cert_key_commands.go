@@ -177,6 +177,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	var deleteMGMEnv string
 	var deleteYes bool
 	var deleteDryRun bool
+	var deleteAllowReplacement bool
 	deleteCommand := &cobra.Command{
 		Use:   "delete <slot>",
 		Short: "Delete a slot key",
@@ -187,7 +188,11 @@ func (c *cli) newKeyCommand() *cobra.Command {
 				if err != nil {
 					return app.Response{}, err
 				}
-				return c.mutations.KeyDelete(ctx, app.DeleteRequest{Global: global, Slot: slot, Yes: deleteYes, DryRun: deleteDryRun}, secretRequest("management key", "Enter management key: ", deleteMGMEnv, "PIV_MANAGEMENT_KEY", deleteMGMStdin))
+				request := app.DeleteRequest{
+					Global: global, Slot: slot, Yes: deleteYes,
+					DryRun: deleteDryRun, AllowReplacement: deleteAllowReplacement,
+				}
+				return c.mutations.KeyDelete(ctx, request, secretRequest("management key", "Enter management key: ", deleteMGMEnv, "PIV_MANAGEMENT_KEY", deleteMGMStdin))
 			})
 		},
 	}
@@ -195,6 +200,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	deleteCommand.Flags().StringVar(&deleteMGMEnv, "mgm-env", "", "Read the management key from the specified environment variable")
 	deleteCommand.Flags().BoolVarP(&deleteYes, "yes", "y", false, "Skip the destructive-operation confirmation")
 	deleteCommand.Flags().BoolVar(&deleteDryRun, "dry-run", false, "Show the planned action without mutating the token")
+	deleteCommand.Flags().BoolVar(&deleteAllowReplacement, "allow-replacement", false, "Allow a fresh on-card P-256 key to replace the old key on YubiKeys without native deletion")
 
 	var signInput string
 	var signHash string

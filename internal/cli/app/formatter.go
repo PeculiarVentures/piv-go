@@ -185,7 +185,9 @@ func (f *Formatter) renderSlotTable(writer io.Writer, slots []SlotView) {
 	_, _ = fmt.Fprintln(table, "SLOT\tHEX\tKEY\tPUBLIC KEY\tSOURCE\tCERT")
 	for _, slot := range slots {
 		key := "empty"
-		if slot.KeyPresent {
+		if slot.ReplacementKeyPresent {
+			key = "replacement"
+		} else if slot.KeyPresent {
 			key = slot.KeyAlgorithm
 		} else if slot.KeyUnknown {
 			key = "unknown"
@@ -346,6 +348,12 @@ func (f *Formatter) mutationSummary(result MutationResult, target TargetSummary)
 		switch result.Deletion.Outcome {
 		case adapters.KeyDeletionAlreadyAbsent:
 			return "key and public objects were already absent"
+		case adapters.KeyDeletionAlreadyLogical:
+			return "slot still contains the confirmed replacement key"
+		case adapters.KeyDeletionLogical:
+			return "old key logically deleted by replacement. A private key remains in the slot"
+		case adapters.KeyDeletionReplaced:
+			return "key replacement acknowledged. A private key remains in the slot and its current identity is unobservable"
 		case adapters.KeyDeletionPublicCleaned:
 			return "remaining public objects cleared from an empty private-key slot"
 		case adapters.KeyDeletionPhysical:

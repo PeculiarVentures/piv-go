@@ -20,6 +20,10 @@ func (a *Adapter) SerialNumber(session *adapters.Session) ([]byte, error) {
 		return nil, fmt.Errorf("yubikey: select PIV application: %w", err)
 	}
 
+	return serialNumberForSelectedPIV(session)
+}
+
+func serialNumberForSelectedPIV(session *adapters.Session) ([]byte, error) {
 	resp, err := session.Client.Execute(&iso7816.Command{Cla: 0x00, Ins: 0xF8, P1: 0x00, P2: 0x00, Le: 0x00})
 	if err != nil {
 		return nil, fmt.Errorf("yubikey: read serial number: %w", err)
