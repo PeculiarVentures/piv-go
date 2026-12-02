@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -154,17 +155,44 @@ func TestPublicKeyLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	check("install certificate", generated)
-	if err := executeLifecycleVerifier(tool, readArgs); err != nil {
-		t.Fatalf("independent certificate read: %v", err)
-	}
-	encoded, err := os.ReadFile(certPath)
+	mismatchDER, err := x509.CreateCertificate(rand.Reader, template, template, &issuer.PublicKey, issuer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, _ := pem.Decode(encoded)
-	if block == nil || block.Type != "CERTIFICATE" || !bytes.Equal(block.Bytes, der) {
-		t.Fatal("independent tool returned a different certificate")
+	withSession(func(s *adapters.Session) {
+		if err := adapter.PutCertificate(s, slot, mismatchDER); !errors.Is(err, piv.ErrPublicKeyConflict) {
+			t.Fatalf("import certificate with a different P-256 key: %v", err)
+		}
+	})
+	check("install certificate", generated)
+	checkInstalledCertificate := func(want []byte) {
+		t.Helper()
+		if err := executeLifecycleVerifier(tool, readArgs); err != nil {
+			t.Fatalf("independent certificate read: %v", err)
+		}
+		encoded, err := os.ReadFile(certPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, _ := pem.Decode(encoded)
+		if block == nil || block.Type != "CERTIFICATE" || !bytes.Equal(block.Bytes, want) {
+			t.Fatal("independent tool returned a different certificate")
+		}
+	}
+	checkInstalledCertificate(der)
+	if fusion {
+		renewal := *template
+		renewal.SerialNumber = big.NewInt(31)
+		renewed, err := x509.CreateCertificate(rand.Reader, &renewal, &renewal, generated, issuer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withSession(func(s *adapters.Session) {
+			if err := adapter.PutCertificate(s, slot, renewed); err != nil {
+				t.Fatalf("replace SafeNet certificate with the same public key: %v", err)
+			}
+		})
+		checkInstalledCertificate(renewed)
 	}
 	checkCertificateAbsent := func() {
 		withSession(func(s *adapters.Session) {
@@ -235,13 +263,27 @@ func checkSafeNetCertificateOnlyRecovery(t *testing.T, adapter *safenet.Adapter,
 	if mirrorTag == 0 {
 		t.Fatalf("no SafeNet mirror for slot %s", slot)
 	}
+	standardTag, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sharedCertificate bool
 	withSession(func(s *adapters.Session) {
 		if err := adapter.PutCertificate(s, slot, der); err != nil {
 			t.Fatalf("install certificate for recovery check: %v", err)
 		}
 		stored, err := s.Client.GetData(mirrorTag)
 		if err != nil {
-			t.Fatalf("read generated key from mirror before clearing: %v", err)
+			t.Fatalf("read SafeNet slot mirror: %v", err)
+		}
+		standard, err := s.Client.GetData(standardTag)
+		if err != nil {
+			t.Fatalf("read standard certificate object: %v", err)
+		}
+		mirrorDER, err := piv.ParseCertificateObjectDER(stored)
+		if err == nil && bytes.Equal(mirrorDER, der) && bytes.Equal(standard, stored) {
+			sharedCertificate = true
+			return
 		}
 		got, recovered, err := piv.ParsePublicKeyObjectWithProvenance(stored)
 		if err != nil || recovered || !piv.PublicKeysEqual(got, key) {
@@ -265,6 +307,14 @@ func checkSafeNetCertificateOnlyRecovery(t *testing.T, adapter *safenet.Adapter,
 		if d.PublicKeySource != adapters.PublicKeySourceCertificate || d.CertSource != adapters.CertificateSourceStandard ||
 			d.PublicKeyRecovered || !bytes.Equal(d.CertDER, der) || !piv.PublicKeysEqual(d.PublicKey, key) {
 			t.Fatal("standard certificate is not the sole source of the expected public key")
+		}
+		changed, err := adapter.ApplyCertificateChange(s, slot, der)
+		if sharedCertificate {
+			if changed || err != nil {
+				t.Fatalf("reimport shared certificate: changed=%t, err=%v", changed, err)
+			}
+		} else if changed || !errors.Is(err, adapters.ErrCertificateKeyUnavailable) {
+			t.Fatalf("reimport with only the installed certificate as evidence: changed=%t, err=%v", changed, err)
 		}
 		if err := adapter.DeleteCertificate(s, slot); err != nil {
 			t.Fatalf("delete certificate and recover its public key: %v", err)
@@ -294,6 +344,9 @@ func checkSafeNetCertificateOnlyRecovery(t *testing.T, adapter *safenet.Adapter,
 		if err != nil || len(fields) != 4 || fields[0].Tag != 0x7F49 || fields[1].Tag != 0x82 ||
 			fields[2].Tag != 0x71 || fields[3].Tag != 0xFE {
 			t.Fatalf("recovered mirror %06X does not contain 7F49, 82, 71 and FE in order: %v", mirrorTag, err)
+		}
+		if err := adapter.PutCertificate(s, slot, der); err != nil {
+			t.Fatalf("install a matching certificate using the persisted recovered key: %v", err)
 		}
 	})
 }

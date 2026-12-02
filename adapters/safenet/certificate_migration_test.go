@@ -3,6 +3,8 @@ package safenet
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -21,8 +23,29 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 	const slot = piv.SlotAuthentication
 	standard, _ := piv.ObjectIDForSlot(slot)
 	mirror, _ := mirrorObjectTag(slot)
-	old, replacement := mustCreateSafeNetTestCertificate(t), mustCreateSafeNetTestCertificate(t)
-	empty := iso7816.EncodeTLV(0x53, nil)
+	old := mustCreateSafeNetTestCertificate(t)
+	key, err := piv.CertificatePublicKey(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(2)}
+	replacement, err := x509.CreateCertificate(rand.Reader, cert, cert, key, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := encodePublicObject(piv.AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateObject, _, err := iso7816.ParseTLV(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := iso7816.EncodeTLV(0x53, append(iso7816.EncodeTLV(0x70, old), templateObject.Value...))
 	for _, tc := range []struct {
 		name        string
 		fail        uint
@@ -35,7 +58,6 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 		{"migration complete", 0, false, []uint{standard, mirror}, replacement},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			object := buildCertificateObject(old)
 			state := map[uint][]byte{mirror: object}
 			fail := tc.fail
 			card, session, writes := safeNetCertificateMutationCard(t, state, &fail)
@@ -45,7 +67,7 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 				t.Fatalf("write error = %v", err)
 			}
 			var partial *adapters.SlotMutationError
-			if errors.As(err, &partial) != tc.partial || partial != nil && (partial.Stage != "clear stale mirror public object" || partial.PrivateKeyMayHaveChanged) {
+			if errors.As(err, &partial) != tc.partial || partial != nil && (partial.Stage != "preserve mirror public key" || partial.PrivateKeyMayHaveChanged) {
 				t.Fatalf("unexpected partial result: %v", err)
 			}
 			if !slices.Equal(*writes, tc.writes) {
@@ -58,8 +80,8 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 			if tc.fail != 0 && !bytes.Equal(state[mirror], object) {
 				t.Fatal("failed migration changed the previous mirror certificate")
 			}
-			if tc.fail == 0 && !bytes.Equal(state[mirror], empty) {
-				t.Fatalf("migration left an unverified mirror copy: %X", state[mirror])
+			if tc.fail == 0 && !bytes.Equal(state[mirror], template) {
+				t.Fatalf("migration did not retain the matching template: %X", state[mirror])
 			}
 			if tc.fail != mirror {
 				return
@@ -78,8 +100,8 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 			if err != nil || !changed || !slices.Equal(*writes, []uint{mirror}) {
 				t.Fatalf("retry: changed=%t writes=%X error=%v", changed, *writes, err)
 			}
-			if !bytes.Equal(state[mirror], empty) {
-				t.Fatalf("retry left an unverified mirror copy: %X", state[mirror])
+			if !bytes.Equal(state[mirror], template) {
+				t.Fatalf("retry did not retain the matching template: %X", state[mirror])
 			}
 			card.TransmittedCommands = nil
 			needed, err = adapter.CertificateChangeNeeded(session(), slot, replacement)
@@ -202,6 +224,91 @@ func TestSafeNetCertificateDeletionPreservesMirrorBeforeClearingStandard(t *test
 	requireNoSafeNetCertificateWrite(t, card)
 }
 
+func TestSafeNetFusionSharedCertificateLifecycle(t *testing.T) {
+	const slot = piv.SlotSignature
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	first := mustCreateSafeNetTestCertificate(t)
+	cert, err := x509.ParseCertificate(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := cert.PublicKey.(*ecdsa.PublicKey)
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewal := &x509.Certificate{SerialNumber: big.NewInt(2)}
+	renewed, err := x509.CreateCertificate(rand.Reader, renewal, renewal, key, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := encodePublicObject(piv.AlgECCP256, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := "eToken Fusion NFC PIV"
+	identity := iso7816.EncodeTLV(0x53, append([]byte{0x80, 0x00, 0x11, 0x01, byte(len(label))}, label...))
+	state := map[uint][]byte{standard: template, 0x5FFF12: identity}
+	var fail uint
+	card, session, writes := safeNetCertificateMutationCardWithAliases(t, state, &fail, map[uint]uint{mirror: standard})
+	card.ResponseQueues[0x87] = nil
+	adapter := NewAdapter()
+
+	assertChange := func(der []byte, wantWrites ...uint) {
+		t.Helper()
+		card.TransmittedCommands = nil
+		*writes = nil
+		needed, err := adapter.CertificateChangeNeeded(session(), slot, der)
+		if err != nil || needed != (len(wantWrites) != 0) {
+			t.Fatalf("change preview: needed=%t, err=%v", needed, err)
+		}
+		requireNoSafeNetCertificateWrite(t, card)
+		if len(wantWrites) != 0 {
+			enqueueManagementAuthenticate(card)
+		}
+		changed, err := adapter.ApplyCertificateChange(session(), slot, der)
+		if err != nil || changed != needed || !slices.Equal(*writes, wantWrites) {
+			t.Fatalf("change: changed=%t, writes=%X, want=%X, err=%v", changed, *writes, wantWrites, err)
+		}
+		if !changed {
+			requireNoSafeNetCertificateWrite(t, card)
+		}
+		for _, command := range card.TransmittedCommands {
+			if command[1] == 0x20 || command[1] == 0x87 && command[3] != 0x9B {
+				t.Fatalf("unexpected PIN verification or private-key operation: %X", command)
+			}
+		}
+	}
+
+	assertChange(first, standard)
+	if !bytes.Equal(state[standard], buildCertificateObject(first)) {
+		t.Fatal("initial import did not store the certificate in the shared object")
+	}
+	card.TransmittedCommands = nil
+	foreign := mustCreateSafeNetTestCertificate(t)
+	changed, err := adapter.ApplyCertificateChange(session(), slot, foreign)
+	if changed || !errors.Is(err, piv.ErrPublicKeyConflict) || !bytes.Equal(state[standard], buildCertificateObject(first)) {
+		t.Fatalf("mismatch: changed=%t, err=%v", changed, err)
+	}
+	requireNoSafeNetCertificateWrite(t, card)
+
+	assertChange(first)
+	assertChange(renewed, standard)
+	got, err := adapter.ReadCertificate(session(), slot)
+	if err != nil || !bytes.Equal(got, renewed) {
+		t.Fatalf("renewed certificate readback: %v", err)
+	}
+	assertChange(nil, mirror)
+	requireSafeNetMirrorKey(t, state[standard], key, true)
+	gotKey, err := adapter.ReadPublicKey(session(), slot)
+	if err != nil || !piv.PublicKeysEqual(gotKey, key) {
+		t.Fatalf("recovered public key readback: %v", err)
+	}
+	assertChange(nil)
+	assertChange(renewed, standard)
+}
+
 func TestSafeNetMatchingMixedStandardCertificateIsMigrated(t *testing.T) {
 	const slot = piv.SlotAuthentication
 	standard, _ := piv.ObjectIDForSlot(slot)
@@ -301,24 +408,26 @@ func TestSafeNetCertificateInstallationDistinguishesIndependentAndRecoveredTempl
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty := iso7816.EncodeTLV(0x53, nil)
 	for _, tc := range []struct {
 		name             string
 		standard, mirror []byte
 		wantMirror       []byte
 		writes           []uint
-		conflict         bool
+		wantErr          error
 	}{
-		{name: "first import", writes: []uint{standard}},
-		{name: "replace standard certificate", standard: buildCertificateObject(old), writes: []uint{standard}},
-		{name: "replace recovered mirror", mirror: oldRecovery, wantMirror: empty, writes: []uint{standard, mirror}},
-		{name: "replace recovered standard", standard: oldRecovery, writes: []uint{standard}},
+		{name: "first import without evidence", wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "replace certificate-only slot", standard: buildCertificateObject(old), wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "same certificate without evidence", standard: buildCertificateObject(replacement), wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "different recovered mirror", mirror: oldRecovery, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "different recovered standard", standard: oldRecovery, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "migrate matching recovered standard", standard: newRecovery, wantMirror: newRecovery, writes: []uint{mirror, standard}},
+		{name: "matching independent standard repairs stale recovery", standard: newTemplate, mirror: oldRecovery, wantMirror: newTemplate, writes: []uint{mirror, standard}},
 		{name: "keep matching recovered mirror", mirror: newRecovery, wantMirror: newRecovery, writes: []uint{standard}},
 		{name: "keep matching independent mirror", mirror: newTemplate, wantMirror: newTemplate, writes: []uint{standard}},
-		{name: "independent mirror disagrees with incoming certificate", mirror: oldTemplate, conflict: true},
-		{name: "independent standard disagrees with incoming certificate", standard: oldTemplate, conflict: true},
-		{name: "independent mirror disagrees with existing certificate", standard: buildCertificateObject(old), mirror: newTemplate, conflict: true},
-		{name: "independent standard disagrees with existing mirror certificate", standard: newTemplate, mirror: buildCertificateObject(old), conflict: true},
+		{name: "independent mirror disagrees with incoming certificate", mirror: oldTemplate, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "independent standard disagrees with incoming certificate", standard: oldTemplate, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "independent mirror disagrees with existing certificate", standard: buildCertificateObject(old), mirror: newTemplate, wantErr: adapters.ErrCertificateKeyInconsistent},
+		{name: "independent standard disagrees with existing mirror certificate", standard: newTemplate, mirror: buildCertificateObject(old), wantErr: adapters.ErrCertificateKeyInconsistent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := make(map[uint][]byte)
@@ -332,16 +441,19 @@ func TestSafeNetCertificateInstallationDistinguishesIndependentAndRecoveredTempl
 			card, session, writes := safeNetCertificateMutationCard(t, state, &fail)
 			adapter := NewAdapter()
 			needed, err := adapter.CertificateChangeNeeded(session(), slot, replacement)
-			if needed == tc.conflict || errors.Is(err, piv.ErrPublicKeyConflict) != tc.conflict || err != nil && !tc.conflict {
-				t.Fatalf("preview = %t, %v; want conflict=%t", needed, err, tc.conflict)
+			if needed != (tc.wantErr == nil) || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("preview = %t, %v; want error %v", needed, err, tc.wantErr)
 			}
 			requireNoSafeNetCertificateWrite(t, card)
 			changed, err := adapter.ApplyCertificateChange(session(), slot, replacement)
-			if changed != needed || tc.conflict && !errors.Is(err, piv.ErrPublicKeyConflict) || !tc.conflict && err != nil {
-				t.Fatalf("apply = %t, %v; want conflict=%t", changed, err, tc.conflict)
+			if changed != needed || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("apply = %t, %v; want error %v", changed, err, tc.wantErr)
 			}
-			if tc.conflict {
+			if tc.wantErr != nil {
 				requireNoSafeNetCertificateWrite(t, card)
+				if len(*writes) != 0 || !bytes.Equal(state[standard], tc.standard) || !bytes.Equal(state[mirror], tc.mirror) {
+					t.Fatal("rejected import changed slot storage")
+				}
 				return
 			}
 			if !slices.Equal(*writes, tc.writes) || !bytes.Equal(state[mirror], tc.wantMirror) {

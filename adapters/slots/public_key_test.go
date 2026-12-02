@@ -59,6 +59,31 @@ func TestDescribeCompressedCertificateUsesDecodedKeyAndDER(t *testing.T) {
 	}
 }
 
+func TestCertificateMatchingNeedsIndependentTemplateAlgorithm(t *testing.T) {
+	private := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	public := private.Public().(ed25519.PublicKey)
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, public))
+	fields = append(fields, iso7816.EncodeTLV(0x70, der)...)
+	d := DescribeDataObject(iso7816.EncodeTLV(0x53, fields), nil)
+	d.Slot = piv.SlotSignature
+	if d.CertState != adapters.SlotStatePresent || d.PublicKeyError != nil || !piv.PublicKeysEqual(d.PublicKey, public) {
+		t.Fatalf("inspection = %+v", d)
+	}
+	if err := d.ValidateCertificateKey(public); !errors.Is(err, adapters.ErrCertificateKeyUnsupported) {
+		t.Fatalf("certificate supplied the template's algorithm context: %v", err)
+	}
+	d.SetKeyState(adapters.SlotStatePresent, nil)
+	d.Metadata = &adapters.KeyMetadata{Algorithm: adapters.KeyAlgorithmEd25519}
+	if err := d.ValidateCertificateKey(public); err != nil {
+		t.Fatalf("independent native algorithm did not resolve the template: %v", err)
+	}
+}
+
 func TestInvalidCertificatePayloadRequiresRecognizedObject(t *testing.T) {
 	for _, tc := range []struct {
 		name string

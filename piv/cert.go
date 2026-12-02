@@ -25,7 +25,10 @@ func (c *Client) ReadPublicKey(slot Slot) (crypto.PublicKey, error) {
 	return c.ReadStoredPublicKey(slot)
 }
 
-// PutCertificate writes a certificate to the specified slot.
+// PutCertificate writes the slot's standard PIV certificate object. This
+// unchecked APDU primitive does not parse certData, compare it with the slot key,
+// or preserve vendor-managed public key objects. Use a managed certificate adapter
+// for a checked installation.
 func (c *Client) PutCertificate(slot Slot, certData []byte) error {
 	// Build certificate object: 0x70 = cert, 0x71 = cert info (uncompressed), 0xFE = error detection
 	certObj := iso7816.EncodeTLV(0x70, certData)

@@ -32,21 +32,48 @@ func (d SlotDescription) ValidateCertificateMutation(slot piv.Slot) error {
 	return nil
 }
 
-// ValidateCertificateKey checks the new certificate's public component against
-// both public copies and native metadata, including metadata lacking a key field.
+// ValidateCertificateKey matches the incoming subject key against previously
+// resolved slot evidence. A persisted template establishes a stored match only;
+// native metadata or a cryptographic operation is needed to assess key presence.
 func (d SlotDescription) ValidateCertificateKey(key crypto.PublicKey) error {
+	evidenceErr := CertificateImportEvidenceError(d.ValidateCertificateMutation(d.Slot))
 	if d.KeyState == SlotStateAbsent {
-		return fmt.Errorf("adapters: slot %s has no private key for the certificate: %w", d.Slot, piv.ErrPublicKeyNotFound)
+		return errors.Join(fmt.Errorf("slot %s: %w", d.Slot, ErrCertificateKeyUnavailable), evidenceErr)
 	}
-	algorithm, err := piv.PublicKeyAlgorithm(key)
+	if evidenceErr != nil {
+		return evidenceErr
+	}
+	if d.PublicKeySource == PublicKeySourceStoredTemplate && d.StoredTemplateKey != nil {
+		d.PublicKey = d.StoredTemplateKey
+		// An unmarked legacy raw key needs independently observed type
+		// information. The certificate cannot identify that type by itself.
+		if legacy, ok := d.PublicKey.(*piv.OpaquePublicKey); ok && legacy != nil && legacy.Algorithm == 0 && d.KeyState == SlotStatePresent && d.Metadata != nil {
+			switch d.Metadata.Algorithm {
+			case KeyAlgorithmEd25519:
+				d.PublicKey = &piv.OpaquePublicKey{Algorithm: piv.AlgEd25519, Raw: legacy.Raw}
+			case KeyAlgorithmX25519:
+				d.PublicKey = &piv.OpaquePublicKey{Algorithm: piv.AlgX25519, Raw: legacy.Raw}
+			}
+		}
+	}
+	if d.PublicKey == nil ||
+		d.PublicKeySource == PublicKeySourceMetadata && d.KeyState != SlotStatePresent ||
+		d.PublicKeySource != PublicKeySourceMetadata && d.PublicKeySource != PublicKeySourceStoredTemplate {
+		return fmt.Errorf("slot %s: %w", d.Slot, ErrCertificateKeyUnavailable)
+	}
+	algorithm, err := piv.PublicKeyAlgorithm(d.PublicKey)
 	if err != nil {
-		return err
-	}
-	if d.PublicKey != nil && !piv.PublicKeysEqual(d.PublicKey, key) {
-		return piv.ErrPublicKeyConflict
+		return fmt.Errorf("slot %s: %w: %w", d.Slot, ErrCertificateKeyUnsupported, err)
 	}
 	if d.Metadata != nil && d.Metadata.Algorithm != "" && d.Metadata.Algorithm != KeyAlgorithmUnknown && d.Metadata.Algorithm != NormalizeKeyAlgorithm(algorithm) {
-		return fmt.Errorf("adapters: certificate algorithm does not match slot metadata: %w", piv.ErrPublicKeyConflict)
+		return CertificateImportEvidenceError(fmt.Errorf("slot %s: stored public key algorithm disagrees with native metadata: %w", d.Slot, piv.ErrPublicKeyConflict))
+	}
+	certAlgorithm, err := piv.PublicKeyAlgorithm(key)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCertificateKeyUnsupported, err)
+	}
+	if algorithm != certAlgorithm || !piv.PublicKeysEqual(d.PublicKey, key) {
+		return fmt.Errorf("slot %s: %w", d.Slot, ErrCertificateKeyMismatch)
 	}
 	return nil
 }

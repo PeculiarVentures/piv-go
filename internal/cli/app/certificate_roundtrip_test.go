@@ -5,20 +5,34 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
+	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/pcsc"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func TestStandardOpaqueCertificateLifecycle(t *testing.T) {
+func TestStandardCertificateImportAndHistoricalOpaqueRemoval(t *testing.T) {
 	options := GlobalOptions{Reader: "Standard Token", Adapter: "standard", NonInteractive: true}
 	initial := []byte{0xF0, 0x12, 0x20}
+	valid := mustTestCertificate(t)
+	var outer asn1.RawValue
+	if _, err := asn1.Unmarshal(valid, &outer); err != nil {
+		t.Fatal(err)
+	}
+	outer.FullBytes = nil
+	outer.Bytes = append(bytes.Clone(outer.Bytes), asn1.NullBytes...)
+	withExtraField, err := asn1.Marshal(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	setup := func(t *testing.T, current []byte) (*emulator.Card, *MutationService, *InfoService) {
 		t.Helper()
 		h := newNEOHarness(t)
@@ -30,30 +44,40 @@ func TestStandardOpaqueCertificateLifecycle(t *testing.T) {
 		return h.card, operations, NewInfoService(targets)
 	}
 	for _, tc := range []struct {
-		name    string
-		current []byte
-		data    []byte
-		changed bool
+		name          string
+		current, data []byte
+		want          error
 	}{
-		{name: "first", data: initial, changed: true},
-		{name: "same bytes", current: initial, data: initial},
-		{name: "replacement", current: initial, data: []byte{0xF1, 0x13, 0x0A}, changed: true},
+		{name: "malformed", data: initial, want: adapters.ErrInvalidCertificate},
+		{name: "extra field after signature", data: withExtraField, want: adapters.ErrInvalidCertificate},
+		{name: "same malformed bytes", current: certificateTestObject(initial), data: initial, want: adapters.ErrInvalidCertificate},
+		{name: "no evidence", data: mustTestCertificate(t), want: adapters.ErrCertificateKeyUnavailable},
+		{name: "certificate alone", current: certificateTestObject(valid), data: valid, want: adapters.ErrCertificateKeyUnavailable},
+		{name: "only template", current: testCertificateTemplate(t, valid), data: valid, want: adapters.ErrCertificateKeyStorageUnavailable},
+		{name: "different key", current: testCertificateTemplate(t, valid), data: mustTestCertificate(t), want: adapters.ErrCertificateKeyMismatch},
+		{name: "matching historical mixed object", current: testMixedCertificateObject(t, valid), data: valid},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			card, operations, info := setup(t, tc.current)
-			path := writeCertificateTestInput(t, tc.data)
-			response, err := operations.CertImport(context.Background(), CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: path, Raw: true})
-			if err != nil || response.Result.(MutationResult).Changed != tc.changed {
-				t.Fatalf("raw certificate import = %+v, %v", response.Result, err)
-			}
-			if hasAPDU(card, 0xDB) != tc.changed || hasAPDU(card, 0x87) {
-				t.Fatal("unexpected write or authentication for standard certificate import")
-			}
-			exported, err := info.CertExport(context.Background(), ExportRequest{Global: options, Slot: piv.SlotSignature, Format: "der"})
-			if err != nil || !bytes.Equal(exported.rawOutput, tc.data) {
-				t.Fatalf("raw certificate export = %X, %v", exported.rawOutput, err)
-			}
-		})
+		for _, raw := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/raw=%t", tc.name, raw), func(t *testing.T) {
+				h := newNEOHarness(t)
+				if tc.current != nil {
+					h.objects[piv.ObjectCertDigitalSig] = bytes.Clone(tc.current)
+				}
+				targets := newPQCResolver(h.card, options.Reader)
+				operations := NewMutationService(targets, nil, bytes.NewReader(nil), io.Discard)
+				path := writeCertificateTestInput(t, tc.data)
+				response, err := operations.CertImport(context.Background(), CertImportRequest{Global: options, Slot: piv.SlotSignature, Path: path, Raw: raw})
+				if !errors.Is(err, tc.want) || err == nil && response.Result.(MutationResult).Changed {
+					t.Fatalf("certificate import = %+v, %v; want %v", response.Result, err, tc.want)
+				}
+				if errors.Is(tc.want, adapters.ErrInvalidCertificate) && len(h.card.TransmittedCommands) != 0 {
+					t.Fatal("malformed certificate reached the reader")
+				}
+				if hasAPDU(h.card, 0xDB) || hasAPDU(h.card, 0x87) || !bytes.Equal(h.objects[piv.ObjectCertDigitalSig], tc.current) {
+					t.Fatal("certificate import unexpectedly changed standard storage")
+				}
+			})
+		}
 	}
 	_, operations, info := setup(t, initial)
 	for _, wantChanged := range []bool{true, false} {

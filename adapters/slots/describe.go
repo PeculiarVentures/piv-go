@@ -249,6 +249,7 @@ func setStoredPublicKey(d *adapters.SlotDescription, key crypto.PublicKey) {
 	// A persisted copy can survive changes to the associated private key.
 	d.ManagedKeyState = adapters.SlotStatePresent
 	d.PublicKey = key
+	d.StoredTemplateKey = key
 	d.PublicKeySource = adapters.PublicKeySourceStoredTemplate
 	d.KeyAlgorithm = PublicKeyAlgorithmName(key)
 }

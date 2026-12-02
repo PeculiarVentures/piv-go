@@ -89,17 +89,17 @@ type KeyImportAdapter interface {
 
 // CertificateAdapter defines device-specific certificate lifecycle overrides.
 //
-// The standard certificate lifecycle lives in piv.Client.ReadCertificate,
-// piv.Client.ReadPublicKey, piv.Client.PutCertificate, and
-// piv.Client.DeleteCertificate. Adapters implement this capability when a token
-// stores certificates or public key material in vendor-specific objects in
-// addition to, or instead of, the standard PIV slot object.
+// Adapters implement this capability when a token stores certificates or public
+// key material in vendor-specific objects in addition to, or instead of, the
+// standard PIV slot object. The piv.Client certificate commands provide raw
+// access to the standard object.
 type CertificateAdapter interface {
 	// ReadCertificate returns the raw certificate bytes for the specified slot.
 	ReadCertificate(session *Session, slot piv.Slot) ([]byte, error)
 	// ReadPublicKey returns the public key material associated with the slot.
 	ReadPublicKey(session *Session, slot piv.Slot) (crypto.PublicKey, error)
-	// PutCertificate stores the certificate bytes for the specified slot.
+	// PutCertificate validates that the certificate matches the existing slot
+	// public key before storing it. See the ErrCertificateKey errors.
 	PutCertificate(session *Session, slot piv.Slot, certData []byte) error
 	// DeleteCertificate removes the certificate while preserving any
 	// vendor-specific slot state required by the token.

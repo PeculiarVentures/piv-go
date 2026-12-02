@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -445,11 +446,14 @@ func TestNEOGenerateCertSignDeleteFlow(t *testing.T) {
 	}
 	certDER := mustNEOSelfSignedCert(t, generated, &generated.PublicKey, "neo-flow")
 	certPath := writeNEOKeyFile(t, "cert.pem", mustNEOCertPEM(t, certDER))
+	before := bytes.Clone(h.objects[piv.ObjectCertDigitalSig])
 	if _, err := mutations.CertImport(context.Background(), CertImportRequest{
 		Global: neoGlobal(), Slot: piv.SlotSignature, Path: certPath, ManagementKey: mgm,
-	}); err != nil {
-		t.Fatalf("CertImport() error = %v", err)
+	}); !errors.Is(err, adapters.ErrCertificateKeyStorageUnavailable) || !bytes.Equal(h.objects[piv.ObjectCertDigitalSig], before) {
+		t.Fatalf("legacy certificate import must preserve the only public template: %v", err)
 	}
+	// Model a historical certificate installed by another tool.
+	h.objects[piv.ObjectCertDigitalSig] = certificateTestObject(certDER)
 
 	keyResp, err := info.KeyPublic(context.Background(), ExportRequest{Global: neoGlobal(), Slot: piv.SlotSignature, Format: "pem"})
 	if err != nil {

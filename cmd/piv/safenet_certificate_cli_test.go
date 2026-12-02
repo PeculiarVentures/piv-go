@@ -57,6 +57,8 @@ func TestSafeNetCertImportRepairsOldMirrorWithMatchingStandardCertificate(t *tes
 			return emulator.BuildSuccessResponse(standard), nil
 		case bytes.Equal(command.Data, mirrorQuery):
 			return emulator.BuildSuccessResponse(mirror), nil
+		case bytes.Equal(command.Data, iso7816.EncodeTLV(0x5C, []byte{0x5F, 0xFF, 0x12})):
+			return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
 		default:
 			return nil, fmt.Errorf("unexpected GET DATA object %X", command.Data)
 		}

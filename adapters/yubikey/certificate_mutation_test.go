@@ -2,7 +2,10 @@ package yubikey
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -112,6 +115,10 @@ func TestYubiKeyCertificateRepairUsesNativePublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	staleRecovered, err := piv.EncodeRecoveredPublicKeyObject(piv.AlgECCP256, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	point := internalutil.MustEncodeUncompressedPoint(currentKey.Curve, currentKey.X, currentKey.Y)
 	for _, tc := range []struct {
 		name       string
@@ -122,9 +129,10 @@ func TestYubiKeyCertificateRepairUsesNativePublicKey(t *testing.T) {
 	}{
 		{"replace stale certificate", oldDER, newDER, nil, []uint{piv.ObjectCertDigitalSig}},
 		{"delete stale certificate", oldDER, nil, nil, []uint{piv.ObjectCertDigitalSig}},
-		{"replace stale certificate and clear stale standalone", oldDER, newDER, staleStandalone, []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}},
+		{"reject conflicting independent key before replacement", oldDER, newDER, staleStandalone, nil},
 		{"delete stale certificate and clear stale standalone", oldDER, nil, staleStandalone, []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}},
-		{"retain matching certificate and clear stale standalone", newDER, newDER, staleStandalone, []uint{signatureStandaloneTag}},
+		{"reject conflicting independent key before no-op", newDER, newDER, staleStandalone, nil},
+		{"retain matching certificate and clear stale recovery", newDER, newDER, staleRecovered, []uint{signatureStandaloneTag}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			standard := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, tc.currentDER))
@@ -137,6 +145,13 @@ func TestYubiKeyCertificateRepairUsesNativePublicKey(t *testing.T) {
 				t.Fatalf("ordinary inspection must report the stale copies: %+v, err=%v", d, err)
 			}
 			changeTestCertificate(t, storage.Card, a, s, oldDER, false, piv.ErrPublicKeyConflict)
+			if tc.wantWrites == nil {
+				changeTestCertificate(t, storage.Card, a, s, tc.der, false, adapters.ErrCertificateKeyInconsistent)
+				if len(storage.writes) != 0 || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], standard) || !bytes.Equal(storage.objects[signatureStandaloneTag], tc.standalone) {
+					t.Fatal("inconsistent independent key changed slot objects")
+				}
+				return
+			}
 			changeTestCertificate(t, storage.Card, a, s, tc.der, true, nil)
 			if !slices.Equal(storage.writes, tc.wantWrites) {
 				t.Fatalf("PUT DATA sequence %X, want %X", storage.writes, tc.wantWrites)
@@ -149,7 +164,7 @@ func TestYubiKeyCertificateRepairUsesNativePublicKey(t *testing.T) {
 	}
 }
 
-func TestYubiKeyCertificateOnlyKeysRemainReplaceable(t *testing.T) {
+func TestYubiKeyCertificateOnlyCannotAuthorizeImport(t *testing.T) {
 	firstDER, nextDER := mustCreateYubiKeyTestCertificate(t), mustCreateYubiKeyTestCertificate(t)
 	for _, legacy := range []bool{false, true} {
 		name := "standalone"
@@ -157,7 +172,8 @@ func TestYubiKeyCertificateOnlyKeysRemainReplaceable(t *testing.T) {
 			name = "legacy shared object"
 		}
 		t.Run(name, func(t *testing.T) {
-			storage := newCertificateStorage(t, nil, nil)
+			standard := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, firstDER))
+			storage := newCertificateStorage(t, standard, nil)
 			if legacy {
 				storage.SetSuccessResponse(0xFD, []byte{4, 3, 7})
 				storage.writeError[signatureStandaloneTag] = iso7816.SwWrongData
@@ -166,42 +182,123 @@ func TestYubiKeyCertificateOnlyKeysRemainReplaceable(t *testing.T) {
 			}
 			a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
 
-			changeTestCertificate(t, storage.Card, a, s, firstDER, true, nil)
-			changeTestCertificate(t, storage.Card, a, s, firstDER, false, nil)
-			changeTestCertificate(t, storage.Card, a, s, nextDER, true, nil)
-			if want := []uint{piv.ObjectCertDigitalSig, piv.ObjectCertDigitalSig}; !slices.Equal(storage.writes, want) {
-				t.Fatalf("certificate-only installs must only write certificate storage: %X", storage.writes)
+			changeTestCertificate(t, storage.Card, a, s, firstDER, false, adapters.ErrCertificateKeyUnavailable)
+			changeTestCertificate(t, storage.Card, a, s, nextDER, false, adapters.ErrCertificateKeyUnavailable)
+			if len(storage.writes) != 0 || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], standard) {
+				t.Fatal("rejected import changed the certificate-only slot")
 			}
-
 			changeTestCertificate(t, storage.Card, a, s, nil, true, nil)
 			d, err := a.DescribeSlot(s, piv.SlotSignature)
 			if err != nil || d.PublicKeyError != nil || !d.PublicKeyRecovered || d.CertState != adapters.SlotStateAbsent {
 				t.Fatalf("inspect recovered public key: %+v, err=%v", d, err)
 			}
-			key, err := a.ReadPublicKey(s, piv.SlotSignature)
-			wantKey, _ := piv.CertificatePublicKey(nextDER)
-			if err != nil || !piv.PublicKeysEqual(key, wantKey) {
-				t.Fatalf("read recovered key: %v, err=%v", key, err)
+			changeTestCertificate(t, storage.Card, a, s, nextDER, false, adapters.ErrCertificateKeyMismatch)
+			if legacy {
+				enqueueManagementAuth(storage.Card)
+				changed, err := a.ApplyCertificateChange(s, piv.SlotSignature, firstDER)
+				if changed || !errors.Is(err, adapters.ErrCertificateKeyStorageUnavailable) {
+					t.Fatalf("legacy import with no preservation location = %t, %v", changed, err)
+				}
+				return
 			}
-			if _, err := a.ReadCertificate(s, piv.SlotSignature); !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
-				t.Fatalf("read removed certificate: %v", err)
+			changeTestCertificate(t, storage.Card, a, s, firstDER, true, nil)
+			changeTestCertificate(t, storage.Card, a, s, firstDER, false, nil)
+		})
+	}
+}
+
+func TestYubiKeyInstalledCertificateKeyFallback(t *testing.T) {
+	key := fixedScalarP256Key()
+	issue := func(serial int64) []byte {
+		t.Helper()
+		template := &x509.Certificate{SerialNumber: big.NewInt(serial)}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	first, renewal := issue(1), issue(2)
+	foreign := mustCreateYubiKeyTestCertificate(t)
+	foreignKey, err := piv.CertificatePublicKey(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignTemplate, err := piv.EncodePublicKeyObject(piv.AlgECCP256, foreignKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standard := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, first))
+	for _, tc := range []struct {
+		name            string
+		installed       []byte
+		incoming        []byte
+		standalone      []byte
+		standaloneSW    uint16
+		metadata        []byte
+		metadataSW      uint16
+		nativeDifferent bool
+		wantChange      bool
+		wantErr         error
+	}{
+		{name: "legacy renewal", installed: standard, incoming: renewal, standaloneSW: iso7816.SwWrongData, wantChange: true},
+		{name: "metadata omits public key", installed: standard, incoming: renewal, metadata: encodeSlotMetadataTLV(piv.AlgECCP256, true, nil), wantChange: true},
+		{name: "identical DER", installed: standard, incoming: first},
+		{name: "different incoming key", installed: standard, incoming: foreign, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "empty slot reported by metadata", installed: standard, incoming: renewal, metadataSW: iso7816.SwReferencedDataNotFound, wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "no installed certificate", incoming: renewal, wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "metadata read failed", installed: standard, incoming: renewal, metadataSW: iso7816.SwSecurityNotSatisfied, wantErr: adapters.ErrCertificateKeyRead},
+		{name: "standalone read failed", installed: standard, incoming: renewal, standaloneSW: iso7816.SwSecurityNotSatisfied, wantErr: adapters.ErrCertificateKeyRead},
+		{name: "conflicting template", installed: standard, incoming: renewal, standalone: foreignTemplate, wantErr: adapters.ErrCertificateKeyInconsistent},
+		{name: "metadata algorithm disagrees", installed: standard, incoming: renewal, metadata: encodeSlotMetadataTLV(piv.AlgECCP384, true, nil), wantErr: adapters.ErrCertificateKeyInconsistent},
+		{name: "native key rejects stale certificate", installed: standard, incoming: renewal, nativeDifferent: true, wantErr: adapters.ErrCertificateKeyMismatch},
+		{name: "native key repairs stale certificate", installed: standard, incoming: foreign, nativeDifferent: true, wantChange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newCertificateStorage(t, tc.installed, tc.standalone)
+			storage.readError[signatureStandaloneTag] = tc.standaloneSW
+			if tc.nativeDifferent {
+				stubCertificateTestMetadata(t, storage.Card, foreign)
+			} else if tc.metadata != nil {
+				storage.SetSuccessResponse(0xF7, tc.metadata)
+			} else if tc.metadataSW != 0 {
+				storage.SetResponse(0xF7, nil, tc.metadataSW)
 			}
 
-			storage.writes = nil
-			changeTestCertificate(t, storage.Card, a, s, firstDER, true, nil)
-			wantWrites := []uint{piv.ObjectCertDigitalSig}
-			if !legacy {
-				wantWrites = []uint{signatureStandaloneTag, piv.ObjectCertDigitalSig}
+			strict, session := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+			adapter := strict.WithInstalledCertificateKeyFallback()
+			if tc.name == "legacy renewal" {
+				changeTestCertificate(t, storage.Card, strict, session, tc.incoming, false, adapters.ErrCertificateKeyUnavailable)
 			}
-			if !slices.Equal(storage.writes, wantWrites) {
-				t.Fatalf("PUT DATA sequence %X, want %X", storage.writes, wantWrites)
+			changeTestCertificate(t, storage.Card, adapter, session, tc.incoming, tc.wantChange, tc.wantErr)
+			if tc.wantChange {
+				if !slices.Equal(storage.writes, []uint{piv.ObjectCertDigitalSig}) {
+					t.Fatalf("unexpected PUT DATA objects: %X", storage.writes)
+				}
+				got, err := adapter.ReadCertificate(session, piv.SlotSignature)
+				if err != nil || !bytes.Equal(got, tc.incoming) {
+					t.Fatalf("certificate readback: %v", err)
+				}
+			} else if len(storage.writes) != 0 || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], tc.installed) {
+				t.Fatal("certificate changed without a planned write")
 			}
-			d, err = a.DescribeSlot(s, piv.SlotSignature)
-			if err != nil || d.PublicKeyError != nil || d.PublicKeyRecovered || !bytes.Equal(d.CertDER, firstDER) {
-				t.Fatalf("inspect replacement: %+v, err=%v", d, err)
+			for _, command := range storage.TransmittedCommands {
+				if command[1] == 0x20 || command[1] == 0x87 && command[3] != byte(piv.SlotManagement) {
+					t.Fatalf("unexpected PIN verification or private-key operation: %X", command)
+				}
 			}
 		})
 	}
+}
+
+func stubCertificateTestMetadata(t *testing.T, card *emulator.Card, der []byte) {
+	t.Helper()
+	key, err := parseTestCertificatePublicKey(t, der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := internalutil.MustEncodeUncompressedPoint(key.Curve, key.X, key.Y)
+	card.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, true, point))
 }
 
 func TestYubiKeyCertificateReplacementStopsAtFailedStandaloneCleanup(t *testing.T) {
@@ -214,7 +311,9 @@ func TestYubiKeyCertificateReplacementStopsAtFailedStandaloneCleanup(t *testing.
 	storage.writeError[signatureStandaloneTag] = iso7816.SwSecurityNotSatisfied
 	enqueueManagementAuth(storage.Card)
 	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
-	changed, err := a.ApplyCertificateChange(s, piv.SlotSignature, mustCreateYubiKeyTestCertificate(t))
+	der := mustCreateYubiKeyTestCertificate(t)
+	stubCertificateTestMetadata(t, storage.Card, der)
+	changed, err := a.ApplyCertificateChange(s, piv.SlotSignature, der)
 	var mutationErr *adapters.SlotMutationError
 	if changed || !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) || errors.As(err, &mutationErr) ||
 		!strings.Contains(err.Error(), "clear stale standalone public key") {
@@ -244,6 +343,7 @@ func TestYubiKeyCertificateWriteFailureAccountsForPriorWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := newCertificateStorage(t, nil, tc.standalone)
 			storage.writeError[piv.ObjectCertDigitalSig] = tc.status
+			stubCertificateTestMetadata(t, storage.Card, der)
 			enqueueManagementAuth(storage.Card)
 			changed, err := NewAdapter().ApplyCertificateChange(newYubiKeyPolicySession(storage.Card), piv.SlotSignature, der)
 			var partial *adapters.SlotMutationError
@@ -293,6 +393,23 @@ func TestYubiKeyCertificateInstallPreservesIndependentLegacyKey(t *testing.T) {
 	storage.objects[piv.ObjectCertDigitalSig] = iso7816.EncodeTLV(0x53, append(template, iso7816.EncodeTLV(0x70, otherDER)...))
 	changeTestCertificate(t, storage.Card, a, s, der, false, piv.ErrPublicKeyConflict)
 	changeTestCertificate(t, storage.Card, a, s, nil, false, piv.ErrPublicKeyConflict)
+}
+
+func TestYubiKeyCertificateImportRefusesKnownUnavailableTemplateStorage(t *testing.T) {
+	der := mustCreateYubiKeyTestCertificate(t)
+	key, err := parseTestCertificatePublicKey(t, der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := internalutil.MustEncodeUncompressedPoint(key.Curve, key.X, key.Y)
+	template := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
+	storage := newCertificateStorage(t, template, nil)
+	storage.readError[signatureStandaloneTag] = iso7816.SwWrongData
+	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
+	changeTestCertificate(t, storage.Card, a, s, der, false, adapters.ErrCertificateKeyStorageUnavailable)
+	if len(storage.writes) != 0 || !bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], template) {
+		t.Fatal("import changed an independently stored template")
+	}
 }
 
 func TestYubiKeyCorruptCertificateDeletionRequiresIndependentKey(t *testing.T) {

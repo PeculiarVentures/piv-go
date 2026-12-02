@@ -20,6 +20,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -29,10 +30,11 @@ type CertImportRequest struct {
 	Global GlobalOptions
 	Slot   piv.Slot
 	Path   string
-	// Raw opts into raw certificate bytes without X.509 validation for
-	// post-quantum (ML-DSA) slot certificates. X25519 slots reject even in
-	// raw mode: they have no X.509 profile.
+	// Raw enables the supported ML-DSA certificate profiles. All imports
+	// validate the certificate subject key against slot evidence.
 	Raw bool
+	// TrustInstalledCertificateKey enables the YubiKey certificate-only fallback.
+	TrustInstalledCertificateKey bool
 	// ManagementKey authenticates the certificate write on tokens whose
 	// adapter requires it (YubiKey, SafeNet). Standard tokens skip it.
 	ManagementKey SecretRequest
@@ -186,10 +188,8 @@ func NewMutationService(targets *TargetResolver, planner *OperationPlanner, inpu
 	return &MutationService{targets: targets, planner: planner, input: input, stderr: stderr}
 }
 
-// CertImport installs a certificate into a slot. Strict X.509 parsing is the
-// default; pass Raw for post-quantum (ML-DSA) certificates without a strict
-// profile. X25519 slots reject with "no X.509 profile" and ML-DSA slots
-// without Raw reject with "post-quantum certificate requires --raw".
+// CertImport installs a certificate whose subject key matches the slot key.
+// Pass Raw to opt into the supported ML-DSA certificate profiles.
 func (s *MutationService) CertImport(ctx context.Context, request CertImportRequest) (response Response, err error) {
 	if err := rejectAttestationSlot(request.Slot); err != nil {
 		return Response{}, err
@@ -197,6 +197,18 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 	inputData, err := ReadInputFile(request.Path, s.input)
 	if err != nil {
 		return Response{}, err
+	}
+	certData, err := ParseCertificateDataRaw(inputData)
+	if err != nil {
+		return Response{}, err
+	}
+	certKey, err := adapters.ParseCertificateImportKey(certData)
+	if err != nil {
+		return Response{}, err
+	}
+	algorithm, _ := piv.PublicKeyAlgorithm(certKey)
+	if !request.Raw && piv.IsMLDSAAlgorithm(algorithm) {
+		return Response{}, postQuantumCertificateRequiresRaw()
 	}
 	target, err := s.targets.Resolve(ctx, request.Global)
 	if err != nil {
@@ -212,11 +224,18 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 	}()
 	defer func() { _ = target.Close() }()
 
-	certData, parseErr := parseCertificateImport(inputData, request.Raw)
+	if request.TrustInstalledCertificateKey {
+		adapter, ok := target.Runtime.Adapter.(*yubikey.Adapter)
+		if !ok {
+			return Response{}, UsageError("--trust-installed-cert-key requires the YubiKey adapter", "select a YubiKey reader or omit the flag")
+		}
+		target.Runtime.Adapter = adapter.WithInstalledCertificateKeyFallback()
+	}
+
 	var needed bool
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		var err error
-		needed, err = certificateImportNeeded(runtime, request, certData, parseErr)
+		needed, err = certificateImportNeeded(runtime, request.Slot, certData, certKey)
 		return err
 	}); err != nil {
 		return Response{}, err
@@ -230,7 +249,7 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 			if adapter, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
 				return adapter.ApplyCertificateChange(runtime.Session, request.Slot, certData)
 			}
-			needed, err := certificateImportNeeded(runtime, request, certData, nil)
+			needed, err := certificateImportNeeded(runtime, request.Slot, certData, certKey)
 			if err != nil || !needed {
 				return false, err
 			}
@@ -257,76 +276,41 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 	return response, err
 }
 
-func parseCertificateImport(input []byte, raw bool) ([]byte, error) {
-	if raw {
-		return ParseCertificateDataRaw(input)
-	}
-	der, err := ParseCertificateData(input)
-	if err != nil {
-		return nil, err
-	}
-	if key, err := piv.CertificatePublicKey(der); err == nil {
-		if algorithm, err := piv.PublicKeyAlgorithm(key); err == nil && piv.IsMLDSAAlgorithm(algorithm) {
-			return nil, postQuantumCertificateRequiresRaw()
-		}
-	}
-	return der, nil
-}
-
-func certificateImportNeeded(runtime *adapters.Runtime, request CertImportRequest, der []byte, parseErr error) (bool, error) {
+func certificateImportNeeded(runtime *adapters.Runtime, slot piv.Slot, der []byte, key crypto.PublicKey) (bool, error) {
 	if adapter, ok := runtime.Adapter.(adapters.CertificateMutationAdapter); ok {
-		if parseErr == nil {
-			return adapter.CertificateChangeNeeded(runtime.Session, request.Slot, der)
-		}
-	} else if _, legacy := runtime.Adapter.(adapters.CertificateAdapter); legacy {
-		// A legacy adapter owns the write and may have other storage to update.
-		return parseErr == nil, parseErr
+		return adapter.CertificateChangeNeeded(runtime.Session, slot, der)
 	}
-	description, err := inspectCertificateImport(runtime, request)
+	description, err := adapterslots.DescribeSlot(runtime, slot)
 	if err != nil {
+		return false, adapters.CertificateImportEvidenceError(err)
+	}
+	if err := description.ValidateCertificateMutation(slot); err != nil {
+		return false, adapters.CertificateImportEvidenceError(err)
+	}
+	if description.PublicKeySource == adapters.PublicKeySourceStoredTemplate && description.StoredTemplateKey != nil {
+		description.PublicKey = description.StoredTemplateKey
+	}
+	algorithm, _ := piv.PublicKeyAlgorithm(description.PublicKey)
+	switch {
+	case algorithm == piv.AlgX25519:
+		return false, fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w", adapters.ErrCertificateKeyUnsupported)
+	case piv.IsMLKEMAlgorithm(algorithm):
+		return false, fmt.Errorf("certificate import for algorithm %s: %w", adapters.NormalizeKeyAlgorithm(algorithm), adapters.ErrCertificateKeyUnsupported)
+	}
+	if err := description.ValidateCertificateKey(key); err != nil {
 		return false, err
 	}
-	if parseErr != nil {
-		return false, parseErr
+	if description.CertState == adapters.SlotStatePresent && description.CertSource == adapters.CertificateSourceStandard && bytes.Equal(description.CertDER, der) {
+		return false, nil
 	}
-	key, err := piv.CertificatePublicKey(der)
-	if err != nil && (!request.Raw || runtime.Adapter != nil) {
-		return false, err
+	if _, ok := runtime.Adapter.(adapters.CertificateAdapter); !ok && description.PublicKeySource == adapters.PublicKeySourceStoredTemplate {
+		return false, adapters.ErrCertificateKeyStorageUnavailable
 	}
-	if key != nil || description.KeyState == adapters.SlotStateAbsent {
-		if err := description.ValidateCertificateKey(key); err != nil {
-			return false, err
-		}
-	}
-	return description.CertState != adapters.SlotStatePresent ||
-		description.CertSource != adapters.CertificateSourceStandard ||
-		!bytes.Equal(description.CertDER, der), nil
-}
-
-func inspectCertificateImport(runtime *adapters.Runtime, request CertImportRequest) (adapters.SlotDescription, error) {
-	description, err := inspectCertificateMutation(runtime, request.Slot, request.Raw)
-	if err != nil {
-		return description, err
-	}
-	algorithm := description.KeyAlgorithm
-	if description.Metadata != nil && description.Metadata.Algorithm != adapters.KeyAlgorithmUnknown && description.Metadata.Algorithm != "" {
-		algorithm = string(description.Metadata.Algorithm)
-	}
-	switch adapters.KeyAlgorithm(algorithm) {
-	case adapters.KeyAlgorithmX25519:
-		return description, UnsupportedError("x25519 certificate import is not supported: no X.509 profile", "use a slot backed by rsa, ecdsa, ed25519, or ml-dsa")
-	case adapters.KeyAlgorithmMLKEM512, adapters.KeyAlgorithmMLKEM768, adapters.KeyAlgorithmMLKEM1024:
-		return description, UnsupportedError(fmt.Sprintf("certificate import for algorithm %s is not supported by this release", algorithm), "inspect capabilities with piv info")
-	case adapters.KeyAlgorithmMLDSA44, adapters.KeyAlgorithmMLDSA65, adapters.KeyAlgorithmMLDSA87:
-		if !request.Raw {
-			return description, postQuantumCertificateRequiresRaw()
-		}
-	}
-	return description, nil
+	return true, nil
 }
 
 func postQuantumCertificateRequiresRaw() error {
-	return UnsupportedError("post-quantum certificate requires --raw: ml-dsa certificates have no strict X.509 profile", "rerun with --raw-cert to store raw certificate bytes")
+	return UnsupportedError("post-quantum certificate requires --raw-cert", "rerun with --raw-cert to validate the ML-DSA subject key")
 }
 
 // CertDelete deletes a certificate from a slot.

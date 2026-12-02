@@ -32,13 +32,17 @@ func TestCertificateSnapshotValidation(t *testing.T) {
 func TestCertificateKeyChecksNativeMetadata(t *testing.T) {
 	curve := elliptic.P256()
 	key := &ecdsa.PublicKey{Curve: curve, X: curve.Params().Gx, Y: curve.Params().Gy}
-	d := SlotDescription{Slot: piv.SlotSignature, KeyState: SlotStateAbsent}
-	if err := d.ValidateCertificateKey(key); !errors.Is(err, piv.ErrPublicKeyNotFound) {
+	d := SlotDescription{Slot: piv.SlotSignature, KeyState: SlotStateAbsent, CertState: SlotStateAbsent}
+	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyUnavailable) {
 		t.Fatal("accepted empty native slot", err)
 	}
 	d.KeyState = SlotStatePresent
 	d.Metadata = &KeyMetadata{Algorithm: KeyAlgorithmECCP384}
-	if err := d.ValidateCertificateKey(key); !errors.Is(err, piv.ErrPublicKeyConflict) {
+	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyUnavailable) {
+		t.Fatal("accepted metadata without a public key", err)
+	}
+	d.PublicKeySource, d.PublicKey = PublicKeySourceStoredTemplate, key
+	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyInconsistent) {
 		t.Fatal("ignored metadata algorithm", err)
 	}
 	d.Metadata.Algorithm = KeyAlgorithmECCP256

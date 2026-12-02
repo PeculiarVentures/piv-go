@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/x509"
 	"errors"
 	"io"
 	"os"
@@ -41,11 +42,10 @@ func TestCertificateRecoveredKeyConflictHint(t *testing.T) {
 	mapper := &ErrorMapper{}
 	recovered := mapper.Map(adapters.ErrCertificateRecoveredKeyConflict)
 	if recovered.Code != "public-key-conflict" || recovered.ExitCode != 6 ||
-		!strings.Contains(recovered.Hint, "if the current certificate belongs to the slot key") ||
-		!strings.Contains(recovered.Hint, "reimport it into the same slot") {
+		!strings.Contains(recovered.Hint, "restore consistent public key evidence") {
 		t.Fatalf("unexpected recovery hint: %+v", recovered)
 	}
-	if generic := mapper.Map(piv.ErrPublicKeyConflict); strings.Contains(generic.Hint, "reimport") {
+	if generic := mapper.Map(piv.ErrPublicKeyConflict); strings.Contains(generic.Hint, "restore") {
 		t.Fatalf("generic conflict suggests reimport: %+v", generic)
 	}
 }
@@ -84,6 +84,15 @@ func TestCertificateMutationsPropagateInspectionErrors(t *testing.T) {
 				}
 				if !errors.Is(err, tc.want) {
 					t.Fatalf("error = %v, want %v", err, tc.want)
+				}
+				if action == "import" {
+					wantType := adapters.ErrCertificateKeyRead
+					if errors.Is(tc.want, piv.ErrMalformedPublicObject) {
+						wantType = adapters.ErrCertificateKeyInconsistent
+					}
+					if !errors.Is(err, wantType) {
+						t.Fatalf("import error = %v, want classification %v", err, wantType)
+					}
 				}
 				if hasAPDU(card.Card, 0xDB) || hasAPDU(card.Card, 0x87) {
 					t.Fatal("failed inspection reached certificate authentication or writing")
@@ -266,15 +275,13 @@ func TestCertMutationsReuseSafeNetInspection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
 			objects := map[uint][]byte{tc.source: certObject}
-			stubCertificateObjects(card.Card, objects)
-			if tc.action == "import" && tc.source == mirror && tc.changed {
-				card.RegisterINSHandler(0xDB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
-					if raw[0]&0x10 == 0 {
-						objects[piv.ObjectCertDigitalSig] = certObject
-					}
-					return emulator.BuildSuccessResponse(nil), nil
-				})
+			if tc.action == "import" {
+				objects[mirror] = testCertificateTemplate(t, der)
+				if tc.source == mirror {
+					objects[mirror] = testMixedCertificateObject(t, der)
+				}
 			}
+			stubCertificateObjects(card.Card, objects)
 			enqueueManagementAuthPair(card.Card, 1)
 			card.SetSuccessResponse(0xDB, nil)
 			var response Response
@@ -307,11 +314,7 @@ func TestCertMutationsReuseSafeNetInspection(t *testing.T) {
 			if tc.changed {
 				transactions++
 			}
-			reads := transactions
-			if tc.action == "import" && tc.source == mirror && tc.changed {
-				reads++
-			}
-			requireCertificateObjectReads(t, card.Card, reads, piv.ObjectCertDigitalSig, mirror)
+			requireCertificateObjectReads(t, card.Card, transactions, piv.ObjectCertDigitalSig, mirror)
 			card.requireClosed(t, transactions)
 		})
 	}
@@ -424,6 +427,29 @@ func certificateTestObjectWithInfo(der []byte, info byte) []byte {
 	content = append(content, iso7816.EncodeTLV(0x71, []byte{info})...)
 	content = append(content, iso7816.EncodeTLV(0xFE, nil)...)
 	return iso7816.EncodeTLV(0x53, content)
+}
+
+func testCertificateTemplate(t *testing.T, der []byte) []byte {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := cert.PublicKey.(*ecdsa.PublicKey).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
+}
+
+func testMixedCertificateObject(t *testing.T, der []byte) []byte {
+	t.Helper()
+	outer, _, err := iso7816.ParseTLV(testCertificateTemplate(t, der))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := iso7816.EncodeTLV(0x70, der)
+	return iso7816.EncodeTLV(0x53, append(cert, outer.Value...))
 }
 
 func writeCertificateTestInput(t *testing.T, der []byte) string {
