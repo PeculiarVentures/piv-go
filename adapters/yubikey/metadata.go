@@ -161,11 +161,8 @@ func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
 		P2:  reference,
 		Le:  -1,
 	}
-	resp, err := client.Execute(cmd)
+	resp, err := client.ExecuteChecked(cmd)
 	if err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
 		return nil, err
 	}
 	tlvs, err := iso7816.ParseAllTLV(resp.Data)

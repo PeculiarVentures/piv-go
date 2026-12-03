@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/json"
 	"io"
@@ -74,28 +73,34 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 	t.Setenv(env, "01020304050607080102030405060708")
 
 	for _, tc := range []struct {
-		name       string
-		version    []byte
-		observable bool
-		outcome    adapters.KeyDeletionOutcome
+		name              string
+		metadata          bool
+		observable        bool
+		markerUnavailable bool
+		outcome           adapters.KeyDeletionOutcome
 	}{
-		{"metadata", []byte{5, 4, 3}, true, adapters.KeyDeletionLogical},
-		{"unobservable", []byte{4, 2, 8}, false, adapters.KeyDeletionReplaced},
+		{name: "metadata", metadata: true, observable: true, outcome: adapters.KeyDeletionLogical},
+		{name: "metadata without an initial public key", metadata: true, outcome: adapters.KeyDeletionLogical},
+		{name: "unobservable", outcome: adapters.KeyDeletionReplaced},
+		{name: "marker storage unavailable", metadata: true, observable: true, markerUnavailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const slot = piv.SlotCardAuth
 			card := newReadyCard().(*emulator.Card)
-			card.SetSuccessResponse(0xFD, tc.version)
+			card.SetResponse(0xF6, nil, iso7816.SwInsNotSupported)
 			card.SetSuccessResponse(0xF8, []byte{0, 0, 0, 42})
 			curve := elliptic.P256()
 			x, y := curve.ScalarBaseMult([]byte{1})
 			point := internalutil.MustEncodeUncompressedPoint(curve, x, y)
+			generated := false
 			card.RegisterINSHandler(0xF7, func(_ *emulator.Card, _ []byte) ([]byte, error) {
-				if !tc.observable {
+				if !tc.metadata {
 					return emulator.BuildResponse(nil, iso7816.SwInsNotSupported), nil
 				}
 				fields := append(iso7816.EncodeTLV(0x01, []byte{piv.AlgECCP256}), iso7816.EncodeTLV(0x02, []byte{2, 1})...)
-				fields = append(fields, iso7816.EncodeTLV(0x04, iso7816.EncodeTLV(0x86, point))...)
+				if tc.observable || generated {
+					fields = append(fields, iso7816.EncodeTLV(0x04, iso7816.EncodeTLV(0x86, point))...)
+				}
 				return emulator.BuildSuccessResponse(fields), nil
 			})
 			selector := iso7816.EncodeTLV(0x5C, []byte{0x5F, 0xFF, byte(slot)})
@@ -104,6 +109,9 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 				command, err := iso7816.ParseCommand(raw)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if tc.markerUnavailable && bytes.Equal(command.Data, selector) {
+					return emulator.BuildResponse(nil, iso7816.SwWrongData), nil
 				}
 				if data == nil || !bytes.Equal(command.Data, selector) {
 					return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
@@ -123,6 +131,7 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 					t.Fatalf("replacement addressed wrong slot: %X", raw)
 				}
 				x, y := curve.ScalarBaseMult([]byte{2})
+				generated = true
 				point = internalutil.MustEncodeUncompressedPoint(curve, x, y)
 				return emulator.BuildSuccessResponse(iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point))), nil
 			})
@@ -159,34 +168,63 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 				}
 			}
 
-			if _, _, err := execute("--yes"); err == nil {
-				t.Fatal("default CLI unexpectedly attempted replacement")
+			challenge := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, []byte("0123456789abcdef")))
+			enqueueAuth := func() {
+				card.EnqueueResponse(0x87, challenge, iso7816.SwSuccess)
+				card.EnqueueResponse(0x87, nil, iso7816.SwSuccess)
 			}
-			requireReadOnly()
-			if !tc.observable {
-				_, stderr, err := execute("--allow-replacement", "--yes", "--mgm-env", env)
-				if err == nil || !strings.Contains(stderr+err.Error(), "requires readable public evidence") {
-					t.Fatalf("replacement without evidence: %v, stderr=%q", err, stderr)
+			enqueueAuth()
+			if _, stderr, err := execute("--yes", "--mgm-env", env); err == nil ||
+				!strings.Contains(stderr, "MOVE KEY is not supported") {
+				t.Fatalf("default deletion = %v, stderr=%q", err, stderr)
+			}
+			var sawMove bool
+			for _, raw := range card.TransmittedCommands {
+				switch raw[1] {
+				case 0xF6:
+					sawMove = true
+				case 0x47, 0xDB:
+					t.Fatalf("default deletion attempted replacement or cleanup: %X", raw)
 				}
-				requireReadOnly()
-				data, err = piv.EncodePublicKeyObject(piv.AlgECCP256, &ecdsa.PublicKey{Curve: curve, X: x, Y: y})
-				if err != nil {
-					t.Fatal(err)
-				}
+			}
+			if !sawMove {
+				t.Fatal("default deletion did not attempt MOVE KEY")
 			}
 			result, stderr, err := execute("--allow-replacement", "--dry-run")
 			if err != nil || result.Changed || !result.DryRun || result.DeletionPlan == nil || result.DeletionPlan.Slot != slot ||
-				result.DeletionPlan.Strategy != adapters.KeyDeletionReplacement || result.DeletionPlan.Replacement == nil ||
+				result.DeletionPlan.Strategy != adapters.KeyDeletionNativeOrReplacement || result.DeletionPlan.Replacement == nil ||
 				result.DeletionPlan.Replacement.IdentityObservable != tc.observable || result.Plan == nil ||
-				!strings.Contains(strings.Join(result.Plan.Effects, " "), "fresh on-card P-256") {
+				result.DeletionPlan.Replacement.MarkerStorageUnavailable != tc.markerUnavailable {
 				t.Fatalf("preview = %+v, %v, stderr=%q", result, err, stderr)
 			}
-			warns := strings.Contains(strings.Join(result.Plan.Notes, " "), "may create a key in an empty slot")
-			if warns == tc.observable {
+			effects := strings.Join(result.Plan.Effects, " ")
+			notes := strings.Join(result.Plan.Notes, " ")
+			warns := strings.Contains(notes, "may create a key in an empty slot")
+			if warns == tc.metadata {
 				t.Fatalf("preview has unexpected occupancy warning: %v", result.Plan.Notes)
 			}
 			requireReadOnly()
-			if !tc.observable {
+			if tc.markerUnavailable {
+				if !strings.Contains(notes, "standalone storage is unavailable") || strings.Contains(effects, "generate") {
+					t.Fatalf("preview overstates replacement eligibility: effects=%s, notes=%s", effects, notes)
+				}
+				enqueueAuth()
+				if _, output, err := execute("--allow-replacement", "--yes", "--mgm-env", env); err == nil ||
+					!strings.Contains(output, "marker storage is unavailable") || generated {
+					t.Fatalf("blocked fallback = %v, output=%q", err, output)
+				}
+				card.SetSuccessResponse(0xF6, nil)
+				enqueueAuth()
+				result, stderr, err = execute("--allow-replacement", "--yes", "--mgm-env", env)
+				if err != nil || result.Deletion == nil || result.Deletion.Outcome != adapters.KeyDeletionPhysical || generated {
+					t.Fatalf("native deletion with unavailable marker = %+v, %v, stderr=%q", result, err, stderr)
+				}
+				return
+			}
+			if !strings.Contains(effects, "try MOVE KEY, or generate a P-256 replacement") {
+				t.Fatalf("conditional plan effects: %s", effects)
+			}
+			if !tc.metadata {
 				card.TransmittedCommands = nil
 				cli, _, output := newTestCLI(t, targets, bytes.NewReader([]byte("n\n")))
 				err := executeCLI(cli, "key", "delete", "9e", "--reader", reader,
@@ -202,36 +240,44 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 				t.Fatal("noninteractive replacement bypassed confirmation")
 			}
 			requireReadOnly()
-			challenge := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, []byte("0123456789abcdef")))
-			card.EnqueueResponse(0x87, challenge, iso7816.SwSuccess)
-			card.EnqueueResponse(0x87, nil, iso7816.SwSuccess)
+			enqueueAuth()
 			result, stderr, err = execute("--allow-replacement", "--yes", "--mgm-env", env)
 			if err != nil || !result.Changed || result.Deletion == nil || result.Deletion.Outcome != tc.outcome ||
 				result.Deletion.PrivateKeyState != adapters.SlotStatePresent {
 				t.Fatalf("replacement = %+v, %v, stderr=%q", result, err, stderr)
 			}
+			sawMove = false
 			var generations int
 			for _, raw := range card.TransmittedCommands {
 				switch raw[1] {
+				case 0xF6:
+					sawMove = true
 				case 0x47:
+					if !sawMove {
+						t.Fatal("replacement generation preceded MOVE KEY")
+					}
 					generations++
-				case 0x20, 0xF6:
+				case 0x20:
 					t.Fatalf("replacement sent unrelated operation %X", raw)
 				}
 			}
-			if generations != 1 {
-				t.Fatalf("replacement generation count = %d", generations)
+			if generations != 1 || !sawMove {
+				t.Fatalf("replacement generation count = %d, moved=%t", generations, sawMove)
 			}
 
-			result, stderr, err = execute("--allow-replacement", "--yes")
-			if tc.observable {
+			if tc.metadata {
+				result, stderr, err = execute("--allow-replacement", "--yes")
 				if err != nil || result.Changed || result.Deletion == nil || result.Deletion.Outcome != adapters.KeyDeletionAlreadyLogical {
 					t.Fatalf("repeat = %+v, %v, stderr=%q", result, err, stderr)
 				}
-			} else if err == nil {
-				t.Fatal("unobservable replacement did not require inspection")
+				requireReadOnly()
+			} else {
+				enqueueAuth()
+				result, stderr, err = execute("--allow-replacement", "--yes", "--mgm-env", env)
+				if err != nil || !result.Changed || result.Deletion == nil || result.Deletion.Outcome != adapters.KeyDeletionReplaced || data != nil {
+					t.Fatalf("repeat without metadata = %+v, %v, stderr=%q", result, err, stderr)
+				}
 			}
-			requireReadOnly()
 		})
 	}
 }

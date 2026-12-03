@@ -109,7 +109,7 @@ func TestYubiKeyDeletionByReplacement(t *testing.T) {
 		}
 		native, err := a.SupportsDeleteKey(s)
 		if err != nil || native {
-			t.Fatalf("test requires a card with confirmed unavailable native deletion: %t, %v", native, err)
+			t.Fatalf("test guard requires a card in the legacy firmware range: %t, %v", native, err)
 		}
 		if err := s.Client.VerifyPIN(pin); err != nil {
 			t.Fatalf("verify test PIN before initial generation: %v", err)
@@ -144,7 +144,7 @@ func TestYubiKeyDeletionByReplacement(t *testing.T) {
 			t.Fatal("the original key failed to verify before deletion")
 		}
 		p, err := plan(s)
-		if err != nil || string(p.Strategy) != "replacement" {
+		if err != nil || p.Strategy != adapters.KeyDeletionNativeOrReplacement {
 			t.Fatalf("replacement plan: %+v, %v", p, err)
 		}
 		result, err := a.ApplyPlannedKeyDeletion(s, slot, p)
@@ -165,8 +165,13 @@ func TestYubiKeyDeletionByReplacement(t *testing.T) {
 			t.Fatalf("expected the original certificate to be absent: %v", err)
 		}
 		if mode == "acknowledged" {
-			if _, err := plan(s); !errors.Is(err, yubikey.ErrKeyReplacementRequiresInspection) {
-				t.Fatalf("unobservable replacement must not permit a blind repeat: %v", err)
+			p, err := plan(s)
+			if err != nil || p.Strategy != adapters.KeyDeletionNativeOrReplacement || p.Replacement == nil || p.Replacement.IdentityObservable {
+				t.Fatalf("fresh plan after unobservable replacement: %+v, %v", p, err)
+			}
+			result, err := a.ApplyPlannedKeyDeletion(s, slot, p)
+			if err != nil || result.Outcome != adapters.KeyDeletionReplaced || !result.Changed() {
+				t.Fatalf("repeat replacement: %+v, %v", result, err)
 			}
 			return
 		}

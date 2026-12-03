@@ -16,14 +16,7 @@ import (
 
 func TestUnsupportedKeyDeletionHintUsesReplacementRequest(t *testing.T) {
 	for _, allowReplacement := range []bool{false, true} {
-		card, service, options := newCertificateMutationTestService(t, "YubiKey Test")
-		stubCertificateObjects(card.Card, nil)
-		card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
-		card.SetResponse(0xFD, nil, iso7816.SwInsNotSupported)
-		card.SetSuccessResponse(0x03, []byte{4, 2, 8, 0, 0, 0})
-		_, err := service.KeyDelete(context.Background(), DeleteRequest{
-			Global: options, Slot: piv.SlotSignature, AllowReplacement: allowReplacement,
-		}, SecretRequest{})
+		err := keyDeletionError(yubikey.ErrKeyDeletionUnsupported, DeleteRequest{AllowReplacement: allowReplacement})
 		if !errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
 			t.Fatalf("allowReplacement=%t: expected unsupported deletion, got %v", allowReplacement, err)
 		}

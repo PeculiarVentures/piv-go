@@ -310,48 +310,58 @@ media sanitization or whether a private key was present before the command.
 
 ### YubiKey deletion by replacement
 
-`piv key delete <slot> --allow-replacement` opts into a fallback on known
-YubiKey applets that lack native MOVE KEY deletion. Native and vendor reset
-strategies retain precedence. An uncertain version, read, or native command
-failure never promotes a plan to replacement. Use `--dry-run` to preview a
-replacement plan without management credentials. The library exposes the same
-flow through the optional `adapters.KeyDeletionOptionsAdapter` and
+YubiKey deletion tries `MOVE KEY` for a slot that needs private-key removal.
+A successful command is followed by cleanup of recognized public records and
+returns `physical-deletion`. A card response of `6D00` (instruction unsupported)
+or `6E00` (class unsupported) permits a P-256 replacement with explicit
+`--allow-replacement`. Other unsuccessful responses and transport failures stop
+the operation. A lost `MOVE KEY` response is an uncertain private-key mutation.
+When metadata already confirms private-key absence, the adapter only performs
+any necessary public cleanup.
+
+Use `--dry-run` to see the conditional strategy (`native-or-replacement`)
+without authenticating. The library offers the same plan through
 `PlanKeyDeletionWithOptions(..., adapters.KeyDeletionOptions{AllowReplacement: true})`.
-Pass the returned plan directly to `ApplyPlannedKeyDeletion`. Its internal
-recheck token is omitted from JSON.
+Pass it directly to `ApplyPlannedKeyDeletion`. The transaction rechecks the
+card serial number, slot and observable key and public-object state before
+authenticating. The plan's recheck token binds these observations and the
+authorization for replacement and is omitted from JSON. Serial lookup on old
+applets can use OTP to read the serial number.
 
-The card transaction rechecks the device serial and slot observations before
-authenticating. It reserves and reads back a versioned intent in the
-slot-specific standalone object (`5FFF00 OR slot`), clears recognized
-standard certificate or public data, and generates a fresh P-256 key with
-default policies on the card. The command does not publish the new public key
-as a managed object. A private key remains in the slot. Unsupported marker
-storage or an unrecognized object stops replacement before generation, even
-on an applet where ordinary generation can use the shared certificate object.
-The fallback applies to the four primary user slots and to retired slots
-82–95 on supported YubiKey 4 and later legacy applets.
+If the slot requires a fingerprint marker and its standalone storage is
+unavailable, the plan reports that limit. The native `MOVE KEY` attempt remains
+available, and a confirmed unsupported response stops before generation.
 
-On applets such as 5.4.3, the adapter compares the generated public key with
-fresh native metadata and stores and verifies its fingerprint in the
-standalone marker. `logical-deletion` confirms this match.
-`already-logically-deleted` confirms the same replacement after reconnecting,
-without authenticating or writing. Managed public reads and cryptographic CLI
-operations omit the replacement while the fresh metadata matches and standard
-public storage stays empty. A stale marker cannot hide a different native key
-or newly written standard public data. Managed generation and import preserve
-the marker until they successfully finalize a new key.
+Replacement begins with on-card P-256 generation using default policies.
+A definite generation rejection leaves the certificate and standalone records
+intact. The adapter checks ownership of objects it may change, and the card
+determines which user slots support generation.
 
-On applets with explicitly unsupported metadata, including NEO and YubiKey 4
-4.2.8, `key-replaced` acknowledges generation and records that a private key
-was installed. Current key identity remains unobservable after reconnecting.
-Replacement requires a readable certificate key or public-key template on
-these applets. Public evidence can outlive the private key, so generation may
-still populate an empty slot. A marker by itself never hides a key or proves
-logical absence. On applets supporting attestation without key metadata, an
-acknowledged marker alone does not suppress attestation of the current key.
-An unresolved intent or an acknowledged one-shot marker prevents automatic repetition.
-After a lost GENERATE response or marker write failure, inspect and explicitly
-reprovision the slot instead of blindly attempting another replacement.
+On applets with key metadata, the adapter compares the generated public key
+against fresh metadata, writes its fingerprint to the slot's standalone object
+(`5FFF00 OR slot`), and verifies the marker before clearing the standard
+certificate and public data. `logical-deletion` reports a matching replacement
+and completed cleanup. A fresh plan with a matching marker resumes any
+remaining public cleanup with the same key. If the public records are clear,
+it returns `already-logically-deleted` without authenticating. Managed public
+reads continue to use native metadata to distinguish a matching marker from an
+externally provisioned key.
+
+On applets without metadata, the adapter clears the certificate and any
+recognized standalone record after generation. `key-replaced` reports
+acknowledged generation with unobservable identity. A private key remains and
+a fresh, explicitly authorized attempt can repeat the operation. Replacement
+can also run when there are no readable public records, so it may populate an
+empty slot. Earlier intent and acknowledgement markers are recognized as
+managed records. A fresh plan can replace the key again and clear those
+markers on metadata-less applets, or replace them with a verified fingerprint
+on a metadata-capable applet.
+
+A lost `GENERATE` response or failures after generation report
+`SlotMutationError` with `PrivateKeyMayHaveChanged`. On applets without
+metadata, a remaining certificate may still be accepted as a public key record
+even if its private key was replaced. Treat the slot as unconfirmed until
+deletion is completed under a fresh plan.
 
 `piv.TransactionEndError` distinguishes failure to release a card transaction
 from failure of its callback. It retains the callback and End causes for
@@ -371,7 +381,7 @@ no-op callbacks do not imply that a mutation was performed.
 | YubiKey 5C NFC Enhanced PIN, 6.0.0.alpha.8, slot `9A` | Native MOVE KEY | Hardware on `352664e`. Signing after deletion returned `6A80`. A freshly generated control key signed the same digest and only the new key verified that signature. |
 | YubiKey NEO, device 3.4.9, PIV applet 1.0.4, slot `9C` | Opt-in replacement, `key-replaced` | The hardware test on `c96048f` confirmed replacement after reconnect and refused a blind repeat. |
 | YubiKey NEO, device 3.4.9, PIV applet 1.0.4, slot `9E` | Read-only replacement planning | A separate hardware SDK probe on `c96048f` refused a plan when neither public object was readable. |
-| YubiKey 5, firmware 5.0–5.2 (modeled 5.2.7) | Opt-in replacement, `key-replaced` | Emulator only. The modeled 5.2.7 applet covers one-shot replacement without native metadata. |
+| YubiKey 5, firmware 5.0–5.2 (modeled 5.2.7) | Opt-in replacement, `key-replaced` | Emulator only. The modeled 5.2.7 applet covers marker-free replacement and repeat deletion without native metadata. |
 
 The opt-in YubiKey hardware regression uses an explicitly selected disposable
 user slot. Set `PIV_TEST_ALLOW_REPLACEMENT_DELETION=1`,

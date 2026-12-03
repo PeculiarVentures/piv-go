@@ -200,7 +200,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	deleteCommand.Flags().StringVar(&deleteMGMEnv, "mgm-env", "", "Read the management key from the specified environment variable")
 	deleteCommand.Flags().BoolVarP(&deleteYes, "yes", "y", false, "Skip the destructive-operation confirmation")
 	deleteCommand.Flags().BoolVar(&deleteDryRun, "dry-run", false, "Show the planned action without mutating the token")
-	deleteCommand.Flags().BoolVar(&deleteAllowReplacement, "allow-replacement", false, "Allow a fresh on-card P-256 key to replace the old key on YubiKeys without native deletion")
+	deleteCommand.Flags().BoolVar(&deleteAllowReplacement, "allow-replacement", false, "Allow on-card P-256 replacement if a YubiKey reports MOVE KEY as unsupported")
 
 	var signInput string
 	var signHash string

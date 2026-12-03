@@ -348,7 +348,7 @@ func TestYubiKeyAdapterDeleteKeyUsesMoveKey(t *testing.T) {
 	}
 }
 
-func TestYubiKeyAdapterDeleteKeyReportsUnsupportedFirmware(t *testing.T) {
+func TestYubiKeyAdapterDeleteKeyReportsUnsupportedMoveKey(t *testing.T) {
 	challenge := []byte{0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
 	challengeResp := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, challenge))
 
@@ -370,9 +370,8 @@ func TestYubiKeyAdapterDeleteKeyReportsUnsupportedFirmware(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unsupported firmware error")
 	}
-	want := "delete YubiKey key from slot 9A (PIV applet version 5.6.0): key deletion is not supported on this firmware, requires 5.7.0 or later"
-	if err.Error() != want {
-		t.Fatalf("unexpected error: %q, want %q", err.Error(), want)
+	if !errors.Is(err, ErrKeyDeletionUnsupported) || !iso7816.IsStatus(err, iso7816.SwInsNotSupported) || findCommand(mock, 0xFD) != nil {
+		t.Fatalf("unexpected error or version probe: %v", err)
 	}
 	if strings.Count(err.Error(), "\n") != 0 {
 		t.Fatalf("delete-key error must be a single line, got %q", err.Error())

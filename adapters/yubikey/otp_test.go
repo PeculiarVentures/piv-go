@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -194,7 +195,7 @@ func TestSerialNumberMalformedPIVValueFallsBackToOTP(t *testing.T) {
 	assertOTPSelectAndPIVRestore(t, card)
 }
 
-func TestOTPStatusVersionRestoresPIVAndGatesDeleteKey(t *testing.T) {
+func TestOTPStatusVersionRestoresPIVAndReportsDeleteKeyCapability(t *testing.T) {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetSuccessResponse(0x03, []byte{3, 4, 1, 0, 0, 0})
@@ -206,15 +207,6 @@ func TestOTPStatusVersionRestoresPIVAndGatesDeleteKey(t *testing.T) {
 	assertOTPSelectAndPIVRestore(t, card)
 	if supported, err := NewAdapter().SupportsDeleteKey(session); err != nil || supported {
 		t.Fatalf("NEO delete support = %v, %v", supported, err)
-	}
-	err = NewAdapter().DeleteKey(session, piv.SlotSignature)
-	if !errors.Is(err, ErrKeyDeletionUnsupported) {
-		t.Fatalf("expected unsupported delete, got %v", err)
-	}
-	for _, raw := range card.TransmittedCommands {
-		if len(raw) > 1 && (raw[1] == 0xF6 || raw[1] == 0x87) {
-			t.Fatalf("old token must reject before management auth or MOVE KEY: %X", raw)
-		}
 	}
 }
 
@@ -229,21 +221,19 @@ func TestOTPStatusVersionRestoreFailureDiscardsData(t *testing.T) {
 	}
 }
 
-func TestDeleteKeyStopsWhenPIVRestoreFails(t *testing.T) {
+func TestConditionalDeletionPlanStopsWhenSerialLookupCannotRestorePIV(t *testing.T) {
 	card := emulator.NewCard()
 	card.EnqueueResponse(0xA4, nil, iso7816.SwSuccess) // initial PIV SELECT
-	card.EnqueueResponse(0xA4, nil, uint16(iso7816.SwSuccess))
-	card.EnqueueResponse(0xA4, nil, uint16(iso7816.SwFileNotFound))
-	card.SetSuccessResponse(0x03, []byte{5, 7, 0, 0, 0, 0})
-	err := NewAdapter().DeleteKey(newYubiKeyPolicySession(card), piv.SlotSignature)
+	card.EnqueueResponse(0xA4, nil, iso7816.SwSuccess) // OTP SELECT for serial
+	card.EnqueueResponse(0xA4, nil, iso7816.SwFileNotFound)
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	card.SetSuccessResponse(0x01, []byte{0, 0x4F, 0xF7, 0x60})
+	s := newYubiKeyPolicySession(card)
+	_, err := NewAdapter().PlanKeyDeletionWithOptions(s, piv.SlotSignature, adapters.KeyDeletionOptions{AllowReplacement: true})
 	if !errors.Is(err, ErrPIVRestore) {
-		t.Fatalf("expected PIV restore failure, got %v", err)
+		t.Fatalf("expected PIV restore failure during serial lookup, got %v", err)
 	}
-	for _, raw := range card.TransmittedCommands {
-		if len(raw) > 1 && (raw[1] == 0xF6 || raw[1] == 0x87) {
-			t.Fatalf("must not authenticate or delete with unknown applet state: %X", raw)
-		}
-	}
+	requireNoKeyMutation(t, card)
 }
 
 func TestSupportsDeleteKeyAtFirmwareBoundary(t *testing.T) {

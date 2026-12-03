@@ -29,9 +29,11 @@ type slotInspection struct {
 	description           adapters.SlotDescription
 	standard              adapters.SlotDescription
 	standardData          []byte
+	standardReadError     error
 	standalone            adapters.SlotDescription
 	standaloneUnavailable error
 	standaloneData        []byte
+	standaloneReadError   error
 	replacement           replacementMarker
 }
 
@@ -65,9 +67,11 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 	}
 	standard := description
 	standardData := data
+	standardReadError := readErr
 	var standalone adapters.SlotDescription
 	var standaloneUnavailable error
 	var standaloneData []byte
+	var standaloneReadError error
 	var replacement replacementMarker
 	if slot != SlotAttestation {
 		tag, err := PublicKeyObjectID(slot)
@@ -76,6 +80,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		}
 		data, readErr = session.Client.GetData(tag)
 		standaloneData = data
+		standaloneReadError = readErr
 		if isStandaloneUnsupported(readErr) {
 			standaloneUnavailable = readErr
 		}
@@ -168,9 +173,9 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 	}
 
 	return slotInspection{
-		description: description, standard: standard, standardData: standardData,
-		standalone: standalone, standaloneUnavailable: standaloneUnavailable,
-		standaloneData: standaloneData, replacement: replacement,
+		description: description, standard: standard, standardData: standardData, standardReadError: standardReadError,
+		standalone: standalone, standaloneUnavailable: standaloneUnavailable, standaloneData: standaloneData,
+		standaloneReadError: standaloneReadError, replacement: replacement,
 	}, nil
 }
 

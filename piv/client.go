@@ -1,6 +1,7 @@
 package piv
 
 import (
+	"errors"
 	"fmt"
 	"sync/atomic"
 
@@ -33,11 +34,8 @@ func (c *Client) Select() error {
 
 // GetData retrieves a data object identified by the given tag from the card.
 func (c *Client) GetData(tag uint) ([]byte, error) {
-	resp, err := c.sendCommand(getDataCommand(tag))
+	resp, err := c.ExecuteChecked(getDataCommand(tag))
 	if err != nil {
-		return nil, fmt.Errorf("piv: get data %X: %w", tag, err)
-	}
-	if err := resp.Err(); err != nil {
 		return nil, fmt.Errorf("piv: get data %X: %w", tag, err)
 	}
 	return resp.Data, nil
@@ -200,6 +198,41 @@ func (c *Client) sendAuthenticate(cmd *iso7816.Command) (*iso7816.Response, erro
 // Execute sends an arbitrary ISO 7816 command through the client transport.
 func (c *Client) Execute(cmd *iso7816.Command) (*iso7816.Response, error) {
 	return c.sendCommand(cmd)
+}
+
+// ExecuteChecked executes a command and checks the returned status. On
+// failure, CommandResponseStatus identifies a status returned by the command
+// itself, independently of transport errors and failed response continuation.
+func (c *Client) ExecuteChecked(cmd *iso7816.Command) (*iso7816.Response, error) {
+	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
+	if err != nil {
+		return nil, &commandExecutionError{err: err}
+	}
+	if err := resp.Err(); err != nil {
+		if initialStatus>>8 == 0x61 {
+			return nil, &commandExecutionError{err: err}
+		}
+		return nil, &commandExecutionError{status: initialStatus, err: err}
+	}
+	return resp, nil
+}
+
+type commandExecutionError struct {
+	status uint16
+	err    error
+}
+
+func (e *commandExecutionError) Error() string { return e.err.Error() }
+func (e *commandExecutionError) Unwrap() error { return e.err }
+
+// CommandResponseStatus returns the status that directly rejected a command
+// executed through ExecuteChecked, including when the error is wrapped.
+func CommandResponseStatus(err error) (uint16, bool) {
+	var commandErr *commandExecutionError
+	if errors.As(err, &commandErr) && commandErr.status != 0 {
+		return commandErr.status, true
+	}
+	return 0, false
 }
 
 // sha256DigestInfoPrefix is the DER DigestInfo prefix for SHA-256 used in
@@ -372,23 +405,29 @@ func (c *Client) Decapsulate(algorithm byte, slot Slot, ciphertext []byte) ([]by
 }
 
 func (c *Client) sendCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
+	resp, _, err := c.sendCommandWithInitialStatus(cmd)
+	return resp, err
+}
+
+func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Response, uint16, error) {
 	if c == nil || c.card == nil {
-		return nil, fmt.Errorf("piv: card transport is required")
+		return nil, 0, fmt.Errorf("piv: card transport is required")
 	}
 	if c.transaction == nil {
 		c.transactionGate <- struct{}{}
 		defer func() { <-c.transactionGate }()
 	} else if !c.InTransaction() {
-		return nil, errTransactionEnded
+		return nil, 0, errTransactionEnded
 	}
 	raw, err := c.card.Transmit(cmd.Bytes())
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	resp, err := iso7816.ParseResponse(raw)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	initialStatus := resp.StatusWord()
 
 	// Handle response chaining: SW1=0x61 means more data is available.
 	// Send GET RESPONSE (INS=0xC0) to retrieve remaining chunks.
@@ -407,15 +446,15 @@ func (c *Client) sendCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
 		}
 		raw, err = c.card.Transmit(getResp.Bytes())
 		if err != nil {
-			return nil, err
+			return nil, initialStatus, err
 		}
 		resp, err = iso7816.ParseResponse(raw)
 		if err != nil {
-			return nil, err
+			return nil, initialStatus, err
 		}
 		data = append(data, resp.Data...)
 	}
 	resp.Data = data
 
-	return resp, nil
+	return resp, initialStatus, nil
 }

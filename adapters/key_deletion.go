@@ -16,11 +16,14 @@ var ErrKeyDeletionPlanChanged = errors.New("slot state changed after deletion wa
 type KeyDeletionStrategy string
 
 const (
-	KeyDeletionNone          KeyDeletionStrategy = "none"
-	KeyDeletionNative        KeyDeletionStrategy = "native"
-	KeyDeletionVendorReset   KeyDeletionStrategy = "vendor-reset"
-	KeyDeletionPublicCleanup KeyDeletionStrategy = "public-cleanup"
-	KeyDeletionReplacement   KeyDeletionStrategy = "replacement"
+	KeyDeletionNone   KeyDeletionStrategy = "none"
+	KeyDeletionNative KeyDeletionStrategy = "native"
+	// KeyDeletionNativeOrReplacement describes a plan that tries native
+	// deletion before considering an explicitly authorized replacement.
+	KeyDeletionNativeOrReplacement KeyDeletionStrategy = "native-or-replacement"
+	KeyDeletionVendorReset         KeyDeletionStrategy = "vendor-reset"
+	KeyDeletionPublicCleanup       KeyDeletionStrategy = "public-cleanup"
+	KeyDeletionReplacement         KeyDeletionStrategy = "replacement"
 )
 
 // KeyDeletionPlan describes a read-only assessment of one slot. An unknown
@@ -37,8 +40,12 @@ type KeyDeletionReplacementPlan struct {
 	// IdentityObservable is true when the adapter can compare the current
 	// private key's public fingerprint with independently read card metadata.
 	IdentityObservable bool `json:"identity_observable"`
-	// AlreadyLogical is true when the card still holds a confirmed replacement.
+	// AlreadyLogical is true when the card still holds a confirmed replacement
+	// and its public records have been cleared.
 	AlreadyLogical bool `json:"already_logically_deleted,omitempty"`
+	// MarkerStorageUnavailable reports that this slot requires a fingerprint
+	// marker for replacement and its standalone storage is unavailable.
+	MarkerStorageUnavailable bool `json:"marker_storage_unavailable,omitempty"`
 	// RecheckToken binds the plan to the card and its observed slot contents.
 	// It must be carried unchanged into ApplyPlannedKeyDeletion.
 	RecheckToken [sha256.Size]byte `json:"-"`
@@ -89,14 +96,14 @@ type KeyDeletionResultAdapter interface {
 	// ApplyPlannedKeyDeletion rechecks the slot named in the plan. A
 	// public-only plan requires continued private-key absence. A physical
 	// no-op plan requires continued absence of the key and its public
-	// objects. A replacement plan requires the same observable target state.
+	// objects. A plan permitting replacement requires the same observable target state.
 	ApplyPlannedKeyDeletion(session *Session, slot piv.Slot, plan KeyDeletionPlan) (KeyDeletionResult, error)
 }
 
 // KeyDeletionOptions enables explicitly requested deletion strategies.
 type KeyDeletionOptions struct {
-	// AllowReplacement permits generation of a placeholder key when the
-	// adapter can positively rule out native deletion on this device.
+	// AllowReplacement permits generation of a placeholder key when the card
+	// explicitly reports that native deletion is unsupported.
 	AllowReplacement bool
 }
 

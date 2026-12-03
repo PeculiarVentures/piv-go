@@ -741,11 +741,18 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	effects := []string{fmt.Sprintf("remove key material and any remaining public objects from slot %s", SlotName(request.Slot))}
 	if deletionPlan != nil {
 		effects = []string{fmt.Sprintf("%s in slot %s", keyDeletionDescription(deletionPlan.Strategy), SlotName(request.Slot))}
-		if replacement := deletionPlan.Replacement; replacement != nil {
-			notes = append(notes, "The slot will still contain a private key.")
-			if !replacement.IdentityObservable {
-				notes = append(notes, "This firmware cannot confirm the slot contains a key. Replacement may create a key in an empty slot and cannot be safely repeated.")
+		replacement := deletionPlan.Replacement
+		switch {
+		case deletionPlan.Strategy == adapters.KeyDeletionNativeOrReplacement && replacement != nil && replacement.MarkerStorageUnavailable:
+			effects = []string{fmt.Sprintf("try MOVE KEY in slot %s and clear public records on success", SlotName(request.Slot))}
+			notes = append(notes, "Replacement requires a fingerprint marker, and this slot's standalone storage is unavailable.")
+		case deletionPlan.Strategy == adapters.KeyDeletionNativeOrReplacement:
+			notes = append(notes, "If the card reports MOVE KEY as unsupported, replacement leaves a private key in the slot.")
+			if deletionPlan.PrivateKeyState == adapters.SlotStateUnknown {
+				notes = append(notes, "The slot's key identity is unobservable. Replacement may create a key in an empty slot.")
 			}
+		case deletionPlan.Strategy == adapters.KeyDeletionReplacement:
+			notes = append(notes, "The slot will retain its confirmed replacement key.")
 		}
 	}
 	plan := s.planner.Build(
@@ -806,12 +813,14 @@ func keyDeletionDescription(strategy adapters.KeyDeletionStrategy) string {
 	switch strategy {
 	case adapters.KeyDeletionNative:
 		return "use native key deletion and clear remaining public objects"
+	case adapters.KeyDeletionNativeOrReplacement:
+		return "try MOVE KEY, or generate a P-256 replacement if the card reports MOVE KEY as unsupported, then clear remaining public records"
 	case adapters.KeyDeletionVendorReset:
 		return "use vendor slot reset to clear the key, certificate and public objects"
 	case adapters.KeyDeletionPublicCleanup:
 		return "clear remaining public objects from the empty private-key slot"
 	case adapters.KeyDeletionReplacement:
-		return "clear certificates and managed public objects, then generate a fresh on-card P-256 key that replaces any existing key"
+		return "finish public cleanup for the confirmed replacement key"
 	default:
 		return "clear key material and public objects"
 	}
@@ -845,7 +854,7 @@ func keyDeletionNeeded(runtime *adapters.Runtime, request DeleteRequest) (bool, 
 
 func keyDeletionError(err error, request DeleteRequest) error {
 	if request.AllowReplacement && errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
-		return UnsupportedError(err.Error(), "the available PIV applet evidence does not permit replacement; inspect the device with piv info", err)
+		return UnsupportedError(err.Error(), "inspect the device and slot before retrying deletion", err)
 	}
 	if errors.Is(err, adapters.ErrKeyDeletionStateUnknown) {
 		return InternalError(fmt.Sprintf("slot %s key state is unknown", SlotName(request.Slot)), "inspect slot state with piv slot show <slot>", err)
