@@ -299,7 +299,7 @@ type keyDeletion struct {
 
 func (d keyDeletion) strategy() adapters.KeyDeletionStrategy {
 	switch {
-	case d.move && d.replacement != nil:
+	case d.move && d.replacement != nil && !d.replacement.lacksMetadataPublicKey():
 		return adapters.KeyDeletionNativeOrReplacement
 	case d.move:
 		return adapters.KeyDeletionNative
@@ -366,7 +366,10 @@ func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Sl
 		return adapters.KeyDeletionResult{}, fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
 	}
 	switch plan.Strategy {
-	case adapters.KeyDeletionNative, adapters.KeyDeletionPublicCleanup, adapters.KeyDeletionNone:
+	case adapters.KeyDeletionNative:
+		// An opt-in plan may retain the assessment for rechecking even
+		// when incomplete metadata limits it to native deletion.
+	case adapters.KeyDeletionPublicCleanup, adapters.KeyDeletionNone:
 		if plan.Replacement != nil {
 			return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
 		}
@@ -496,6 +499,9 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 	if deletion.move {
 		unsupported, err := a.moveKeyForDeletion(session, slot)
 		if unsupported && deletion.replacement != nil {
+			if deletion.replacement.lacksMetadataPublicKey() {
+				return adapters.KeyDeletionResult{}, fmt.Errorf("slot %s metadata omitted its public key required for replacement: %w", slot, err)
+			}
 			return applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
 		}
 		if err != nil {

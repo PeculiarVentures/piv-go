@@ -743,6 +743,9 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		effects = []string{fmt.Sprintf("%s in slot %s", keyDeletionDescription(deletionPlan.Strategy), SlotName(request.Slot))}
 		replacement := deletionPlan.Replacement
 		switch {
+		case deletionPlan.Strategy == adapters.KeyDeletionNative && replacement != nil:
+			effects = []string{fmt.Sprintf("try MOVE KEY in slot %s and clear public records on success", SlotName(request.Slot))}
+			notes = append(notes, "GET METADATA omitted this slot's public key, so replacement is unavailable.")
 		case deletionPlan.Strategy == adapters.KeyDeletionNativeOrReplacement && replacement != nil && replacement.MarkerStorageUnavailable:
 			effects = []string{fmt.Sprintf("try MOVE KEY in slot %s and clear public records on success", SlotName(request.Slot))}
 			notes = append(notes, "Replacement requires a fingerprint marker, and this slot's standalone storage is unavailable.")

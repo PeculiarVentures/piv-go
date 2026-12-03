@@ -222,6 +222,9 @@ attempt and the P-256 fallback for an unsupported command. Application requires
 management authentication and confirmation. Noninteractive application requires
 `--yes`.
 
+If `GET METADATA` succeeds but omits the slot public key, the plan allows only
+`MOVE KEY`. An unsupported-command response then stops before replacement.
+
 Replacement generates a fresh on-card P-256 key using default policies before
 clearing the previous certificate and other public records. When native
 metadata identifies the replacement key, the adapter verifies and records its

@@ -80,7 +80,7 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 		outcome           adapters.KeyDeletionOutcome
 	}{
 		{name: "metadata", metadata: true, observable: true, outcome: adapters.KeyDeletionLogical},
-		{name: "metadata without an initial public key", metadata: true, outcome: adapters.KeyDeletionLogical},
+		{name: "metadata without a public key", metadata: true},
 		{name: "unobservable", outcome: adapters.KeyDeletionReplaced},
 		{name: "marker storage unavailable", metadata: true, observable: true, markerUnavailable: true},
 	} {
@@ -98,7 +98,7 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 					return emulator.BuildResponse(nil, iso7816.SwInsNotSupported), nil
 				}
 				fields := append(iso7816.EncodeTLV(0x01, []byte{piv.AlgECCP256}), iso7816.EncodeTLV(0x02, []byte{2, 1})...)
-				if tc.observable || generated {
+				if tc.observable {
 					fields = append(fields, iso7816.EncodeTLV(0x04, iso7816.EncodeTLV(0x86, point))...)
 				}
 				return emulator.BuildSuccessResponse(fields), nil
@@ -190,9 +190,14 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 			if !sawMove {
 				t.Fatal("default deletion did not attempt MOVE KEY")
 			}
+			missingPublicKey := tc.metadata && !tc.observable
+			wantStrategy := adapters.KeyDeletionNativeOrReplacement
+			if missingPublicKey {
+				wantStrategy = adapters.KeyDeletionNative
+			}
 			result, stderr, err := execute("--allow-replacement", "--dry-run")
 			if err != nil || result.Changed || !result.DryRun || result.DeletionPlan == nil || result.DeletionPlan.Slot != slot ||
-				result.DeletionPlan.Strategy != adapters.KeyDeletionNativeOrReplacement || result.DeletionPlan.Replacement == nil ||
+				result.DeletionPlan.Strategy != wantStrategy || result.DeletionPlan.Replacement == nil ||
 				result.DeletionPlan.Replacement.IdentityObservable != tc.observable || result.Plan == nil ||
 				result.DeletionPlan.Replacement.MarkerStorageUnavailable != tc.markerUnavailable {
 				t.Fatalf("preview = %+v, %v, stderr=%q", result, err, stderr)
@@ -204,20 +209,24 @@ func TestYubiKeyReplacementDeletionCLI(t *testing.T) {
 				t.Fatalf("preview has unexpected occupancy warning: %v", result.Plan.Notes)
 			}
 			requireReadOnly()
-			if tc.markerUnavailable {
-				if !strings.Contains(notes, "standalone storage is unavailable") || strings.Contains(effects, "generate") {
+			if tc.markerUnavailable || missingPublicKey {
+				wantNote, wantError := "standalone storage is unavailable", "marker storage is unavailable"
+				if missingPublicKey {
+					wantNote, wantError = "GET METADATA omitted this slot's public key", "metadata omitted its public key"
+				}
+				if !strings.Contains(notes, wantNote) || !strings.Contains(effects, "try MOVE KEY") || strings.Contains(effects, "generate") {
 					t.Fatalf("preview overstates replacement eligibility: effects=%s, notes=%s", effects, notes)
 				}
 				enqueueAuth()
 				if _, output, err := execute("--allow-replacement", "--yes", "--mgm-env", env); err == nil ||
-					!strings.Contains(output, "marker storage is unavailable") || generated {
+					!strings.Contains(output, "unsupported-capability") || !strings.Contains(output, wantError) || generated {
 					t.Fatalf("blocked fallback = %v, output=%q", err, output)
 				}
 				card.SetSuccessResponse(0xF6, nil)
 				enqueueAuth()
 				result, stderr, err = execute("--allow-replacement", "--yes", "--mgm-env", env)
 				if err != nil || result.Deletion == nil || result.Deletion.Outcome != adapters.KeyDeletionPhysical || generated {
-					t.Fatalf("native deletion with unavailable marker = %+v, %v, stderr=%q", result, err, stderr)
+					t.Fatalf("native deletion with unavailable replacement = %+v, %v, stderr=%q", result, err, stderr)
 				}
 				return
 			}

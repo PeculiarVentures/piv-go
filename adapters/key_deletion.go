@@ -29,10 +29,12 @@ const (
 // KeyDeletionPlan describes a read-only assessment of one slot. An unknown
 // private-key state may still have an explicit deletion strategy.
 type KeyDeletionPlan struct {
-	Slot            piv.Slot                    `json:"slot"`
-	Strategy        KeyDeletionStrategy         `json:"strategy"`
-	PrivateKeyState SlotState                   `json:"private_key_state"`
-	Replacement     *KeyDeletionReplacementPlan `json:"replacement,omitempty"`
+	Slot            piv.Slot            `json:"slot"`
+	Strategy        KeyDeletionStrategy `json:"strategy"`
+	PrivateKeyState SlotState           `json:"private_key_state"`
+	// Replacement records the assessment for an opt-in plan. Strategy states
+	// whether the plan can use replacement or only attempt native deletion.
+	Replacement *KeyDeletionReplacementPlan `json:"replacement,omitempty"`
 }
 
 // KeyDeletionReplacementPlan describes the read-only replacement assessment.

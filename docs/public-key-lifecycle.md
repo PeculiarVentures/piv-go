@@ -331,6 +331,9 @@ applets can use OTP to read the serial number.
 If the slot requires a fingerprint marker and its standalone storage is
 unavailable, the plan reports that limit. The native `MOVE KEY` attempt remains
 available, and a confirmed unsupported response stops before generation.
+If `GET METADATA` succeeds but omits the slot public key, the plan is native-only.
+The adapter keeps the slot recheck and refuses replacement before generation if
+`MOVE KEY` is unsupported.
 
 Replacement begins with on-card P-256 generation using default policies.
 A definite generation rejection leaves the certificate and standalone records
@@ -372,7 +375,10 @@ no-op callbacks do not imply that a mutation was performed.
 
 ## Key deletion qualification
 
-| Device and version | Strategy | Evidence for this change |
+Hardware entries describe behavior at the listed revisions, including the
+earlier marker-based retry policy on applets without metadata.
+
+| Device and version | Strategy | Recorded evidence |
 | --- | --- | --- |
 | SafeNet Fusion, modeled admin version v4.00, slot `9C` | Vendor slot reset and standard/mirror cleanup | Emulator verifies both public copies, private signing failure after reconnect, an unaffected slot, interrupted generation cleanup and retry. The unified hardware regression passed on `cb32910` for the tested Fusion card. |
 | YubiKey 5.7+, modeled 5.7.4, slot `9C` | Native MOVE KEY | Emulator covers an unsupported slot-metadata command, an ambiguous metadata failure, native command failure and public cleanup after native deletion. |
@@ -393,6 +399,8 @@ variables described below. Run
 It checks that the old public key no longer verifies card signatures and,
 where metadata is available, that a fresh external key is visible again.
 The recorded hardware runs above apply to their listed revisions and slots.
+The emulator also verifies native-only deletion when `GET METADATA` succeeds
+without supplying the slot public key.
 Emulator coverage includes all 24 user slot IDs on a modeled 5.4.3 applet.
 
 On 2026-12-02, `TestYubiKeyDeletionByReplacement` passed in slot `9C` on

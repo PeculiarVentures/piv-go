@@ -449,6 +449,78 @@ func TestReplacementDeletionResumesCleanupWithMatchingMarker(t *testing.T) {
 	}
 }
 
+func TestDeletionWithMetadataMissingPublicKeyUsesOnlyMoveKey(t *testing.T) {
+	const slot = piv.SlotSignature
+	cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+	key, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status uint16
+	}{
+		{"instruction unsupported", iso7816.SwInsNotSupported},
+		{"class unsupported", iso7816.SwClaNotSupported},
+		{"native success", iso7816.SwSuccess},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReplacementTestCard(t, slot, cert, key)
+			h.publicPoint = nil
+			h.SetResponse(yubiKeyInsMoveKey, nil, tc.status)
+			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			if err != nil || plan.Strategy != adapters.KeyDeletionNative || plan.PrivateKeyState != adapters.SlotStatePresent ||
+				plan.Replacement == nil || plan.Replacement.IdentityObservable {
+				t.Fatalf("expected a native-only deletion plan, got %+v, %v", plan, err)
+			}
+			requireNoKeyMutation(t, h.Card)
+			enqueueManagementAuth(h.Card)
+			result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+			if findCommand(h.Card, yubiKeyInsMoveKey) == nil || h.generations != 0 || findCommand(h.Card, 0x47) != nil {
+				t.Fatalf("expected MOVE KEY as the only private-key command: %X", h.TransmittedCommands)
+			}
+			if tc.status == iso7816.SwSuccess {
+				if err != nil || result.Strategy != adapters.KeyDeletionNative || result.Outcome != adapters.KeyDeletionPhysical ||
+					!slices.Equal(h.writes, []uint{piv.ObjectCertDigitalSig, signatureStandaloneTag}) {
+					t.Fatalf("native deletion = %+v, writes=%X, err=%v", result, h.writes, err)
+				}
+				return
+			}
+			var partial *adapters.SlotMutationError
+			if !errors.Is(err, ErrKeyDeletionUnsupported) || !iso7816.IsStatus(err, tc.status) || errors.As(err, &partial) || result.Changed() ||
+				findCommand(h.Card, 0xDB) != nil || !bytes.Equal(h.objects[piv.ObjectCertDigitalSig], cert) ||
+				!bytes.Equal(h.objects[signatureStandaloneTag], key) {
+				t.Fatalf("refused replacement = %+v, writes=%X, err=%v", result, h.writes, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*replacementTestCard)
+	}{
+		{"newly observable public key", func(h *replacementTestCard) { h.publicPoint = yubiKeyTestPoint(t) }},
+		{"different card serial", func(h *replacementTestCard) { h.serial = []byte{0, 0, 0, 20} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReplacementTestCard(t, slot, cert, key)
+			h.publicPoint = nil
+			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			if err != nil || plan.Strategy != adapters.KeyDeletionNative {
+				t.Fatalf("plan = %+v, %v", plan, err)
+			}
+			tc.change(h)
+			_, err = a.ApplyPlannedKeyDeletion(s, slot, plan)
+			if !errors.Is(err, adapters.ErrKeyDeletionPlanChanged) {
+				t.Fatalf("expected a stale plan error, got %v", err)
+			}
+			requireNoKeyMutation(t, h.Card)
+		})
+	}
+}
+
 func TestReplacementDeletionAcceptsCompleteChainedGenerationResponse(t *testing.T) {
 	const slot = piv.SlotSignature
 	h := newReplacementTestCard(t, slot, nil, nil)

@@ -102,6 +102,10 @@ type replacementDeletion struct {
 	clearStandalone       bool
 }
 
+func (d replacementDeletion) lacksMetadataPublicKey() bool {
+	return d.metadataSupported && !d.plan.IdentityObservable
+}
+
 func planReplacementDeletion(session *adapters.Session, slot piv.Slot, metadata yubiKeySlotMetadata, metaErr error, inspection slotInspection, deletion keyDeletion) (replacementDeletion, error) {
 	replacement := replacementDeletion{
 		metadataSupported:     metaErr == nil,
