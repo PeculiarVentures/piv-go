@@ -191,8 +191,7 @@ func TestNEOReadPublicKeyBothAbsentKeepsNotFound(t *testing.T) {
 }
 
 // TestNEODeleteKeyReportsExactUnsupportedString covers F5: MOVE KEY 6D00
-// maps to the exact single-line unsupported string (with firmware version
-// when readable, without it otherwise).
+// maps to an unsupported command error without a firmware probe.
 func TestNEODeleteKeyReportsExactUnsupportedString(t *testing.T) {
 	newCard := func() *emulator.Card {
 		mock := emulator.NewCard()
@@ -208,7 +207,7 @@ func TestNEODeleteKeyReportsExactUnsupportedString(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected unsupported error")
 		}
-		want := "delete YubiKey key from slot 9C (PIV applet version 3.4.9): key deletion is not supported on this firmware, requires 5.7.0 or later"
+		want := "delete YubiKey key from slot 9C: YubiKey PIV MOVE KEY is not supported: iso7816: status 6D00: instruction not supported"
 		if err.Error() != want {
 			t.Fatalf("error = %q, want %q", err.Error(), want)
 		}
@@ -219,7 +218,7 @@ func TestNEODeleteKeyReportsExactUnsupportedString(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected unsupported error")
 		}
-		want := "delete YubiKey key from slot 9C: key deletion is not supported on this firmware, requires 5.7.0 or later"
+		want := "delete YubiKey key from slot 9C: YubiKey PIV MOVE KEY is not supported: iso7816: status 6D00: instruction not supported"
 		if err.Error() != want {
 			t.Fatalf("error = %q, want %q", err.Error(), want)
 		}

@@ -13,16 +13,18 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-// ErrKeyReplacementStorageUnavailable reports that the card cannot reserve
-// an owned standalone slot object for safe replacement.
+// ErrKeyReplacementStorageUnavailable reports that the card cannot store
+// a fingerprint marker for a metadata-observable replacement.
 var ErrKeyReplacementStorageUnavailable = errors.New("standalone key replacement marker storage is unavailable")
 
-// ErrKeyReplacementRequiresInspection reports that a previous replacement
-// prevents safe automatic repetition.
+// ErrKeyReplacementRequiresInspection reports that a certificate change would
+// overwrite or clear the slot's key replacement marker.
 var ErrKeyReplacementRequiresInspection = errors.New("previous key replacement requires inspection before another replacement")
 
-// ErrKeyReplacementPublicEvidenceUnavailable reports that a slot without
-// readable key metadata has neither a readable certificate key nor a template.
+// ErrKeyReplacementPublicEvidenceUnavailable was returned when a slot had no
+// readable key metadata, certificate key or template.
+//
+// Deprecated: replacement deletion can proceed without a public key record.
 var ErrKeyReplacementPublicEvidenceUnavailable = errors.New("key replacement requires readable public evidence when private-key state is unknown")
 
 const (
@@ -91,130 +93,141 @@ func (m replacementMarker) matches(metadata yubiKeySlotMetadata, metaErr error) 
 }
 
 type replacementDeletion struct {
-	plan                adapters.KeyDeletionReplacementPlan
-	previousFingerprint [sha256.Size]byte
-	clearStandard       bool
+	plan                  adapters.KeyDeletionReplacementPlan
+	previousFingerprint   [sha256.Size]byte
+	metadataSupported     bool
+	standaloneUnavailable error
+	resume                bool
+	clearStandard         bool
+	clearStandalone       bool
 }
 
-func (a *Adapter) inspectReplacementDeletion(session *adapters.Session, slot piv.Slot, version string, metadata yubiKeySlotMetadata, metaErr error, inspection slotInspection, clearStandard bool) (replacementDeletion, error) {
-	const algorithm = piv.AlgECCP256
-	deletion := replacementDeletion{clearStandard: clearStandard}
-	if err := piv.ValidateKeyGeneration(slot, algorithm, piv.PinPolicyDefault, piv.TouchPolicyDefault); err != nil {
-		return deletion, err
+func (d replacementDeletion) lacksMetadataPublicKey() bool {
+	return d.metadataSupported && !d.plan.IdentityObservable
+}
+
+func planReplacementDeletion(session *adapters.Session, slot piv.Slot, metadata yubiKeySlotMetadata, metaErr error, inspection slotInspection, deletion keyDeletion) (replacementDeletion, error) {
+	replacement := replacementDeletion{
+		metadataSupported:     metaErr == nil,
+		standaloneUnavailable: inspection.standaloneUnavailable,
+		resume:                inspection.replacement.matches(metadata, metaErr),
+		clearStandard:         deletion.clearStandard,
+		clearStandalone:       deletion.clearStandalone,
 	}
-	// NEO reports applet version 1.x or device version 3.x. Neither
-	// supports retired key slots. P-256 with default policies is supported
-	// in those slots starting with YubiKey 4.
-	firmware, err := parseFirmwareVersion(version)
-	if err != nil {
-		return deletion, err
-	}
-	switch firmware[0] {
-	case 1:
-		otp, err := a.OTPStatusVersion(session)
-		if err != nil {
-			return deletion, fmt.Errorf("identify NEO device firmware for key replacement: %w", err)
-		}
-		parts, err := parseFirmwareVersion(otp)
-		if err != nil || parts[0] != 3 {
-			return deletion, fmt.Errorf("PIV applet %s and OTP version %s do not identify a NEO: %w", version, otp, ErrCapabilityUnknown)
-		}
-	case 3, 4, 5:
-	default:
-		return deletion, fmt.Errorf("PIV applet %s: %w", version, ErrCapabilityUnknown)
-	}
-	if piv.IsRetiredSlot(slot) && firmware[0] < 4 {
-		return deletion, fmt.Errorf("%w: retired slots require firmware 4.0 or later (reported version %s)", ErrKeyMutationUnsupported, version)
-	}
-	if inspection.standaloneUnavailable != nil {
-		return deletion, fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, inspection.standaloneUnavailable)
-	}
-	deletion.plan.IdentityObservable = metaErr == nil && metadata.PublicKey != nil
-	switch {
-	case inspection.replacement.kind == replacementPending:
-		return deletion, mutationError(slot, keyReplacementOperation, "recover unfinished replacement", true, ErrKeyReplacementRequiresInspection)
-	case inspection.replacement.kind == replacementAcknowledged ||
-		inspection.replacement.kind == replacementVerified && !deletion.plan.IdentityObservable:
-		return deletion, fmt.Errorf("slot %s: %w", slot, ErrKeyReplacementRequiresInspection)
-	case !deletion.plan.IdentityObservable && !isMetadataUnsupported(metaErr):
-		return deletion, fmt.Errorf("slot %s metadata omitted the current public key: %w", slot, adapters.ErrKeyDeletionStateUnknown)
-	case !deletion.plan.IdentityObservable && inspection.standard.PublicKey == nil && inspection.standalone.PublicKey == nil:
-		return deletion, fmt.Errorf("slot %s: %w", slot, ErrKeyReplacementPublicEvidenceUnavailable)
-	}
-	if deletion.plan.IdentityObservable {
+	replacement.plan.IdentityObservable = metaErr == nil && metadata.PublicKey != nil
+	replacement.plan.AlreadyLogical = replacement.resume && replacementStandardEmpty(inspection.standard)
+	replacement.plan.MarkerStorageUnavailable = replacement.metadataSupported && replacement.standaloneUnavailable != nil
+	if replacement.plan.IdentityObservable {
 		fingerprint, err := replacementFingerprint(metadata.Algorithm, metadata.PublicKey)
 		if err != nil {
-			return deletion, err
+			return replacementDeletion{}, err
 		}
-		deletion.previousFingerprint = fingerprint
-		deletion.plan.AlreadyLogical = inspection.description.ReplacementKeyPresent
+		replacement.previousFingerprint = fingerprint
 	}
+
+	// The serial lookup may use OTP on applets without PIV GET SERIAL. The
+	// serial binds the plan to the card; firmware plays no part in the digest.
 	serial, err := serialNumberForSelectedPIV(session)
 	if err != nil {
-		return deletion, fmt.Errorf("identify YubiKey for planned replacement in slot %s: %w", slot, err)
+		return replacementDeletion{}, fmt.Errorf("identify YubiKey for deletion plan in slot %s: %w", slot, err)
 	}
-	// Length-delimit the observations. Recheck both writable objects as well
-	// as the card identity and, where available, the private key fingerprint.
 	snapshot := iso7816.EncodeTLV(0x01, serial)
 	snapshot = append(snapshot, iso7816.EncodeTLV(0x02, []byte{byte(slot), metadata.Algorithm, metadata.PINPolicy, metadata.TouchPolicy})...)
-	snapshot = append(snapshot, iso7816.EncodeTLV(0x03, []byte(version))...)
-	if deletion.plan.IdentityObservable {
-		snapshot = append(snapshot, iso7816.EncodeTLV(0x04, deletion.previousFingerprint[:])...)
+	// This token represents a plan that explicitly authorizes replacement.
+	snapshot = append(snapshot, iso7816.EncodeTLV(0x03, []byte("allow-replacement"))...)
+	if replacement.plan.IdentityObservable {
+		snapshot = append(snapshot, iso7816.EncodeTLV(0x04, replacement.previousFingerprint[:])...)
 	}
 	snapshot = append(snapshot, iso7816.EncodeTLV(0x05, inspection.standardData)...)
 	snapshot = append(snapshot, iso7816.EncodeTLV(0x06, inspection.standaloneData)...)
-	deletion.plan.RecheckToken = sha256.Sum256(snapshot)
-	return deletion, nil
+	if replacement.standaloneUnavailable != nil {
+		snapshot = append(snapshot, iso7816.EncodeTLV(0x07, nil)...)
+	}
+	if metadata.Generated {
+		snapshot = append(snapshot, iso7816.EncodeTLV(0x08, nil)...)
+	}
+	replacement.plan.RecheckToken = sha256.Sum256(snapshot)
+	return replacement, nil
 }
 
-func (a *Adapter) applyReplacementDeletion(session *adapters.Session, slot piv.Slot, tag uint, deletion replacementDeletion) (adapters.KeyDeletionResult, error) {
-	result := adapters.KeyDeletionResult{Strategy: adapters.KeyDeletionReplacement, PrivateKeyState: adapters.SlotStatePresent}
-	if deletion.plan.AlreadyLogical {
-		result.Outcome = adapters.KeyDeletionAlreadyLogical
-		return result, nil
+func (d replacementDeletion) result(outcome adapters.KeyDeletionOutcome) adapters.KeyDeletionResult {
+	return adapters.KeyDeletionResult{
+		Strategy:        adapters.KeyDeletionReplacement,
+		Outcome:         outcome,
+		PrivateKeyState: adapters.SlotStatePresent,
 	}
+}
 
-	intent := replacementMarker{kind: replacementPending}
-	storage := replacementPublicStorage{tag: tag}
-	preparation := keyReplacementPreparation{
-		standaloneData: intent.encode(slot), clearStandard: deletion.clearStandard, verifyMarker: true,
-	}
-	if _, err := a.startKeyReplacement(session, slot, keyReplacementOperation, storage, preparation); err != nil {
-		return adapters.KeyDeletionResult{}, err
-	}
-
-	session.Observe(adapters.LogLevelDebug, a, "delete-key", "generating a P-256 replacement key in %s", slot)
-	key, err := session.Client.GenerateKeyPair(slot, piv.AlgECCP256)
-	if err != nil {
-		return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "generate replacement key", true, err)
-	}
-
-	final := replacementMarker{kind: replacementAcknowledged}
+func applyReplacementDeletion(client *piv.Client, slot piv.Slot, tag uint, deletion replacementDeletion) (adapters.KeyDeletionResult, error) {
 	outcome := adapters.KeyDeletionReplaced
-	if deletion.plan.IdentityObservable {
-		fingerprint, err := replacementFingerprint(piv.AlgECCP256, key)
-		if err != nil {
-			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "fingerprint replacement key", true, err)
-		}
-		metadata, err := readSlotMetadata(session.Client, slot)
-		if err != nil {
-			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "verify replacement key metadata", true, err)
-		}
-		final = replacementMarker{kind: replacementVerified, fingerprint: fingerprint}
-		if fingerprint == deletion.previousFingerprint || !final.matches(metadata, nil) {
-			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "verify replacement key metadata", true, piv.ErrPublicKeyConflict)
-		}
+	if deletion.metadataSupported {
 		outcome = adapters.KeyDeletionLogical
 	}
-	finalData := final.encode(slot)
-	if err := session.Client.PutData(tag, finalData); err != nil {
-		return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "persist replacement marker", true, err)
+	if !deletion.resume {
+		if deletion.plan.MarkerStorageUnavailable {
+			return adapters.KeyDeletionResult{}, fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, deletion.standaloneUnavailable)
+		}
+		const generateStage = "generate replacement key"
+		key, err := client.GenerateKeyPair(slot, piv.AlgECCP256)
+		if err != nil {
+			if deletionCommandMayHaveChanged(err) {
+				return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, generateStage, true, err)
+			}
+			return adapters.KeyDeletionResult{}, fmt.Errorf("%s in slot %s: %w", generateStage, slot, err)
+		}
+		if deletion.metadataSupported {
+			if err := persistReplacementMarker(client, slot, tag, key, deletion.previousFingerprint); err != nil {
+				return adapters.KeyDeletionResult{}, err
+			}
+		}
 	}
-	if err := verifyReplacementStorage(session.Client, tag, finalData); err != nil {
-		return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "verify replacement marker", true, err)
+	if deletion.clearStandard {
+		if err := client.DeleteCertificate(slot); err != nil {
+			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "clear previous certificate", true, err)
+		}
+		empty, err := inspectReplacementStandard(client, slot)
+		if err == nil && !empty {
+			err = errors.New("standard slot object still contains public data")
+		}
+		if err != nil {
+			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "verify previous certificate and public data were cleared", true, err)
+		}
 	}
-	result.Outcome = outcome
-	return result, nil
+	if deletion.clearStandalone && !deletion.metadataSupported {
+		if err := client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "clear standalone public object", true, err)
+		}
+		if err := verifyClearedStandalone(client, tag); err != nil {
+			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "verify standalone public object was cleared", true, err)
+		}
+	}
+	return deletion.result(outcome), nil
+}
+
+func persistReplacementMarker(client *piv.Client, slot piv.Slot, tag uint, key crypto.PublicKey, previousFingerprint [sha256.Size]byte) error {
+	fingerprint, err := replacementFingerprint(piv.AlgECCP256, key)
+	if err != nil {
+		return mutationError(slot, keyReplacementOperation, "fingerprint replacement key", true, err)
+	}
+	metadata, err := readSlotMetadata(client, slot)
+	if err != nil {
+		return mutationError(slot, keyReplacementOperation, "verify replacement key metadata", true, err)
+	}
+	marker := replacementMarker{kind: replacementVerified, fingerprint: fingerprint}
+	if fingerprint == previousFingerprint || !marker.matches(metadata, nil) {
+		return mutationError(slot, keyReplacementOperation, "verify replacement key metadata", true, piv.ErrPublicKeyConflict)
+	}
+	data := marker.encode(slot)
+	if err := client.PutData(tag, data); err != nil {
+		if isNotFound(err) || isStandaloneUnsupported(err) {
+			err = fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, err)
+		}
+		return mutationError(slot, keyReplacementOperation, "persist replacement marker", true, err)
+	}
+	if err := verifyReplacementStorage(client, tag, data); err != nil {
+		return mutationError(slot, keyReplacementOperation, "verify replacement marker", true, err)
+	}
+	return nil
 }
 
 func readReplacementMarker(client *piv.Client, slot piv.Slot) (replacementMarker, error) {
@@ -242,8 +255,27 @@ func inspectReplacementStandard(client *piv.Client, slot piv.Slot) (bool, error)
 		return false, err
 	}
 	data, readErr := client.GetData(tag)
+	if _, direct := piv.CommandResponseStatus(readErr); readErr != nil && !direct {
+		return false, readErr
+	}
 	standard := adapterslots.DescribeDataObject(data, readErr)
 	return replacementStandardEmpty(standard), standard.PublicKeyError
+}
+
+func verifyClearedStandalone(client *piv.Client, tag uint) error {
+	data, err := client.GetData(tag)
+	if err != nil {
+		if _, direct := piv.CommandResponseStatus(err); direct && isNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if _, err := piv.ParseManagedPublicKeyObject(data); errors.Is(err, piv.ErrPublicKeyNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return errors.New("standalone slot object still contains public data")
 }
 
 func verifyReplacementStorage(client *piv.Client, tag uint, want []byte) error {

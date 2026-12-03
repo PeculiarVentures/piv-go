@@ -82,11 +82,8 @@ func (c *Client) GenerateKeyPairWithPolicies(slot Slot, algorithm byte, pinPolic
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.sendCommand(cmd)
+	resp, err := c.ExecuteChecked(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("piv: generate key pair in slot %s: %w", slot, err)
-	}
-	if err := resp.Err(); err != nil {
 		return nil, fmt.Errorf("piv: generate key pair in slot %s: %w", slot, err)
 	}
 

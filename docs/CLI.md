@@ -122,9 +122,9 @@ management key and PUK; it does not run the YubiKey credential-blocking flow.
 `setup reset --dry-run` does not block credentials or reset either provider.
 SafeNet `setup reset-slot` and `key delete` both clear the selected slot's
 standard certificate object and SafeNet mirror, then reset its private key and
-generation public object. YubiKey uses `key delete` for native deletion on
-supported firmware and accepts `--allow-replacement` on eligible legacy
-applets. A `partial-failure` identifies the failed stage and reports
+generation public object. YubiKey `key delete` tries `MOVE KEY` when a key
+command is needed and can fall back to replacement with `--allow-replacement`.
+A `partial-failure` identifies the failed stage and reports
 whether the private key may have changed. If all writes finish and transaction
 cleanup fails, the CLI reports that the operation completed before the cleanup
 error.
@@ -205,40 +205,41 @@ retrying rotation.
   are opaque and keep the PEM/DER gap; export their bytes with
   `key public <slot> --format raw|base64|hex`.
 
-Attestation (`key attest`, INS `00 F9 <slot> 00`) and private-key deletion
-depend on the selected adapter and device firmware. Managed `key delete`
-also clears recognized public objects associated with the slot. Older YubiKey
-firmware that lacks native deletion reports `unsupported-capability` by default.
-The attestation slot (F9) stays read-only and rejects mutation before any APDU.
+Attestation (`key attest`, INS `00 F9 <slot> 00`) depends on the selected
+adapter and device firmware. The attestation slot (F9) stays read-only and
+rejects mutation before any APDU.
 
-Use `piv key delete <slot> --allow-replacement --dry-run` to preview legacy
-YubiKey replacement without supplying the management key. To apply, use
-`--allow-replacement` and follow the usual management authentication and
-confirmation flow. Noninteractive application requires `--yes`. The flag
-preserves native deletion and SafeNet reset when those are available.
+YubiKey `key delete` uses `MOVE KEY` for slots that need private-key removal.
+After success it clears recognized public records and reports
+`physical-deletion`. A card response of `6D00` or `6E00` permits replacement
+only with `--allow-replacement`. Other errors stop the operation. If the card
+reports that the key is already absent, deletion only clears recognized public
+remnants.
 
-Replacement generates a fresh P-256 key on the card with its default policies
-and clears the old certificate and managed public data. It applies to slots
-9A, 9C, 9D and 9E, and to retired slots 82–95 on YubiKey 4 and later, subject
-to the applet accepting a versioned marker in the slot's standalone object.
-On NEO, the retired slots are unavailable. The management and attestation
-slots are outside this operation. If the standalone object is occupied by
-unrecognized data or cannot safely store the marker, replacement stops before
-generation.
+Use `piv key delete <slot> --allow-replacement --dry-run` to preview the
+conditional plan without management credentials. It shows the `MOVE KEY`
+attempt and the P-256 fallback for an unsupported command. Application requires
+management authentication and confirmation. Noninteractive application requires
+`--yes`.
 
-With native key metadata, the command verifies the replacement's fingerprint
-and reports `logical-deletion`. A repeat for the same replacement key reports
-`already-logically-deleted` and performs no write. When the applet explicitly
-lacks native key metadata, generation can still be acknowledged as
-`key-replaced`. A private key remains in both cases. The second outcome
-is a one-shot operation because later reads cannot establish the current
-private-key identity. When private-key state is unknown, the command requires
-a readable certificate key or public-key template. That evidence can outlive
-the private key. The `--dry-run` plan and interactive confirmation warn
-that replacement may populate an empty slot. Since `--yes` skips interactive
-confirmation, review the `--dry-run` plan before using it. After a partial
-replacement or a one-shot result, inspect the slot before explicitly
-reprovisioning it.
+If `GET METADATA` succeeds but omits the slot public key, the plan allows only
+`MOVE KEY`. An unsupported-command response then stops before replacement.
+
+Replacement generates a fresh on-card P-256 key using default policies before
+clearing the previous certificate and other public records. When native
+metadata identifies the replacement key, the adapter verifies and records its
+fingerprint before cleanup and returns `logical-deletion`. A repeat resumes
+cleanup for a matching marker or returns `already-logically-deleted` if the
+public objects are clear. With no key metadata, the adapter clears the public
+records without retaining a marker and returns `key-replaced`. A private key
+remains in both cases. An unobservable slot may have been empty before
+replacement.
+
+If generation has an uncertain outcome or later cleanup fails, the operation
+reports a partial failure. On cards without metadata, an old certificate may
+still be visible even if its private key was replaced. Treat the slot as
+unconfirmed and complete deletion under a fresh plan before relying on its
+public records.
 
 Certificate writes need management authentication on YubiKey/SafeNet
 tokens: `cert import` and `cert delete` accept `--mgm-stdin`/`--mgm-env`
@@ -299,7 +300,8 @@ authenticating or writing.
 Key deletion dry-run JSON includes `deletion_plan` with the slot, strategy
 and observed private-key state, including a `none` plan when the slot is already
 empty. A replacement preview additionally reports whether the current key's
-identity is observable. A preview performs no management authentication.
+identity is observable and whether required marker storage is unavailable. A
+preview performs no management authentication.
 A replacement preview can run without the management key. Other plans that
 require changes can still ask for it to resolve the management algorithm.
 Completed managed key deletion and SafeNet slot reset include `deletion` with

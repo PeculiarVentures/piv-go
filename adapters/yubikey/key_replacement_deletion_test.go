@@ -24,6 +24,8 @@ type replacementTestCard struct {
 	publicPoint      []byte
 	replacementPoint []byte
 	generateError    error
+	generateStatus   uint16
+	generateChained  bool
 	afterGenerate    func()
 	generations      int
 }
@@ -70,12 +72,21 @@ func newReplacementTestCard(t *testing.T, slot piv.Slot, standard, standalone []
 			t.Fatalf("replacement must request on-card P-256 generation with default policies: %X, %v", command, err)
 		}
 		h.generations++
+		if h.generateStatus != 0 {
+			return emulator.BuildResponse(nil, h.generateStatus), nil
+		}
 		h.publicPoint = h.replacementPoint
 		if h.afterGenerate != nil {
 			h.afterGenerate()
 		}
+		if h.generateStatus != 0 {
+			return emulator.BuildResponse(nil, h.generateStatus), nil
+		}
 		if h.generateError != nil {
 			return nil, h.generateError
+		}
+		if h.generateChained {
+			return emulator.BuildResponse(nil, 0x6101), nil
 		}
 		return emulator.BuildSuccessResponse(iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, h.replacementPoint))), nil
 	})
@@ -85,7 +96,8 @@ func newReplacementTestCard(t *testing.T, slot piv.Slot, standard, standalone []
 func planReplacement(t *testing.T, adapter *Adapter, session *adapters.Session, slot piv.Slot) adapters.KeyDeletionPlan {
 	t.Helper()
 	plan, err := adapter.PlanKeyDeletionWithOptions(session, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
-	if err != nil || plan.Strategy != adapters.KeyDeletionReplacement || plan.Replacement == nil {
+	if err != nil || plan.Replacement == nil ||
+		(plan.Strategy != adapters.KeyDeletionNativeOrReplacement && plan.Strategy != adapters.KeyDeletionReplacement) {
 		t.Fatalf("replacement plan = %+v, %v", plan, err)
 	}
 	return plan
@@ -120,9 +132,19 @@ func TestReplacementDeletionSupportsUserSlotFamilies(t *testing.T) {
 			}
 			standard, _ := piv.ObjectIDForSlot(slot)
 			standalone, _ := PublicKeyObjectID(slot)
-			wantWrites := []uint{standalone, standard, standalone}
+			wantWrites := []uint{standalone, standard}
 			if !slices.Equal(h.writes, wantWrites) || !bytes.Equal(h.objects[standard], iso7816.EncodeTLV(0x53, nil)) {
 				t.Fatalf("slot objects were not cleared in order: %X, want %X", h.writes, wantWrites)
+			}
+			var mutations []byte
+			for _, cmd := range h.TransmittedCommands {
+				switch cmd[1] {
+				case yubiKeyInsMoveKey, 0x47, 0xDB:
+					mutations = append(mutations, cmd[1])
+				}
+			}
+			if !slices.Equal(mutations, []byte{yubiKeyInsMoveKey, 0x47, 0xDB, 0xDB}) {
+				t.Fatalf("replacement mutation order = %X", mutations)
 			}
 			if marker := parseReplacementMarker(slot, h.objects[standalone]); marker.kind != replacementVerified {
 				t.Fatalf("missing verified replacement marker: %+v", marker)
@@ -154,63 +176,70 @@ func TestReplacementDeletionSupportsUserSlotFamilies(t *testing.T) {
 	}
 }
 
-func TestReplacementDeletionPrefersNativeAndBlocksAmbiguousFirmware(t *testing.T) {
+func TestYubiKeyDeletionSelectsStrategyFromMoveKeyResponse(t *testing.T) {
 	const slot = piv.SlotSignature
+	lostMove := errors.New("MOVE KEY response lost")
 	for _, tc := range []struct {
-		name                       string
-		version, otp               []byte
-		metadataStatus, moveStatus uint16
-		allowReplacement           bool
-		wantPlan                   adapters.KeyDeletionStrategy
-		wantErr                    error
+		name             string
+		allowReplacement bool
+		moveStatus       uint16
+		moveError        error
+		outcome          adapters.KeyDeletionOutcome
+		wantErr          error
+		partial          bool
 	}{
-		{name: "native despite opt-in", version: []byte{5, 7, 4}, allowReplacement: true, wantPlan: adapters.KeyDeletionNative},
-		{name: "native command unsupported response", version: []byte{5, 7, 4}, allowReplacement: true, moveStatus: iso7816.SwInsNotSupported, wantPlan: adapters.KeyDeletionNative, wantErr: ErrKeyDeletionUnsupported},
-		{name: "native command security failure", version: []byte{5, 7, 4}, allowReplacement: true, moveStatus: iso7816.SwSecurityNotSatisfied, wantPlan: adapters.KeyDeletionNative, wantErr: iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
-		{name: "preview uses native command", version: []byte{0, 0, 1}, allowReplacement: true, moveStatus: iso7816.SwInsNotSupported, wantPlan: adapters.KeyDeletionNative, wantErr: ErrKeyDeletionUnsupported},
-		{name: "preview without metadata", version: []byte{0, 0, 1}, allowReplacement: true, metadataStatus: iso7816.SwInsNotSupported, wantErr: adapters.ErrKeyDeletionStateUnknown},
-		{name: "unavailable PIV version and old OTP", otp: []byte{4, 2, 8, 0, 0, 0}, allowReplacement: true, metadataStatus: iso7816.SwInsNotSupported, wantErr: ErrKeyDeletionUnsupported},
-		{name: "truncated version", version: []byte{5}, allowReplacement: true, wantErr: nil},
-		{name: "inconsistent NEO", version: []byte{1, 0, 4}, otp: []byte{5, 7, 4, 0, 0, 0}, allowReplacement: true, wantErr: ErrCapabilityUnknown},
-		{name: "old firmware strict default", version: []byte{5, 4, 3}, wantErr: ErrKeyDeletionUnsupported},
-		{name: "old firmware metadata failure", version: []byte{5, 4, 3}, allowReplacement: true, metadataStatus: iso7816.SwSecurityNotSatisfied, wantErr: iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
-		{name: "confirmed empty", version: []byte{5, 4, 3}, allowReplacement: true, metadataStatus: iso7816.SwReferencedDataNotFound, wantPlan: adapters.KeyDeletionNone},
+		{name: "native with replacement consent", allowReplacement: true, moveStatus: iso7816.SwSuccess, outcome: adapters.KeyDeletionPhysical},
+		{name: "instruction unsupported with consent", allowReplacement: true, moveStatus: iso7816.SwInsNotSupported, outcome: adapters.KeyDeletionLogical},
+		{name: "class unsupported with consent", allowReplacement: true, moveStatus: iso7816.SwClaNotSupported, outcome: adapters.KeyDeletionLogical},
+		{name: "instruction unsupported without consent", moveStatus: iso7816.SwInsNotSupported, wantErr: ErrKeyDeletionUnsupported},
+		{name: "class unsupported without consent", moveStatus: iso7816.SwClaNotSupported, wantErr: ErrKeyDeletionUnsupported},
+		{name: "security failure", allowReplacement: true, moveStatus: iso7816.SwSecurityNotSatisfied, wantErr: iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
+		{name: "unknown slot", allowReplacement: true, moveStatus: iso7816.SwReferencedDataNotFound, wantErr: iso7816.StatusError(iso7816.SwReferencedDataNotFound)},
+		{name: "unknown applet failure", allowReplacement: true, moveStatus: iso7816.SwUnknown, wantErr: iso7816.StatusError(iso7816.SwUnknown), partial: true},
+		{name: "lost response", allowReplacement: true, moveError: lostMove, wantErr: lostMove, partial: true},
+		{name: "transport error carrying unsupported status", allowReplacement: true, moveError: iso7816.StatusError(iso7816.SwInsNotSupported), wantErr: iso7816.StatusError(iso7816.SwInsNotSupported), partial: true},
+		{name: "GET RESPONSE rejects after MOVE KEY", allowReplacement: true, moveStatus: 0x6101, wantErr: iso7816.StatusError(iso7816.SwInsNotSupported), partial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newReplacementTestCard(t, slot, nil, nil)
-			h.version = tc.version
-			if tc.otp != nil {
-				h.SetSuccessResponse(0x03, tc.otp)
-			}
-			if tc.metadataStatus != 0 {
-				h.metadataStatus = tc.metadataStatus
-			}
+			cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+			h := newReplacementTestCard(t, slot, cert, nil)
+			h.version = []byte{5} // The version is malformed and cannot choose the strategy.
+			h.RegisterINSHandler(yubiKeyInsMoveKey, func(_ *emulator.Card, command []byte) ([]byte, error) {
+				if command[2] != 0xFF || command[3] != byte(slot) {
+					t.Fatalf("MOVE KEY addressed the wrong destination or slot: %X", command)
+				}
+				if tc.moveError != nil {
+					return nil, tc.moveError
+				}
+				return emulator.BuildResponse(nil, tc.moveStatus), nil
+			})
 			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
 			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: tc.allowReplacement})
+			wantPlan := adapters.KeyDeletionNative
+			if tc.allowReplacement {
+				wantPlan = adapters.KeyDeletionNativeOrReplacement
+			}
+			if err != nil || plan.Strategy != wantPlan {
+				t.Fatalf("plan = %+v, %v, want %s", plan, err, wantPlan)
+			}
 			requireNoKeyMutation(t, h.Card)
-			if tc.wantPlan == "" {
-				if err == nil || tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
-					t.Fatalf("plan = %+v, err = %v, want %v", plan, err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil || plan.Strategy != tc.wantPlan {
-				t.Fatalf("plan = %+v, %v", plan, err)
-			}
-			if tc.moveStatus != 0 {
-				h.SetResponse(0xF6, nil, tc.moveStatus)
-			} else {
-				h.SetSuccessResponse(0xF6, nil)
-			}
-			if plan.Needed() {
-				enqueueManagementAuth(h.Card)
-			}
+			enqueueManagementAuth(h.Card)
 			result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
-			if !errors.Is(err, tc.wantErr) || h.generations != 0 {
-				t.Fatalf("native deletion result = %+v, generations=%d, err=%v, want %v", result, h.generations, err, tc.wantErr)
+			var partial *adapters.SlotMutationError
+			if !errors.Is(err, tc.wantErr) || result.Outcome != tc.outcome || errors.As(err, &partial) != tc.partial {
+				t.Fatalf("result = %+v, err = %v, want %s, %v", result, err, tc.outcome, tc.wantErr)
 			}
-			if plan.Needed() && findCommand(h.Card, 0xF6) == nil {
-				t.Fatal("native plan did not use MOVE KEY")
+			if partial != nil && !partial.PrivateKeyMayHaveChanged {
+				t.Fatalf("lost response reported a definite result: %+v", partial)
+			}
+			if (h.generations != 0) != (tc.outcome == adapters.KeyDeletionLogical) || (len(h.writes) != 0) != (tc.wantErr == nil) {
+				t.Fatalf("generations = %d, writes = %X", h.generations, h.writes)
+			}
+			if tc.wantErr == ErrKeyDeletionUnsupported && !iso7816.IsStatus(err, tc.moveStatus) {
+				t.Fatalf("unsupported error lost status: %v", err)
+			}
+			if findCommand(h.Card, yubiKeyInsMoveKey) == nil || findCommand(h.Card, 0x03) != nil || findCommand(h.Card, 0xFD) != nil {
+				t.Fatalf("deletion used the wrong strategy evidence: %X", h.TransmittedCommands)
 			}
 		})
 	}
@@ -234,8 +263,6 @@ func TestReplacementDeletionRequiresSupportedSlotAndOwnedStorage(t *testing.T) {
 		foreign    []byte
 		want       error
 	}{
-		{"NEO retired slot", 0x95, []byte{1, 0, 4}, 0, nil, ErrKeyMutationUnsupported},
-		{"standalone unsupported", piv.SlotAuthentication, []byte{5, 4, 3}, iso7816.SwWrongData, nil, ErrKeyReplacementStorageUnavailable},
 		{"standalone read failure", piv.SlotAuthentication, []byte{5, 4, 3}, iso7816.SwSecurityNotSatisfied, nil, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)},
 		{"foreign standalone content", piv.SlotSignature, []byte{5, 4, 3}, 0, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x81, []byte("another-owner"))), piv.ErrMalformedPublicObject},
 		{"marker copied from another slot", piv.SlotSignature, []byte{5, 4, 3}, 0, (replacementMarker{kind: replacementPending}).encode(piv.SlotAuthentication), piv.ErrMalformedPublicObject},
@@ -267,7 +294,6 @@ func TestReplacementDeletionRechecksTargetBeforeAuthentication(t *testing.T) {
 		{"new certificate", func(h *replacementTestCard) {
 			h.objects[piv.ObjectCertDigitalSig] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, cert))
 		}},
-		{"native capability appeared", func(h *replacementTestCard) { h.version = []byte{5, 7, 4} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newReplacementTestCard(t, slot, nil, nil)
@@ -283,41 +309,95 @@ func TestReplacementDeletionRechecksTargetBeforeAuthentication(t *testing.T) {
 	}
 }
 
-func TestReplacementDeletionDoesNotRetryPartialWrites(t *testing.T) {
+type deletionReadFailureCard struct {
+	*emulator.Card
+	prefix []byte
+	err    error
+}
+
+func (c deletionReadFailureCard) Transmit(cmd []byte) ([]byte, error) {
+	if bytes.HasPrefix(cmd, c.prefix) {
+		return nil, c.err
+	}
+	return c.Card.Transmit(cmd)
+}
+
+func TestReplacementPlanRequiresDirectResponsesForAbsentEvidence(t *testing.T) {
+	const slot = piv.SlotSignature
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+		status error
+	}{
+		{"unsupported metadata", []byte{0, 0xF7, 0, byte(slot)}, iso7816.StatusError(iso7816.SwInsNotSupported)},
+		{"empty metadata", []byte{0, 0xF7, 0, byte(slot)}, iso7816.StatusError(iso7816.SwReferencedDataNotFound)},
+		{"missing standalone", yubiKeyGetDataPrefix(signatureStandaloneTag), iso7816.StatusError(iso7816.SwFileNotFound)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReplacementTestCard(t, slot, nil, nil)
+			s := newYubiKeyPolicySession(h.Card)
+			s.Client = piv.NewClient(deletionReadFailureCard{Card: h.Card, prefix: tc.prefix, err: tc.status})
+			plan, err := NewAdapter().PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			if !errors.Is(err, tc.status) || plan.Needed() {
+				t.Fatalf("transport failure produced a deletion plan: %+v, %v", plan, err)
+			}
+			requireNoKeyMutation(t, h.Card)
+		})
+	}
+}
+
+func TestReplacementDeletionPreservesPublicObjectsUntilGeneration(t *testing.T) {
 	const slot = piv.SlotSignature
 	connectionLost := errors.New("card connection lost")
 	for _, tc := range []struct {
-		name         string
-		configure    func(*replacementTestCard)
-		stage        string
-		generations  int
-		retryBlocked bool
+		name        string
+		configure   func(*replacementTestCard)
+		stage       string
+		generations int
 	}{
 		{"failed management authentication", func(h *replacementTestCard) {
 			h.EnqueueResponse(0x87, nil, iso7816.SwSecurityNotSatisfied)
-		}, "", 0, false},
-		{"ignored intent write", func(h *replacementTestCard) { h.ignoreWrite[signatureStandaloneTag] = true }, "verify replacement intent", 0, false},
-		{"ignored certificate clear", func(h *replacementTestCard) { h.ignoreWrite[piv.ObjectCertDigitalSig] = true }, "verify previous certificate and public data were cleared", 0, true},
-		{"lost generation response", func(h *replacementTestCard) { h.generateError = connectionLost }, "generate replacement key", 1, true},
+		}, "", 0},
+		{"marker storage unavailable", func(h *replacementTestCard) {
+			h.readError[signatureStandaloneTag] = iso7816.SwWrongData
+		}, "", 0},
+		{"definite generation rejection", func(h *replacementTestCard) {
+			h.generateStatus = iso7816.SwIncorrectP1P2
+		}, "", 1},
+		{"lost generation response", func(h *replacementTestCard) { h.generateError = connectionLost }, "generate replacement key", 1},
+		{"unknown applet failure after generation", func(h *replacementTestCard) {
+			h.afterGenerate = func() { h.generateStatus = iso7816.SwUnknown }
+		}, "generate replacement key", 1},
+		{"generation transport error carrying a status", func(h *replacementTestCard) {
+			h.generateError = iso7816.StatusError(iso7816.SwInsNotSupported)
+		}, "generate replacement key", 1},
+		{"GET RESPONSE rejects after generation", func(h *replacementTestCard) { h.generateChained = true }, "generate replacement key", 1},
 		{"metadata disagreement", func(h *replacementTestCard) {
 			h.afterGenerate = func() { h.publicPoint = yubiKeyTestPoint(t) }
-		}, "verify replacement key metadata", 1, true},
+		}, "verify replacement key metadata", 1},
 		{"lost metadata read", func(h *replacementTestCard) {
 			h.afterGenerate = func() { h.metadataStatus = iso7816.SwSecurityNotSatisfied }
-		}, "verify replacement key metadata", 1, true},
-		{"failed final write", func(h *replacementTestCard) {
-			h.afterGenerate = func() { h.writeError[signatureStandaloneTag] = iso7816.SwSecurityNotSatisfied }
-		}, "persist replacement marker", 1, true},
-		{"ignored final write", func(h *replacementTestCard) {
-			h.afterGenerate = func() { h.ignoreWrite[signatureStandaloneTag] = true }
-		}, "verify replacement marker", 1, true},
+		}, "verify replacement key metadata", 1},
+		{"failed marker write", func(h *replacementTestCard) {
+			h.writeError[signatureStandaloneTag] = iso7816.SwSecurityNotSatisfied
+		}, "persist replacement marker", 1},
+		{"ignored marker write", func(h *replacementTestCard) {
+			h.ignoreWrite[signatureStandaloneTag] = true
+		}, "verify replacement marker", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			certData := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
-			h := newReplacementTestCard(t, slot, certData, nil)
+			cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+			key, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := newReplacementTestCard(t, slot, cert, key)
 			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
-			plan := planReplacement(t, a, s, slot)
 			tc.configure(h)
+			plan := planReplacement(t, a, s, slot)
+			if tc.name == "marker storage unavailable" && !plan.Replacement.MarkerStorageUnavailable {
+				t.Fatalf("known marker storage limit is missing in the plan: %+v", plan.Replacement)
+			}
 			enqueueManagementAuth(h.Card)
 			result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
 			var partial *adapters.SlotMutationError
@@ -325,19 +405,134 @@ func TestReplacementDeletionDoesNotRetryPartialWrites(t *testing.T) {
 				errors.As(err, &partial) != (tc.stage != "") {
 				t.Fatalf("result = %+v, generation count=%d, err=%v", result, h.generations, err)
 			}
-			if partial != nil && (partial.Stage != tc.stage || partial.PrivateKeyMayHaveChanged != (tc.generations != 0)) {
+			if partial != nil && (partial.Stage != tc.stage || !partial.PrivateKeyMayHaveChanged) {
 				t.Fatalf("unexpected partial error: %+v", partial)
 			}
-			if tc.retryBlocked {
-				h.metadataStatus = iso7816.SwSuccess
-				h.TransmittedCommands = nil
-				retry, err := a.PlanKeyDeletionWithOptions(newYubiKeyPolicySession(h.Card), slot, adapters.KeyDeletionOptions{AllowReplacement: true})
-				if !errors.Is(err, ErrKeyReplacementRequiresInspection) || retry.Needed() {
-					t.Fatalf("unsafe retry plan = %+v, err=%v", retry, err)
-				}
-				requireNoKeyMutation(t, h.Card)
+			if !bytes.Equal(h.objects[piv.ObjectCertDigitalSig], cert) || !bytes.Equal(h.objects[signatureStandaloneTag], key) {
+				t.Fatalf("failure before verified marker changed the old records: %X", h.writes)
+			}
+			if tc.name == "definite generation rejection" && (!iso7816.IsStatus(err, h.generateStatus) || len(h.writes) != 0) {
+				t.Fatalf("definite rejection lost the card status or wrote to storage: %v, writes=%X", err, h.writes)
 			}
 		})
+	}
+}
+
+func TestReplacementDeletionResumesCleanupWithMatchingMarker(t *testing.T) {
+	const slot = piv.SlotSignature
+	cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+	h := newReplacementTestCard(t, slot, cert, nil)
+	h.ignoreWrite[piv.ObjectCertDigitalSig] = true
+	a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+	plan := planReplacement(t, a, s, slot)
+	enqueueManagementAuth(h.Card)
+	_, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+	var partial *adapters.SlotMutationError
+	marker := bytes.Clone(h.objects[signatureStandaloneTag])
+	if !errors.As(err, &partial) || !partial.PrivateKeyMayHaveChanged ||
+		partial.Stage != "verify previous certificate and public data were cleared" ||
+		parseReplacementMarker(slot, marker).kind != replacementVerified || h.generations != 1 {
+		t.Fatalf("partial cleanup = %v, generations=%d, marker=%X", err, h.generations, marker)
+	}
+	delete(h.ignoreWrite, piv.ObjectCertDigitalSig)
+	h.writes, h.TransmittedCommands = nil, nil
+	plan = planReplacement(t, a, s, slot)
+	if !plan.Needed() || plan.Strategy != adapters.KeyDeletionReplacement {
+		t.Fatalf("cleanup retry plan = %+v", plan)
+	}
+	enqueueManagementAuth(h.Card)
+	result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+	if err != nil || result.Outcome != adapters.KeyDeletionLogical || h.generations != 1 ||
+		!slices.Equal(h.writes, []uint{piv.ObjectCertDigitalSig}) || !bytes.Equal(h.objects[signatureStandaloneTag], marker) ||
+		findCommand(h.Card, yubiKeyInsMoveKey) != nil {
+		t.Fatalf("cleanup retry = %+v, writes=%X, generations=%d, err=%v", result, h.writes, h.generations, err)
+	}
+}
+
+func TestDeletionWithMetadataMissingPublicKeyUsesOnlyMoveKey(t *testing.T) {
+	const slot = piv.SlotSignature
+	cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+	key, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status uint16
+	}{
+		{"instruction unsupported", iso7816.SwInsNotSupported},
+		{"class unsupported", iso7816.SwClaNotSupported},
+		{"native success", iso7816.SwSuccess},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReplacementTestCard(t, slot, cert, key)
+			h.publicPoint = nil
+			h.SetResponse(yubiKeyInsMoveKey, nil, tc.status)
+			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			if err != nil || plan.Strategy != adapters.KeyDeletionNative || plan.PrivateKeyState != adapters.SlotStatePresent ||
+				plan.Replacement == nil || plan.Replacement.IdentityObservable {
+				t.Fatalf("expected a native-only deletion plan, got %+v, %v", plan, err)
+			}
+			requireNoKeyMutation(t, h.Card)
+			enqueueManagementAuth(h.Card)
+			result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+			if findCommand(h.Card, yubiKeyInsMoveKey) == nil || h.generations != 0 || findCommand(h.Card, 0x47) != nil {
+				t.Fatalf("expected MOVE KEY as the only private-key command: %X", h.TransmittedCommands)
+			}
+			if tc.status == iso7816.SwSuccess {
+				if err != nil || result.Strategy != adapters.KeyDeletionNative || result.Outcome != adapters.KeyDeletionPhysical ||
+					!slices.Equal(h.writes, []uint{piv.ObjectCertDigitalSig, signatureStandaloneTag}) {
+					t.Fatalf("native deletion = %+v, writes=%X, err=%v", result, h.writes, err)
+				}
+				return
+			}
+			var partial *adapters.SlotMutationError
+			if !errors.Is(err, ErrKeyDeletionUnsupported) || !iso7816.IsStatus(err, tc.status) || errors.As(err, &partial) || result.Changed() ||
+				findCommand(h.Card, 0xDB) != nil || !bytes.Equal(h.objects[piv.ObjectCertDigitalSig], cert) ||
+				!bytes.Equal(h.objects[signatureStandaloneTag], key) {
+				t.Fatalf("refused replacement = %+v, writes=%X, err=%v", result, h.writes, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*replacementTestCard)
+	}{
+		{"newly observable public key", func(h *replacementTestCard) { h.publicPoint = yubiKeyTestPoint(t) }},
+		{"different card serial", func(h *replacementTestCard) { h.serial = []byte{0, 0, 0, 20} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReplacementTestCard(t, slot, cert, key)
+			h.publicPoint = nil
+			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
+			if err != nil || plan.Strategy != adapters.KeyDeletionNative {
+				t.Fatalf("plan = %+v, %v", plan, err)
+			}
+			tc.change(h)
+			_, err = a.ApplyPlannedKeyDeletion(s, slot, plan)
+			if !errors.Is(err, adapters.ErrKeyDeletionPlanChanged) {
+				t.Fatalf("expected a stale plan error, got %v", err)
+			}
+			requireNoKeyMutation(t, h.Card)
+		})
+	}
+}
+
+func TestReplacementDeletionAcceptsCompleteChainedGenerationResponse(t *testing.T) {
+	const slot = piv.SlotSignature
+	h := newReplacementTestCard(t, slot, nil, nil)
+	h.generateChained = true
+	h.SetSuccessResponse(0xC0, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, h.replacementPoint)))
+	a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+	plan := planReplacement(t, a, s, slot)
+	enqueueManagementAuth(h.Card)
+	result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+	if err != nil || result.Outcome != adapters.KeyDeletionLogical || findCommand(h.Card, 0xC0) == nil ||
+		parseReplacementMarker(slot, h.objects[signatureStandaloneTag]).kind != replacementVerified {
+		t.Fatalf("chained replacement result = %+v, err=%v", result, err)
 	}
 }
 
@@ -387,7 +582,7 @@ func TestReplacementDeletionOnlyHidesCurrentPlaceholder(t *testing.T) {
 	}
 }
 
-func TestReplacementDeletionOneShotWhenMetadataUnsupported(t *testing.T) {
+func TestReplacementDeletionCanRepeatWhenMetadataUnsupported(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		slot    piv.Slot
@@ -420,7 +615,7 @@ func TestReplacementDeletionOneShotWhenMetadataUnsupported(t *testing.T) {
 			result, err := a.ApplyPlannedKeyDeletion(s, tc.slot, plan)
 			if err != nil || !result.Changed() || result.Outcome != adapters.KeyDeletionReplaced ||
 				result.PrivateKeyState != adapters.SlotStatePresent || h.generations != 1 {
-				t.Fatalf("one-shot replacement = %+v, %v", result, err)
+				t.Fatalf("replacement = %+v, %v", result, err)
 			}
 			h.TransmittedCommands = nil
 			s = newYubiKeyPolicySession(h.Card)
@@ -428,10 +623,18 @@ func TestReplacementDeletionOneShotWhenMetadataUnsupported(t *testing.T) {
 			if err != nil || description.KeyState != adapters.SlotStateUnknown || description.PublicKey != nil || description.ReplacementKeyPresent {
 				t.Fatalf("marker alone cannot establish identity, description = %+v, %v", description, err)
 			}
-			_, err = a.PlanKeyDeletionWithOptions(s, tc.slot, adapters.KeyDeletionOptions{AllowReplacement: true})
-			if !errors.Is(err, ErrKeyReplacementRequiresInspection) {
-				t.Fatalf("one-shot retry = %v", err)
+			standaloneTag, _ := PublicKeyObjectID(tc.slot)
+			if parseReplacementMarker(tc.slot, h.objects[standaloneTag]).kind != 0 {
+				t.Fatal("replacement on an applet without metadata wrote a marker")
 			}
+			h.writes = nil
+			plan = planReplacement(t, a, s, tc.slot)
+			enqueueManagementAuth(h.Card)
+			result, err = a.ApplyPlannedKeyDeletion(s, tc.slot, plan)
+			if err != nil || result.Outcome != adapters.KeyDeletionReplaced || h.generations != 2 || len(h.writes) != 0 {
+				t.Fatalf("repeat = %+v, writes=%X, generations=%d, err=%v", result, h.writes, h.generations, err)
+			}
+			h.TransmittedCommands = nil
 			tag, _ := piv.ObjectIDForSlot(tc.slot)
 			h.objects[tag] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
 			if key, err := a.ReadPublicKey(s, tc.slot); key == nil || err != nil {
@@ -442,7 +645,7 @@ func TestReplacementDeletionOneShotWhenMetadataUnsupported(t *testing.T) {
 	}
 }
 
-func TestReplacementDeletionRequiresEvidenceWithUnknownPrivateKeyState(t *testing.T) {
+func TestReplacementDeletionAllowsMissingPublicEvidence(t *testing.T) {
 	const slot = piv.SlotCardAuth
 	for _, tc := range []struct {
 		name   string
@@ -455,11 +658,13 @@ func TestReplacementDeletionRequiresEvidenceWithUnknownPrivateKeyState(t *testin
 			h := newReplacementTestCard(t, slot, tc.object, tc.object)
 			h.version, h.metadataStatus = []byte{4, 2, 8}, iso7816.SwInsNotSupported
 			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
-			plan, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true})
-			if !errors.Is(err, ErrKeyReplacementPublicEvidenceUnavailable) || plan.Needed() {
-				t.Fatalf("plan without public evidence = %+v, %v", plan, err)
-			}
+			plan := planReplacement(t, a, s, slot)
 			requireNoKeyMutation(t, h.Card)
+			enqueueManagementAuth(h.Card)
+			result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+			if err != nil || result.Outcome != adapters.KeyDeletionReplaced || h.generations != 1 || len(h.writes) != 0 {
+				t.Fatalf("replacement without public evidence = %+v, %v", result, err)
+			}
 		})
 	}
 	t.Run("evidence removed after planning", func(t *testing.T) {
@@ -474,7 +679,7 @@ func TestReplacementDeletionRequiresEvidenceWithUnknownPrivateKeyState(t *testin
 		delete(h.objects, 0x5FFF00|uint(slot))
 		h.TransmittedCommands = nil
 		result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
-		if !errors.Is(err, ErrKeyReplacementPublicEvidenceUnavailable) || result.Changed() {
+		if !errors.Is(err, adapters.ErrKeyDeletionPlanChanged) || result.Changed() {
 			t.Fatalf("apply after losing public evidence = %+v, %v", result, err)
 		}
 		requireNoKeyMutation(t, h.Card)
@@ -539,27 +744,27 @@ func TestReplacementMarkerSurvivesFailedReprovisionAndClearsAfterSuccess(t *test
 	}
 }
 
-func TestReplacementIntentSurvivesCertificateMutation(t *testing.T) {
+func TestReplacementDeletionRecoversLegacyMarkers(t *testing.T) {
 	const slot = piv.SlotSignature
-	cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
-	h := newReplacementTestCard(t, slot, cert, nil)
-	h.version, h.metadataStatus = []byte{4, 2, 8}, iso7816.SwInsNotSupported
-	a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
-	plan := planReplacement(t, a, s, slot)
-	h.writeError[piv.ObjectCertDigitalSig] = iso7816.SwSecurityNotSatisfied
-	enqueueManagementAuth(h.Card)
-	if _, err := a.ApplyPlannedKeyDeletion(s, slot, plan); err == nil {
-		t.Fatal("expected standard clear failure")
+	for _, kind := range []byte{replacementPending, replacementAcknowledged} {
+		marker := (replacementMarker{kind: kind}).encode(slot)
+		cert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+		h := newReplacementTestCard(t, slot, cert, marker)
+		h.metadataStatus = iso7816.SwInsNotSupported
+		a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
+		if err := a.DeleteCertificate(s, slot); !errors.Is(err, ErrKeyReplacementRequiresInspection) {
+			t.Fatalf("certificate deletion could overwrite a legacy marker: %v", err)
+		}
+		plan := planReplacement(t, a, s, slot)
+		requireNoKeyMutation(t, h.Card)
+		enqueueManagementAuth(h.Card)
+		result, err := a.ApplyPlannedKeyDeletion(s, slot, plan)
+		if err != nil || result.Outcome != adapters.KeyDeletionReplaced || h.generations != 1 ||
+			!slices.Equal(h.writes, []uint{piv.ObjectCertDigitalSig, signatureStandaloneTag}) ||
+			parseReplacementMarker(slot, h.objects[signatureStandaloneTag]).kind != 0 {
+			t.Fatalf("recovery of marker %d = %+v, writes=%X, err=%v", kind, result, h.writes, err)
+		}
 	}
-	delete(h.writeError, piv.ObjectCertDigitalSig)
-	h.TransmittedCommands = nil
-	if err := a.DeleteCertificate(s, slot); !errors.Is(err, ErrKeyReplacementRequiresInspection) {
-		t.Fatalf("certificate deletion could overwrite the intent: %v", err)
-	}
-	if _, err := a.PlanKeyDeletionWithOptions(s, slot, adapters.KeyDeletionOptions{AllowReplacement: true}); !errors.Is(err, ErrKeyReplacementRequiresInspection) {
-		t.Fatalf("retry after certificate mutation = %v", err)
-	}
-	requireNoKeyMutation(t, h.Card)
 }
 
 func TestReplacementMarkerReprovisionVerifiesFinalWrite(t *testing.T) {
@@ -577,10 +782,14 @@ func TestReplacementMarkerReprovisionVerifiesFinalWrite(t *testing.T) {
 			h := newReplacementTestCard(t, slot, cert, nil)
 			h.version, h.metadataStatus = tc.version, tc.metadataStatus
 			a, s := NewAdapter(), newYubiKeyPolicySession(h.Card)
-			plan := planReplacement(t, a, s, slot)
-			enqueueManagementAuth(h.Card)
-			if _, err := a.ApplyPlannedKeyDeletion(s, slot, plan); err != nil {
-				t.Fatal(err)
+			if tc.metadataStatus == iso7816.SwInsNotSupported {
+				h.objects[signatureStandaloneTag] = (replacementMarker{kind: replacementAcknowledged}).encode(slot)
+			} else {
+				plan := planReplacement(t, a, s, slot)
+				enqueueManagementAuth(h.Card)
+				if _, err := a.ApplyPlannedKeyDeletion(s, slot, plan); err != nil {
+					t.Fatal(err)
+				}
 			}
 			marker := h.objects[signatureStandaloneTag]
 			h.ignoreWrite[signatureStandaloneTag] = true

@@ -242,11 +242,14 @@ func assertCommandOrder(t *testing.T, commands [][]byte, firstINS byte, secondIN
 // KeyDelete returned success Changed=false ("key is already absent") without
 // sending MOVE KEY when the slot state was unknown (public object absent,
 // unavailable metadata). Unknown must surface as an explicit error.
-func TestKeyDeleteUnknownSlotStateRefusesNoOp(t *testing.T) {
+func TestKeyDeleteUnknownSlotStateAttemptsMoveKey(t *testing.T) {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
 	card.SetResponse(0xCB, nil, uint16(iso7816.SwFileNotFound))
-	card.SetResponse(0xF7, nil, uint16(iso7816.SwInsNotSupported))
+	card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+	card.SetResponse(0xF6, nil, iso7816.SwClaNotSupported)
+	card.EnqueueResponse(0x87, iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, []byte("01234567"))), iso7816.SwSuccess)
+	card.EnqueueResponse(0x87, nil, iso7816.SwSuccess)
 	targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{
 		"YubiKey Test": func() piv.Card { return card },
 	}}, nil, bytes.NewReader(nil), &bytes.Buffer{})
@@ -259,11 +262,11 @@ func TestKeyDeleteUnknownSlotStateRefusesNoOp(t *testing.T) {
 	if err == nil {
 		t.Fatalf("KeyDelete on unknown slot state must fail, got success")
 	}
-	if hasINS(card.TransmittedCommands, 0xF6) {
-		t.Fatalf("no MOVE KEY must be sent when the slot state is unknown")
+	if !hasINS(card.TransmittedCommands, 0xF6) || hasINS(card.TransmittedCommands, 0x47) {
+		t.Fatalf("deletion must try MOVE KEY with no replacement by default: %v, APDUs=%X", err, card.TransmittedCommands)
 	}
 	mapped := (&ErrorMapper{}).Map(err)
-	if mapped == nil || mapped.Code != "internal-error" || mapped.ExitCode != 9 {
-		t.Fatalf("unknown slot state must map to internal-error exit 9, got %+v", mapped)
+	if mapped == nil || mapped.Code != "unsupported-capability" || mapped.ExitCode != 4 {
+		t.Fatalf("unsupported MOVE KEY must map to unsupported-capability exit 4, got %+v", mapped)
 	}
 }

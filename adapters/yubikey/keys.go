@@ -18,7 +18,7 @@ import (
 
 // ErrKeyDeletionUnsupported reports that MOVE KEY is unavailable on this
 // token. Callers can use errors.Is to detect it regardless of version text.
-var ErrKeyDeletionUnsupported = errors.New("key deletion is not supported on this firmware, requires 5.7.0 or later")
+var ErrKeyDeletionUnsupported = errors.New("YubiKey PIV MOVE KEY is not supported")
 
 // ErrP384Unsupported reports a YubiKey NEO, which cannot generate or import
 // P-384 keys.
@@ -286,11 +286,9 @@ type keyDeletionMode uint8
 const (
 	previewKeyDeletion keyDeletionMode = iota
 	applyKeyDeletion
-	applyEmptyKeyDeletion
-	applyKeyPublicCleanup
 	applyKeyDeletionWithLegacyFallback
 	previewKeyReplacementDeletion
-	applyKeyReplacementDeletion
+	applyPlannedKeyDeletion
 )
 
 type keyDeletion struct {
@@ -301,6 +299,8 @@ type keyDeletion struct {
 
 func (d keyDeletion) strategy() adapters.KeyDeletionStrategy {
 	switch {
+	case d.move && d.replacement != nil && !d.replacement.lacksMetadataPublicKey():
+		return adapters.KeyDeletionNativeOrReplacement
 	case d.move:
 		return adapters.KeyDeletionNative
 	case d.replacement != nil:
@@ -313,14 +313,15 @@ func (d keyDeletion) strategy() adapters.KeyDeletionStrategy {
 }
 
 func (d keyDeletion) result() adapters.KeyDeletionResult {
+	strategy := d.strategy()
 	outcome := adapters.KeyDeletionAlreadyAbsent
 	switch {
 	case d.move:
-		outcome = adapters.KeyDeletionPhysical
+		strategy, outcome = adapters.KeyDeletionNative, adapters.KeyDeletionPhysical
 	case d.clearStandard || d.clearStandalone:
 		outcome = adapters.KeyDeletionPublicCleaned
 	}
-	return adapters.KeyDeletionResult{Strategy: d.strategy(), Outcome: outcome, PrivateKeyState: adapters.SlotStateAbsent}
+	return adapters.KeyDeletionResult{Strategy: strategy, Outcome: outcome, PrivateKeyState: adapters.SlotStateAbsent}
 }
 
 // KeyDeletionNeeded inspects the current slot without authenticating or writing.
@@ -336,15 +337,14 @@ func (a *Adapter) ApplyKeyDeletion(session *adapters.Session, slot piv.Slot) (bo
 	return result.Changed(), err
 }
 
-// PlanKeyDeletion reports the applicable native deletion or cleanup strategy
+// PlanKeyDeletion plans a native deletion attempt or public cleanup
 // without authenticating or writing.
 func (a *Adapter) PlanKeyDeletion(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionPlan, error) {
 	plan, _, err := a.changeKeyDeletion(session, slot, previewKeyDeletion, nil)
 	return plan, err
 }
 
-// PlanKeyDeletionWithOptions permits an explicitly opted-in replacement on
-// YubiKey firmware that does not support native key deletion.
+// PlanKeyDeletionWithOptions can authorize replacement if MOVE KEY is unsupported.
 func (a *Adapter) PlanKeyDeletionWithOptions(session *adapters.Session, slot piv.Slot, options adapters.KeyDeletionOptions) (adapters.KeyDeletionPlan, error) {
 	if !options.AllowReplacement {
 		return a.PlanKeyDeletion(session, slot)
@@ -366,23 +366,22 @@ func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Sl
 		return adapters.KeyDeletionResult{}, fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
 	}
 	switch plan.Strategy {
-	case adapters.KeyDeletionNone:
-		_, result, err := a.changeKeyDeletion(session, slot, applyEmptyKeyDeletion, nil)
-		return result, err
 	case adapters.KeyDeletionNative:
-		return a.DeleteKeyWithResult(session, slot)
-	case adapters.KeyDeletionReplacement:
+		// An opt-in plan may retain the assessment for rechecking even
+		// when incomplete metadata limits it to native deletion.
+	case adapters.KeyDeletionPublicCleanup, adapters.KeyDeletionNone:
+		if plan.Replacement != nil {
+			return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
+		}
+	case adapters.KeyDeletionNativeOrReplacement, adapters.KeyDeletionReplacement:
 		if plan.Replacement == nil {
 			return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
 		}
-		_, result, err := a.changeKeyDeletion(session, slot, applyKeyReplacementDeletion, &plan)
-		return result, err
-	case adapters.KeyDeletionPublicCleanup:
-		_, result, err := a.changeKeyDeletion(session, slot, applyKeyPublicCleanup, nil)
-		return result, err
 	default:
 		return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
 	}
+	_, result, err := a.changeKeyDeletion(session, slot, applyPlannedKeyDeletion, &plan)
+	return result, err
 }
 
 func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode, expected *adapters.KeyDeletionPlan) (adapters.KeyDeletionPlan, adapters.KeyDeletionResult, error) {
@@ -392,8 +391,10 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 	if err != nil {
 		return plan, result, err
 	}
+	allowReplacement := mode == previewKeyReplacementDeletion || expected != nil && expected.Replacement != nil
+	requireAbsent := expected != nil && (expected.Strategy == adapters.KeyDeletionNone || expected.Strategy == adapters.KeyDeletionPublicCleanup)
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
-		deletion, err := a.inspectKeyDeletion(scoped, slot, mode)
+		deletion, err := a.inspectKeyDeletion(scoped, slot, allowReplacement, requireAbsent, mode == applyKeyDeletionWithLegacyFallback)
 		if err != nil {
 			return err
 		}
@@ -401,43 +402,53 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 		if deletion.replacement != nil {
 			plan.Replacement = &deletion.replacement.plan
 		}
+		if expected != nil {
+			switch {
+			case expected.Replacement != nil:
+				if plan.Replacement == nil || plan.PrivateKeyState != expected.PrivateKeyState ||
+					plan.Strategy != expected.Strategy || *plan.Replacement != *expected.Replacement {
+					return adapters.ErrKeyDeletionPlanChanged
+				}
+			case expected.Strategy == adapters.KeyDeletionNone && plan.Needed():
+				return adapters.ErrKeyDeletionPlanChanged
+			}
+		}
 		if mode == previewKeyDeletion || mode == previewKeyReplacementDeletion {
 			return nil
 		}
-		if mode == applyKeyReplacementDeletion {
-			if deletion.replacement == nil || plan.PrivateKeyState != expected.PrivateKeyState ||
-				*plan.Replacement != *expected.Replacement {
-				return adapters.ErrKeyDeletionPlanChanged
+		if !plan.Needed() {
+			if deletion.replacement != nil {
+				result = deletion.replacement.result(adapters.KeyDeletionAlreadyLogical)
+			} else {
+				result = deletion.result()
 			}
-			result, err = a.applyReplacementDeletion(scoped, slot, tag, *deletion.replacement)
-			return err
+			return nil
 		}
-		if plan.Needed() {
-			if mode == applyEmptyKeyDeletion {
-				return adapters.ErrKeyDeletionPlanChanged
-			}
-			if err := a.deleteKey(scoped, slot, tag, deletion); err != nil {
-				return err
-			}
-		}
-		result = deletion.result()
-		return nil
+		result, err = a.deleteKey(scoped, slot, tag, deletion)
+		return err
 	})
 	return plan, result, err
 }
 
-func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode) (keyDeletion, error) {
+func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, allowReplacement, requireAbsent, legacyDirect bool) (keyDeletion, error) {
 	metadata, metaErr := readSlotMetadata(session.Client, slot)
-	if metaErr != nil && !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
-		return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
+	if metaErr != nil {
+		if _, direct := piv.CommandResponseStatus(metaErr); !direct || !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
+			return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
+		}
 	}
-	if (mode == applyKeyPublicCleanup || mode == applyEmptyKeyDeletion) && !isNotFound(metaErr) {
+	if requireAbsent && !isNotFound(metaErr) {
 		return keyDeletion{}, adapters.ErrKeyDeletionPlanChanged
 	}
-	legacyProbe := isMetadataUnsupported(metaErr) && mode == applyKeyDeletionWithLegacyFallback
+	legacyProbe := isMetadataUnsupported(metaErr) && legacyDirect
 	inspection, err := a.inspectSlot(session, slot, metadata, metaErr)
 	if err != nil {
 		return keyDeletion{}, err
+	}
+	for _, readErr := range []error{inspection.standardReadError, inspection.standaloneReadError} {
+		if _, direct := piv.CommandResponseStatus(readErr); readErr != nil && !direct {
+			return keyDeletion{}, readErr
+		}
 	}
 	d := inspection.description
 	standard := inspection.standard
@@ -464,107 +475,59 @@ func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, m
 		// the recognized remnants, without probing MOVE KEY.
 		return deletion, nil
 	}
-	supported, version, err := a.preflightKeyDeletion(session, slot, mode == applyKeyDeletionWithLegacyFallback)
-	if (mode == previewKeyReplacementDeletion || mode == applyKeyReplacementDeletion) && version != "" && errors.Is(err, ErrKeyDeletionUnsupported) {
-		replacement, err := a.inspectReplacementDeletion(session, slot, version, metadata, metaErr, inspection, deletion.clearStandard)
+	deletion.move = true
+	if allowReplacement {
+		replacement, err := planReplacementDeletion(session, slot, metadata, metaErr, inspection, deletion)
 		if err != nil {
 			return keyDeletion{}, err
 		}
 		deletion.replacement = &replacement
-		return deletion, nil
-	}
-	if err != nil {
-		return keyDeletion{}, err
+		deletion.move = !replacement.resume
 	}
 	if legacyProbe {
-		// Keep the historical direct DeleteKey probe when both the firmware
-		// version and the slot are unobservable. Ambiguous read failures
-		// have already stopped the operation.
-		deletion.privateState = adapters.SlotStateUnknown
+		// Preserve the direct DeleteKey cleanup when the applet cannot
+		// report its metadata or standard object through GET DATA.
 		deletion.clearStandard = true
-	} else if d.KeyState != adapters.SlotStatePresent && !supported {
-		return keyDeletion{}, fmt.Errorf("yubikey: slot %s: %w", slot, adapters.ErrKeyDeletionStateUnknown)
 	}
-	deletion.move = true
 	return deletion, nil
 }
 
-func (a *Adapter) preflightKeyDeletion(session *adapters.Session, slot piv.Slot, preferOTP bool) (bool, string, error) {
-	// A PIV-version response is sufficient to distinguish known-offered
-	// native support from older applets. Keep the historical OTP-first
-	// check for direct DeleteKey callers.
-	if !preferOTP {
-		version, err := readVersion(session.Client)
-		if err == nil || !deletionVersionUnavailable(err) {
-			supported, err := keyDeletionVersionSupport(slot, version, "PIV applet version", err)
-			return supported, version, err
-		}
-	}
-	version, err := a.OTPStatusVersion(session)
-	if err == nil || errors.Is(err, ErrPIVRestore) || !deletionVersionUnavailable(err) {
-		supported, err := keyDeletionVersionSupport(slot, version, "OTP status", err)
-		return supported, "", err
-	}
-	if preferOTP {
-		version, err := readVersion(session.Client)
-		if err == nil || !deletionVersionUnavailable(err) {
-			supported, err := keyDeletionVersionSupport(slot, version, "PIV applet version", err)
-			return supported, version, err
-		}
-	}
-	return false, "", nil
-}
-
-func deletionVersionUnavailable(err error) bool {
-	return isMetadataUnsupported(err) || isNotFound(err)
-}
-
-func keyDeletionVersionSupport(slot piv.Slot, version, source string, err error) (bool, error) {
-	if err != nil {
-		return false, fmt.Errorf("delete YubiKey key from slot %s: read %s: %w", slot, source, err)
-	}
-	supported, err := supportsDeleteKeyVersion(version)
-	if errors.Is(err, ErrCapabilityUnknown) {
-		// On preview firmware, the MOVE KEY command remains authoritative
-		// when slot metadata establishes that a private key is present.
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
-	}
-	if !supported {
-		return false, fmt.Errorf("delete YubiKey key from slot %s (%s %s): %w", slot, source, version, ErrKeyDeletionUnsupported)
-	}
-	return true, nil
-}
-
-func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, deletion keyDeletion) error {
+func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, deletion keyDeletion) (adapters.KeyDeletionResult, error) {
 	if err := session.AuthenticateManagementKey(a); err != nil {
-		return fmt.Errorf("authenticate management key: %w", err)
+		return adapters.KeyDeletionResult{}, fmt.Errorf("authenticate management key: %w", err)
 	}
 	if deletion.move {
-		if err := a.moveKeyForDeletion(session, slot); err != nil {
-			return err
+		unsupported, err := a.moveKeyForDeletion(session, slot)
+		if unsupported && deletion.replacement != nil {
+			if deletion.replacement.lacksMetadataPublicKey() {
+				return adapters.KeyDeletionResult{}, fmt.Errorf("slot %s metadata omitted its public key required for replacement: %w", slot, err)
+			}
+			return applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
 		}
+		if err != nil {
+			return adapters.KeyDeletionResult{}, err
+		}
+	} else if deletion.replacement != nil {
+		return applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
 	}
 	wrote := deletion.move
 	if deletion.clearStandard {
 		session.Observe(adapters.LogLevelDebug, a, "delete-key", "clearing slot object for %s", slot)
 		if err := session.Client.DeleteCertificate(slot); err != nil {
-			return publicWriteError(slot, "delete key", "clear slot object", wrote, deletion.move, err)
+			return adapters.KeyDeletionResult{}, publicWriteError(slot, "delete key", "clear slot object", wrote, deletion.move, err)
 		}
 		wrote = true
 	}
 	if deletion.clearStandalone {
 		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return publicWriteError(slot, "delete key", "clear standalone public key", wrote, deletion.move, err)
+			return adapters.KeyDeletionResult{}, publicWriteError(slot, "delete key", "clear standalone public key", wrote, deletion.move, err)
 		}
 	}
 	session.Observe(adapters.LogLevelInfo, a, "delete-key", "completed YubiKey key deletion for %s", slot)
-	return nil
+	return deletion.result(), nil
 }
 
-func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) error {
+func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (unsupported bool, err error) {
 	session.Observe(adapters.LogLevelDebug, a, "delete-key", "issuing YubiKey MOVE KEY delete command for %s", slot)
 	cmd := &iso7816.Command{
 		Cla: 0x00,
@@ -573,24 +536,25 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) e
 		P2:  byte(slot),
 		Le:  -1,
 	}
-	resp, err := session.Client.Execute(cmd)
-	if err != nil {
-		return mutationError(slot, "delete key", "delete command", true, err)
+	_, err = session.Client.ExecuteChecked(cmd)
+	if err == nil {
+		return false, nil
 	}
-	if err := resp.Err(); err != nil {
-		if iso7816.IsStatus(err, iso7816.SwInsNotSupported) {
-			session.Observe(adapters.LogLevelInfo, a, "delete-key", "token rejected MOVE KEY")
-			if version, versionErr := readVersion(session.Client); versionErr == nil {
-				return fmt.Errorf("delete YubiKey key from slot %s (PIV applet version %s): %w", slot, version, ErrKeyDeletionUnsupported)
-			}
-			return fmt.Errorf("delete YubiKey key from slot %s: %w", slot, ErrKeyDeletionUnsupported)
-		}
-		if internalutil.CardWriteMayHaveChanged(err) {
-			return mutationError(slot, "delete key", "delete command", true, err)
-		}
-		return fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
+	status, _ := piv.CommandResponseStatus(err)
+	if status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported {
+		session.Observe(adapters.LogLevelInfo, a, "delete-key", "token rejected MOVE KEY as unsupported")
+		return true, fmt.Errorf("delete YubiKey key from slot %s: %w: %w", slot, ErrKeyDeletionUnsupported, err)
 	}
-	return nil
+	if deletionCommandMayHaveChanged(err) {
+		return false, mutationError(slot, "delete key", "delete command", true, err)
+	}
+	return false, fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
+}
+
+func deletionCommandMayHaveChanged(err error) bool {
+	status, direct := piv.CommandResponseStatus(err)
+	// An unhandled applet exception can occur after a command has changed the key.
+	return !direct || status == iso7816.SwUnknown || internalutil.CardWriteMayHaveChanged(err)
 }
 
 var (

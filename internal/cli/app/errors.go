@@ -139,7 +139,7 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 		return UnsupportedError(err.Error(), "use --allow-replacement to permit replacement on eligible YubiKey slots", err)
 	}
 	if errors.Is(err, yubikey.ErrKeyReplacementStorageUnavailable) {
-		return UnsupportedError(err.Error(), "replacement requires a writable standalone slot object to prevent unsafe retries", err)
+		return UnsupportedError(err.Error(), "this slot needs a writable standalone object for the replacement key fingerprint", err)
 	}
 	if errors.Is(err, yubikey.ErrKeyReplacementRequiresInspection) {
 		return RefusedError(err.Error(), "inspect the slot before explicitly reprovisioning it", err)

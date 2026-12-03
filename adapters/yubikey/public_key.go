@@ -110,55 +110,21 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	if owned || qualifyFallback && tag != 0 && !marked {
 		standaloneData = iso7816.EncodeTLV(0x53, nil)
 	}
-	preparation := keyReplacementPreparation{
-		standaloneData: standaloneData, clearStandard: true, allowLegacyStorage: !owned,
-	}
-	return a.startKeyReplacement(session, slot, operation, storage, preparation)
-}
-
-type keyReplacementPreparation struct {
-	standaloneData     []byte
-	clearStandard      bool
-	allowLegacyStorage bool
-	verifyMarker       bool
-}
-
-func (a *Adapter) startKeyReplacement(session *adapters.Session, slot piv.Slot, operation string, storage replacementPublicStorage, preparation keyReplacementPreparation) (replacementPublicStorage, error) {
 	if err := session.AuthenticateManagementKey(a); err != nil {
 		return storage, fmt.Errorf("authenticate management key: %w", err)
 	}
-	// Invalidate old public evidence before the private command. Preserve
-	// any existing replacement marker on normal reprovisioning until the
-	// new key is confirmed. Deletion by replacement first writes its intent.
-	if preparation.standaloneData != nil {
-		if err := session.Client.PutData(storage.tag, preparation.standaloneData); err != nil {
-			if preparation.verifyMarker && (isNotFound(err) || isStandaloneUnsupported(err)) {
-				return storage, fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, err)
-			}
-			if !preparation.allowLegacyStorage || !legacyStorage(session.Client, err) {
+	// Invalidate old public evidence before normal key replacement. Any
+	// retained replacement marker is cleared after the new key is confirmed.
+	if standaloneData != nil {
+		if err := session.Client.PutData(storage.tag, standaloneData); err != nil {
+			if owned || !legacyStorage(session.Client, err) {
 				return storage, mutationError(slot, operation, "qualify and clear public storage", false, err)
 			}
 			storage.tag = 0
 		}
-		if preparation.verifyMarker {
-			if err := verifyReplacementStorage(session.Client, storage.tag, preparation.standaloneData); err != nil {
-				return storage, mutationError(slot, operation, "verify replacement intent", false, err)
-			}
-		}
 	}
-	if preparation.clearStandard {
-		if err := session.Client.DeleteCertificate(slot); err != nil {
-			return storage, mutationError(slot, operation, "clear previous certificate", false, err)
-		}
-		if preparation.verifyMarker {
-			empty, err := inspectReplacementStandard(session.Client, slot)
-			if err != nil {
-				return storage, mutationError(slot, operation, "verify previous certificate and public data were cleared", false, err)
-			}
-			if !empty {
-				return storage, mutationError(slot, operation, "verify previous certificate and public data were cleared", false, errors.New("standard slot object still contains public data"))
-			}
-		}
+	if err := session.Client.DeleteCertificate(slot); err != nil {
+		return storage, mutationError(slot, operation, "clear previous certificate", false, err)
 	}
 	return storage, nil
 }
