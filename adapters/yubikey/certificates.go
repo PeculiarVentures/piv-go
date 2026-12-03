@@ -366,12 +366,18 @@ func (w *certificateWrite) encodePreservedKey() error {
 	return err
 }
 
-func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag uint, allowLegacy bool, certData []byte) error {
+func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag uint, allowLegacy bool, certData []byte) (mutationErr error) {
 	operation := "remove certificate"
 	if certData != nil {
 		operation = "install certificate"
 	}
-	var wrote bool
+	var wrote, certificateWriteAttempted bool
+	defer func() {
+		var partial *adapters.SlotMutationError
+		if certificateWriteAttempted && errors.As(mutationErr, &partial) {
+			partial.CertificateWriteAttempted = true
+		}
+	}()
 	if w.preserveData != nil {
 		if err := client.PutData(standaloneTag, w.preserveData); err != nil {
 			if certData != nil && (isNotFound(err) || isStandaloneUnsupported(err)) {
@@ -401,6 +407,7 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 		return nil
 	}
 	if certData != nil {
+		certificateWriteAttempted = true
 		if err := client.PutCertificate(slot, certData); err != nil {
 			return publicWriteError(slot, operation, adapters.StageWriteCertificate, wrote, false, err)
 		}

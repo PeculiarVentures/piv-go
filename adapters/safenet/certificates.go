@@ -231,25 +231,27 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		}
 		var wrote, certificateWriteAttempted bool
 		defer func() {
-			if partial, ok := mutationErr.(*adapters.SlotMutationError); ok {
-				partial.CertificateWriteAttempted = certificateWriteAttempted
+			var partial *adapters.SlotMutationError
+			if certificateWriteAttempted && errors.As(mutationErr, &partial) {
+				partial.CertificateWriteAttempted = true
 			}
 		}()
 		write := func(tag uint, object []byte, stage string) error {
-			if stage == adapters.StageWriteCertificate {
-				certificateWriteAttempted = true
-			}
 			if err := scoped.Client.PutData(tag, object); err != nil {
 				return safeNetWriteError(slot, operation, stage, wrote, err)
 			}
 			wrote = true
 			return nil
 		}
+		writeStandardObject := func() error {
+			certificateWriteAttempted = certData != nil
+			return write(inspection.standardTag, standardObject, standardStage)
+		}
 		// Install the certificate before clearing any certificate-derived copy.
 		// Move standard templates to the mirror before replacing them.
 		standardFirst := certData != nil && inspection.standard.PublicKeySource != adapters.PublicKeySourceStoredTemplate
 		if writeStandard && standardFirst {
-			if err := write(inspection.standardTag, standardObject, standardStage); err != nil {
+			if err := writeStandardObject(); err != nil {
 				return err
 			}
 		}
@@ -304,7 +306,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			}
 		}
 		if writeStandard && !standardFirst {
-			if err := write(inspection.standardTag, standardObject, standardStage); err != nil {
+			if err := writeStandardObject(); err != nil {
 				return err
 			}
 		}
