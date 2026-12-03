@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"os"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -103,6 +104,34 @@ func TestInvalidCertificatePayloadRequiresRecognizedObject(t *testing.T) {
 				t.Fatalf("state=%s, invalid payload=%t, error=%v", d.CertState, d.InvalidCertificatePayload, d.CertError)
 			}
 		})
+	}
+}
+
+func TestDescribeInstalledCertificateWithOutOfProfileKeyUsage(t *testing.T) {
+	der, err := os.ReadFile("../../piv/testdata/key-agreement-x25519.der")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKey, err := piv.CertificatePublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agreement := []byte{0x03, 0x02, 0x03, 0x08}
+	if bytes.Count(der, agreement) != 1 {
+		t.Fatal("fixture must have one keyAgreement encoding")
+	}
+	encipherment := []byte{0x03, 0x02, 0x05, 0x20}
+	legacyDER := bytes.Replace(der, agreement, encipherment, 1)
+	d := DescribeDataObject(certificateObject(legacyDER, 0), nil)
+	if d.CertState != adapters.SlotStatePresent || d.InvalidCertificatePayload || !bytes.Equal(d.CertDER, legacyDER) {
+		t.Fatalf("installed certificate state=%s, invalid payload=%t, error=%v", d.CertState, d.InvalidCertificatePayload, d.CertError)
+	}
+	key, err := ResolvedPublicKey(d)
+	if err != nil || !piv.PublicKeysEqual(key, wantKey) {
+		t.Fatalf("installed certificate public key was not recovered: %v", err)
+	}
+	if _, err := adapters.ParseCertificateImportKey(legacyDER); !errors.Is(err, adapters.ErrInvalidCertificate) {
+		t.Fatalf("import of out-of-profile certificate returned %v", err)
 	}
 }
 

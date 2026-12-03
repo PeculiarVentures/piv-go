@@ -12,6 +12,8 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+var oidKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 15}
+
 var (
 	// ErrCertificateKeyUnavailable reports that the slot has no usable public key evidence.
 	ErrCertificateKeyUnavailable = fmt.Errorf("certificate import requires an available slot public key: %w", piv.ErrPublicKeyNotFound)
@@ -113,8 +115,49 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 		}
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
 	}
-	if _, err := piv.PublicKeyAlgorithm(key); err != nil {
+	algorithm, err := piv.PublicKeyAlgorithm(key)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCertificateKeyUnsupported, err)
 	}
+	if err := validateCertificateImportKeyUsage(cert, algorithm); err != nil {
+		return nil, err
+	}
 	return key, nil
+}
+
+// Enforce the RFC 8410, RFC 9881 and RFC 9935 key usages when installing a
+// certificate. Slot inspection can still extract keys from older certificates.
+func validateCertificateImportKeyUsage(cert *x509.Certificate, algorithm byte) error {
+	if algorithm != piv.AlgX25519 && !piv.IsMLDSAAlgorithm(algorithm) && !piv.IsMLKEMAlgorithm(algorithm) {
+		return nil
+	}
+	for _, extension := range cert.Extensions {
+		if !extension.Id.Equal(oidKeyUsage) {
+			continue
+		}
+		var bits asn1.BitString
+		rest, err := asn1.Unmarshal(extension.Value, &bits)
+		if err != nil || len(rest) != 0 || bits.BitLength == 0 || bits.BitLength > 9 || bits.At(bits.BitLength-1) == 0 {
+			return fmt.Errorf("%w: malformed keyUsage extension", ErrInvalidCertificate)
+		}
+		usage := cert.KeyUsage
+		switch {
+		case algorithm == piv.AlgX25519:
+			switch usage {
+			case x509.KeyUsageKeyAgreement, x509.KeyUsageKeyAgreement | x509.KeyUsageEncipherOnly, x509.KeyUsageKeyAgreement | x509.KeyUsageDecipherOnly:
+			default:
+				return fmt.Errorf("%w: invalid X25519 keyUsage, expected keyAgreement with at most one direction bit", ErrInvalidCertificate)
+			}
+		case piv.IsMLDSAAlgorithm(algorithm):
+			const signingUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageContentCommitment | x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+			if usage == 0 || usage&^signingUsage != 0 {
+				return fmt.Errorf("%w: invalid ML-DSA keyUsage, expected signing usage", ErrInvalidCertificate)
+			}
+		default:
+			if usage != x509.KeyUsageKeyEncipherment {
+				return fmt.Errorf("%w: invalid ML-KEM keyUsage, expected keyEncipherment", ErrInvalidCertificate)
+			}
+		}
+	}
+	return nil
 }

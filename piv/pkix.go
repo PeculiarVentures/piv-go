@@ -12,10 +12,7 @@ import (
 	"fmt"
 )
 
-var (
-	oidX25519   = asn1.ObjectIdentifier{1, 3, 101, 110}
-	oidKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 15}
-)
+var oidX25519 = asn1.ObjectIdentifier{1, 3, 101, 110}
 
 type subjectPublicKeyInfo struct {
 	Algorithm pkix.AlgorithmIdentifier
@@ -95,9 +92,8 @@ func MarshalPKIXPublicKey(key crypto.PublicKey) ([]byte, error) {
 	}
 }
 
-// CertificateSubjectPublicKey extracts the key from a parsed certificate and
-// validates the key usage of X25519, ML-DSA, and ML-KEM when present.
-// It does not verify the certificate signature or trust chain.
+// CertificateSubjectPublicKey extracts the key from a parsed certificate.
+// X25519, ML-DSA and ML-KEM use OpaquePublicKey for PIV slot comparisons.
 func CertificateSubjectPublicKey(cert *x509.Certificate) (crypto.PublicKey, error) {
 	if cert == nil {
 		return nil, fmt.Errorf("piv: certificate is required")
@@ -106,40 +102,8 @@ func CertificateSubjectPublicKey(cert *x509.Certificate) (crypto.PublicKey, erro
 	if err != nil {
 		return nil, err
 	}
-	algorithm, _ := PublicKeyAlgorithm(key)
-	if algorithm != AlgX25519 && !IsMLDSAAlgorithm(algorithm) && !IsMLKEMAlgorithm(algorithm) {
-		return key, nil
-	}
-	for _, extension := range cert.Extensions {
-		if !extension.Id.Equal(oidKeyUsage) {
-			continue
-		}
-		var bits asn1.BitString
-		rest, err := asn1.Unmarshal(extension.Value, &bits)
-		if err != nil || len(rest) != 0 || bits.BitLength == 0 || bits.BitLength > 9 || bits.At(bits.BitLength-1) == 0 {
-			return nil, fmt.Errorf("piv: malformed keyUsage extension")
-		}
-		usage := cert.KeyUsage
-		switch {
-		case algorithm == AlgX25519:
-			switch usage {
-			case x509.KeyUsageKeyAgreement, x509.KeyUsageKeyAgreement | x509.KeyUsageEncipherOnly, x509.KeyUsageKeyAgreement | x509.KeyUsageDecipherOnly:
-			default:
-				return nil, fmt.Errorf("piv: invalid X25519 keyUsage, expected keyAgreement with at most one direction bit")
-			}
-		case IsMLDSAAlgorithm(algorithm):
-			const signingUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageContentCommitment | x509.KeyUsageCertSign | x509.KeyUsageCRLSign
-			if usage == 0 || usage&^signingUsage != 0 {
-				return nil, fmt.Errorf("piv: invalid ML-DSA keyUsage, expected signing usage")
-			}
-		default:
-			if usage != x509.KeyUsageKeyEncipherment {
-				return nil, fmt.Errorf("piv: invalid ML-KEM keyUsage, expected keyEncipherment")
-			}
-		}
-	}
-	if public, ok := key.(*ecdh.PublicKey); ok && algorithm == AlgX25519 {
-		return &OpaquePublicKey{Algorithm: algorithm, Raw: public.Bytes()}, nil
+	if public, ok := key.(*ecdh.PublicKey); ok && public.Curve() == ecdh.X25519() {
+		return &OpaquePublicKey{Algorithm: AlgX25519, Raw: public.Bytes()}, nil
 	}
 	return key, nil
 }

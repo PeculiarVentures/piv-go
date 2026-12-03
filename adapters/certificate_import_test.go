@@ -174,7 +174,8 @@ func TestCertificateImportAllowsClassicalIssuerForMLDSASubject(t *testing.T) {
 func TestCertificateImportValidatesMLDSAKeyUsage(t *testing.T) {
 	issuer := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	size, _ := piv.MLDSAPublicKeyLength(piv.AlgMLDSA44)
-	spki, err := piv.MarshalPKIXPublicKey(&piv.OpaquePublicKey{Algorithm: piv.AlgMLDSA44, Raw: make([]byte, size)})
+	subjectKey := &piv.OpaquePublicKey{Algorithm: piv.AlgMLDSA44, Raw: make([]byte, size)}
+	spki, err := piv.MarshalPKIXPublicKey(subjectKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +187,7 @@ func TestCertificateImportValidatesMLDSAKeyUsage(t *testing.T) {
 		{name: "signing", usage: x509.KeyUsageDigitalSignature, valid: true},
 		{name: "encipherment", usage: x509.KeyUsageKeyEncipherment},
 		{name: "signing and agreement", usage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyAgreement},
+		{name: "signing and encipherment", usage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			template := &x509.Certificate{SerialNumber: big.NewInt(1), KeyUsage: tc.usage}
@@ -201,6 +203,10 @@ func TestCertificateImportValidatesMLDSAKeyUsage(t *testing.T) {
 			_, err = ParseCertificateImportKey(der)
 			if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrInvalidCertificate) {
 				t.Fatalf("ParseCertificateImportKey() = %v", err)
+			}
+			read, key, err := piv.ParseCertificateWithPublicKey(der)
+			if err != nil || read == nil || read.KeyUsage != tc.usage || !piv.PublicKeysEqual(key, subjectKey) {
+				t.Fatalf("installed certificate could not be read with its original public key: %v", err)
 			}
 		})
 	}
