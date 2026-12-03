@@ -30,8 +30,8 @@ type CertImportRequest struct {
 	Global GlobalOptions
 	Slot   piv.Slot
 	Path   string
-	// Raw enables the supported ML-DSA certificate profiles. All imports
-	// validate the certificate subject key against slot evidence.
+	// Raw is retained for compatibility. All imports validate the certificate
+	// subject key against slot evidence.
 	Raw bool
 	// TrustInstalledCertificateKey enables the YubiKey certificate-only fallback.
 	TrustInstalledCertificateKey bool
@@ -191,7 +191,6 @@ func NewMutationService(targets *TargetResolver, planner *OperationPlanner, inpu
 }
 
 // CertImport installs a certificate whose subject key matches the slot key.
-// Pass Raw to opt into the supported ML-DSA certificate profiles.
 func (s *MutationService) CertImport(ctx context.Context, request CertImportRequest) (response Response, err error) {
 	if err := rejectAttestationSlot(request.Slot); err != nil {
 		return Response{}, err
@@ -207,10 +206,6 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 	certKey, err := adapters.ParseCertificateImportKey(certData)
 	if err != nil {
 		return Response{}, err
-	}
-	algorithm, _ := piv.PublicKeyAlgorithm(certKey)
-	if !request.Raw && piv.IsMLDSAAlgorithm(algorithm) {
-		return Response{}, postQuantumCertificateRequiresRaw()
 	}
 	target, err := s.targets.Resolve(ctx, request.Global)
 	if err != nil {
@@ -292,13 +287,6 @@ func certificateImportNeeded(runtime *adapters.Runtime, slot piv.Slot, der []byt
 	if description.PublicKeySource == adapters.PublicKeySourceStoredTemplate && description.StoredTemplateKey != nil {
 		description.PublicKey = description.StoredTemplateKey
 	}
-	algorithm, _ := piv.PublicKeyAlgorithm(description.PublicKey)
-	switch {
-	case algorithm == piv.AlgX25519:
-		return false, fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w", adapters.ErrCertificateKeyUnsupported)
-	case piv.IsMLKEMAlgorithm(algorithm):
-		return false, fmt.Errorf("certificate import for algorithm %s: %w", adapters.NormalizeKeyAlgorithm(algorithm), adapters.ErrCertificateKeyUnsupported)
-	}
 	if err := description.ValidateCertificateKey(key); err != nil {
 		return false, err
 	}
@@ -309,10 +297,6 @@ func certificateImportNeeded(runtime *adapters.Runtime, slot piv.Slot, der []byt
 		return false, adapters.ErrCertificateKeyStorageUnavailable
 	}
 	return true, nil
-}
-
-func postQuantumCertificateRequiresRaw() error {
-	return UnsupportedError("post-quantum certificate requires --raw-cert", "rerun with --raw-cert to validate the ML-DSA subject key")
 }
 
 // CertDelete deletes a certificate from a slot.
@@ -468,27 +452,20 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 	return response, err
 }
 
-// KeyImport imports a private key into a slot. RSA-1024/2048/3072/4096,
-// ECCP-256/384, Ed25519, X25519, and ML-KEM-512/768/1024 are implemented;
-// Ed25519/X25519 accept PKCS #8 or a raw 32-byte seed (binary, hex, or
-// base64) via --in, while ML-KEM accepts the raw 64-byte seed (binary, hex,
-// or base64) via --in (512 derives via circl, 768/1024 via the standard
-// library). ML-DSA has no import APDU and gap-rejects without sending a
-// command.
+// KeyImport imports a private key using the selected adapter. The input
+// format and key type are validated before a slot is modified.
 func (s *MutationService) KeyImport(ctx context.Context, request KeyImportRequest) (response Response, err error) {
 	if err := rejectAttestationSlot(request.Slot); err != nil {
 		return Response{}, err
-	}
-	if piv.IsMLDSAAlgorithm(request.Algorithm) {
-		return Response{}, UnsupportedError(fmt.Sprintf("key import for algorithm %s is not supported by this release", request.AlgorithmName), "use rsa, ecdsa, ed25519, x25519, or ml-kem; ml-dsa has no import flow")
 	}
 	switch request.Algorithm {
 	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096,
 		piv.AlgECCP256, piv.AlgECCP384,
 		piv.AlgEd25519, piv.AlgX25519,
+		piv.AlgMLDSA44, piv.AlgMLDSA65, piv.AlgMLDSA87,
 		piv.AlgMLKEM512, piv.AlgMLKEM768, piv.AlgMLKEM1024:
 	default:
-		return Response{}, UsageError(fmt.Sprintf("unsupported import algorithm %q", request.AlgorithmName), "use p256, p384, rsa1024, rsa2048, rsa3072, rsa4096, ed25519, x25519, mlkem512, mlkem768, or mlkem1024")
+		return Response{}, UsageError(fmt.Sprintf("unsupported import algorithm %q", request.AlgorithmName), "use p256, p384, rsa1024, rsa2048, rsa3072, rsa4096, ed25519, x25519, mldsa44, mldsa65, mldsa87, mlkem512, mlkem768, or mlkem1024")
 	}
 	resolver := s.resolver(request.Global)
 	target, err := s.targets.Resolve(ctx, request.Global)
@@ -630,36 +607,14 @@ func checkImportKeyMatch(algorithm byte, privateKey crypto.PrivateKey) error {
 		default:
 			return UsageError(fmt.Sprintf("import key type mismatch: x25519 requires an X25519 private key, got %T", privateKey), "provide an X25519 private key for --alg x25519")
 		}
-	case piv.AlgMLKEM512, piv.AlgMLKEM768, piv.AlgMLKEM1024:
-		switch key := privateKey.(type) {
-		case *piv.OpaquePrivateKey:
-			if key == nil || len(key.Raw) != piv.MLKEMSeedLength {
-				return UsageError(fmt.Sprintf("import key type mismatch: %s requires a %d-byte seed, got %d bytes", AlgorithmName(algorithm), piv.MLKEMSeedLength, opaqueRawLength(key)), fmt.Sprintf("provide a raw %d-byte seed (binary, hex, or base64) for --alg %s", piv.MLKEMSeedLength, AlgorithmName(algorithm)))
-			}
-			return nil
-		case piv.OpaquePrivateKey:
-			if len(key.Raw) != piv.MLKEMSeedLength {
-				return UsageError(fmt.Sprintf("import key type mismatch: %s requires a %d-byte seed, got %d bytes", AlgorithmName(algorithm), piv.MLKEMSeedLength, len(key.Raw)), fmt.Sprintf("provide a raw %d-byte seed (binary, hex, or base64) for --alg %s", piv.MLKEMSeedLength, AlgorithmName(algorithm)))
-			}
-			return nil
-		case []byte:
-			if len(key) != piv.MLKEMSeedLength {
-				return UsageError(fmt.Sprintf("import key type mismatch: %s requires a %d-byte seed, got %d bytes", AlgorithmName(algorithm), piv.MLKEMSeedLength, len(key)), fmt.Sprintf("provide a raw %d-byte seed (binary, hex, or base64) for --alg %s", piv.MLKEMSeedLength, AlgorithmName(algorithm)))
-			}
-			return nil
-		default:
-			return UsageError(fmt.Sprintf("import key type mismatch: %s requires an ML-KEM seed, got %T", AlgorithmName(algorithm), privateKey), fmt.Sprintf("provide a raw %d-byte seed (binary, hex, or base64) for --alg %s", piv.MLKEMSeedLength, AlgorithmName(algorithm)))
+	case piv.AlgMLDSA44, piv.AlgMLDSA65, piv.AlgMLDSA87, piv.AlgMLKEM512, piv.AlgMLKEM768, piv.AlgMLKEM1024:
+		if err := piv.ValidateKeyImport(algorithm, privateKey, piv.PinPolicyDefault, piv.TouchPolicyDefault); err != nil {
+			return UsageError(err.Error(), fmt.Sprintf("provide a seed-bearing PKCS #8 key or a raw seed for --alg %s", AlgorithmName(algorithm)))
 		}
+		return nil
 	default:
-		return UsageError("unsupported import algorithm", "use p256, p384, rsa1024, rsa2048, rsa3072, rsa4096, ed25519, x25519, mlkem512, mlkem768, or mlkem1024")
+		return UsageError("unsupported import algorithm", "use p256, p384, rsa1024, rsa2048, rsa3072, rsa4096, ed25519, x25519, mldsa44, mldsa65, mldsa87, mlkem512, mlkem768, or mlkem1024")
 	}
-}
-
-func opaqueRawLength(key *piv.OpaquePrivateKey) int {
-	if key == nil {
-		return 0
-	}
-	return len(key.Raw)
 }
 
 // KeyDelete deletes a slot key.

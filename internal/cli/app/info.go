@@ -288,11 +288,8 @@ func (s *InfoService) CertExport(ctx context.Context, request ExportRequest) (re
 	return response, nil
 }
 
-// KeyPublic exports a public key in PEM or DER format. Ed25519 opaque keys
-// encode as standard PEM/DER through the standard library. All other opaque
-// keys (X25519, ML-DSA/ML-KEM, ambiguous) keep the PEM/DER gap and must be
-// exported with --format raw, base64, or hex, which renders the raw key
-// bytes via EncodeBinary.
+// KeyPublic exports a public key in PEM or DER format. Opaque keys also
+// support raw, base64, and hex output.
 func (s *InfoService) KeyPublic(ctx context.Context, request ExportRequest) (response Response, err error) {
 	target, err := s.targets.Resolve(ctx, request.Global)
 	if err != nil {

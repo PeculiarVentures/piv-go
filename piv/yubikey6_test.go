@@ -159,14 +159,11 @@ func TestParseGeneratedPublicKeyRSA3072(t *testing.T) {
 	}
 }
 
-func TestClient_YubiKey6GapRejectedWithoutAPDU(t *testing.T) {
-	// pqc-v1 matrix GAP/REJECT paths: no APDU must be sent.
-	// Generate gap: none (ML-KEM generates on-card). Import gap: ML-DSA
-	// only. Sign reject: X25519 (use ECDH) + ML-KEM (no sign flow).
+func TestClient_YubiKey6InvalidOperationsSendNoAPDU(t *testing.T) {
 	for _, algorithm := range []byte{AlgMLDSA44, AlgMLDSA65, AlgMLDSA87} {
 		mock := emulator.NewCard()
-		if err := NewClient(mock).ImportKey(SlotSignature, algorithm, "not-a-key", PinPolicyDefault, TouchPolicyDefault); err == nil || !strings.Contains(err.Error(), "not supported") {
-			t.Fatalf("import 0x%02X: expected not-supported error, got %v", algorithm, err)
+		if err := NewClient(mock).ImportKey(SlotSignature, algorithm, "not-a-key", PinPolicyDefault, TouchPolicyDefault); err == nil || !strings.Contains(err.Error(), "private key type") {
+			t.Fatalf("import 0x%02X: expected invalid key error, got %v", algorithm, err)
 		}
 		if len(mock.TransmittedCommands) != 0 {
 			t.Fatalf("import 0x%02X: no APDU must be sent on rejection, got %d commands", algorithm, len(mock.TransmittedCommands))

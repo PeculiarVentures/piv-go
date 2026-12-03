@@ -234,15 +234,21 @@ func TestKeyGenerateMLKEM768(t *testing.T) {
 	}
 }
 
-func TestKeyImportMLDSAGapNoAPDU(t *testing.T) {
+func TestKeyImportMLDSAInvalidInputDoesNotMutate(t *testing.T) {
 	card := emulator.NewCard()
 	service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
 	_, err := service.KeyImport(context.Background(), KeyImportRequest{Slot: piv.SlotSignature, Algorithm: piv.AlgMLDSA65, AlgorithmName: "mldsa65", Path: "/nonexistent"})
-	if err == nil || !strings.Contains(err.Error(), "not supported") {
-		t.Fatalf("expected not-supported gap, got %v", err)
+	if err == nil || hasAPDU(card, piv.InsImportKey) || hasAPDU(card, 0xDB) {
+		t.Fatalf("expected invalid input without mutation, got %v", err)
 	}
-	if len(card.TransmittedCommands) != 0 {
-		t.Fatalf("gap must send no APDU, got %d", len(card.TransmittedCommands))
+}
+
+func TestParsePQPrivateKeyPreservesBinarySeedWithPEMPrefix(t *testing.T) {
+	seed := make([]byte, piv.MLKEMSeedLength)
+	copy(seed, "-----BEGIN ")
+	key, err := ParsePrivateKeyForAlgorithm(seed, piv.AlgMLKEM768)
+	if err != nil || !bytes.Equal(key.(*piv.OpaquePrivateKey).Raw, seed) {
+		t.Fatalf("binary seed did not round-trip: %v", err)
 	}
 }
 
@@ -557,7 +563,7 @@ func TestKeyImportEd25519RawSeed(t *testing.T) {
 	}
 }
 
-func TestCertImportMLKEMRejects(t *testing.T) {
+func TestCertImportMLKEMRejectsDifferentAlgorithm(t *testing.T) {
 	ek := bytes.Repeat([]byte{0x47}, 1184)
 	card := emulator.NewCard()
 	stubSelect(card)
@@ -568,15 +574,15 @@ func TestCertImportMLKEMRejects(t *testing.T) {
 	}
 	service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
 	_, err := service.CertImport(context.Background(), CertImportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotKeyManagement, Path: path})
-	if !errors.Is(err, adapters.ErrCertificateKeyUnsupported) {
-		t.Fatalf("expected not-supported error, got %v", err)
+	if !errors.Is(err, adapters.ErrCertificateKeyMismatch) {
+		t.Fatalf("expected key mismatch, got %v", err)
 	}
 	if hasAPDU(card, 0xDB) {
 		t.Fatal("rejected ML-KEM cert import must not send PUT DATA")
 	}
 }
 
-func TestCertImportX25519Rejects(t *testing.T) {
+func TestCertImportX25519RejectsDifferentAlgorithm(t *testing.T) {
 	raw := bytes.Repeat([]byte{0xA5}, 32)
 	card := emulator.NewCard()
 	stubSelect(card)
@@ -587,15 +593,15 @@ func TestCertImportX25519Rejects(t *testing.T) {
 	}
 	service := NewMutationService(newPQCResolver(card, ""), nil, bytes.NewReader(nil), &bytes.Buffer{})
 	_, err := service.CertImport(context.Background(), CertImportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotKeyManagement, Path: path})
-	if err == nil || !strings.Contains(err.Error(), "no X.509 profile") {
-		t.Fatalf("expected no-X.509-profile error, got %v", err)
+	if !errors.Is(err, adapters.ErrCertificateKeyMismatch) {
+		t.Fatalf("expected key mismatch, got %v", err)
 	}
 	if hasAPDU(card, 0xDB) {
 		t.Fatal("rejected X25519 cert import must not send PUT DATA")
 	}
 }
 
-func TestCertImportMLDSARawGate(t *testing.T) {
+func TestCertImportMLDSAWithAndWithoutRaw(t *testing.T) {
 	const algorithm = piv.AlgMLDSA44
 	size, _ := piv.MLDSAPublicKeyLength(algorithm)
 	public := &piv.OpaquePublicKey{Algorithm: algorithm, Raw: bytes.Repeat([]byte{0x5A}, size)}
@@ -621,7 +627,7 @@ func TestCertImportMLDSARawGate(t *testing.T) {
 		raw, wantChange bool
 		want            error
 	}{
-		{name: "default requires raw", key: public.Raw},
+		{name: "ordinary certificate", key: public.Raw, wantChange: true},
 		{name: "matching raw certificate", key: public.Raw, raw: true, wantChange: true},
 		{name: "different raw key", key: bytes.Repeat([]byte{0x75}, size), raw: true, want: adapters.ErrCertificateKeyMismatch},
 	} {
@@ -637,12 +643,8 @@ func TestCertImportMLDSARawGate(t *testing.T) {
 				Slot:   piv.SlotSignature, Path: writeCertificateTestInput(t, der), Raw: tc.raw,
 				ManagementKey: SecretRequest{EnvVar: env},
 			})
-			if !tc.raw {
-				if err == nil || !strings.Contains(err.Error(), "post-quantum certificate requires --raw-cert") {
-					t.Fatalf("expected --raw-cert gate, got %v", err)
-				}
-			} else if !errors.Is(err, tc.want) || err == nil && resp.Result.(MutationResult).Changed != tc.wantChange {
-				t.Fatalf("raw import = %+v, %v, want %v", resp.Result, err, tc.want)
+			if !errors.Is(err, tc.want) || err == nil && resp.Result.(MutationResult).Changed != tc.wantChange {
+				t.Fatalf("certificate import = %+v, %v, want %v", resp.Result, err, tc.want)
 			}
 			if hasAPDU(card, 0xDB) != tc.wantChange || hasAPDU(card, 0x87) != tc.wantChange {
 				t.Fatal("unexpected PUT DATA or management authentication")
@@ -702,15 +704,14 @@ func TestKeyChallengeX25519ECDH(t *testing.T) {
 	}
 }
 
-func TestKeyPublicPQCRawExport(t *testing.T) {
+func TestKeyPublicPQCExport(t *testing.T) {
 	pubRaw := bytes.Repeat([]byte{0x5A}, 1312)
 	card := emulator.NewCard()
 	stubSelect(card)
 	stubSlotMetadata(card, piv.AlgMLDSA44, iso7816.EncodeTLV(0x87, pubRaw))
 	info := NewInfoService(newPQCResolver(card, ""))
-	// PEM must keep the gap.
-	if _, err := info.KeyPublic(context.Background(), ExportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotSignature, Format: "pem"}); err == nil {
-		t.Fatal("PEM export of ML-DSA must gap-reject")
+	if _, err := info.KeyPublic(context.Background(), ExportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotSignature, Format: "pem"}); err != nil {
+		t.Fatalf("PEM export of ML-DSA: %v", err)
 	}
 	// Raw encodings succeed.
 	for _, format := range []string{"raw", "base64", "hex"} {
@@ -722,15 +723,16 @@ func TestKeyPublicPQCRawExport(t *testing.T) {
 			t.Fatalf("KeyPublic(%s) error = %v", format, err)
 		}
 	}
-	// ML-KEM keeps the same PEM gap with zero-APDU rejection semantics at
-	// the encode layer, while raw encodings export the 0x88 bytes.
-	kemRaw := bytes.Repeat([]byte{0x47}, 1184)
+	kemRaw, err := piv.MLKEMEncapsulationKeyFromSeed(piv.AlgMLKEM768, make([]byte, piv.MLKEMSeedLength))
+	if err != nil {
+		t.Fatal(err)
+	}
 	kemCard := emulator.NewCard()
 	stubSelect(kemCard)
 	stubSlotMetadata(kemCard, piv.AlgMLKEM768, iso7816.EncodeTLV(0x88, kemRaw))
 	kemInfo := NewInfoService(newPQCResolver(kemCard, ""))
-	if _, err := kemInfo.KeyPublic(context.Background(), ExportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotSignature, Format: "pem"}); err == nil {
-		t.Fatal("PEM export of ML-KEM must gap-reject")
+	if _, err := kemInfo.KeyPublic(context.Background(), ExportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotSignature, Format: "pem"}); err != nil {
+		t.Fatalf("PEM export of ML-KEM: %v", err)
 	}
 	kemCard2 := emulator.NewCard()
 	stubSelect(kemCard2)
@@ -910,9 +912,7 @@ func stubMatchingCertificateMetadata(t *testing.T, card *emulator.Card, der []by
 	card.SetSuccessResponse(0xF7, encodeYubiKeySlotMetadata(0x02, point))
 }
 
-// O1: Ed25519 opaque keys export standard PEM/DER; X25519 keeps the gap
-// with an unsupported-capability error (exit 4 via the CLI mapper).
-func TestKeyPublicEd25519PEM(t *testing.T) {
+func TestKeyPublicEd25519AndX25519PEM(t *testing.T) {
 	pubRaw := bytes.Repeat([]byte{0xA5}, 32)
 	newCard := func() *emulator.Card {
 		card := emulator.NewCard()
@@ -929,18 +929,13 @@ func TestKeyPublicEd25519PEM(t *testing.T) {
 	if !ok || artifact.Kind != "public-key" {
 		t.Fatalf("unexpected result %+v", resp.Result)
 	}
-	// X25519 PEM keeps the gap.
 	xcard := emulator.NewCard()
 	stubSelect(xcard)
 	stubSlotMetadata(xcard, piv.AlgX25519, iso7816.EncodeTLV(0x86, pubRaw))
 	xinfo := NewInfoService(newPQCResolver(xcard, ""))
 	_, err = xinfo.KeyPublic(context.Background(), ExportRequest{Global: GlobalOptions{Reader: "YubiKey Test", NonInteractive: true}, Slot: piv.SlotSignature, Format: "pem"})
-	if err == nil {
-		t.Fatal("X25519 PEM export must gap-reject")
-	}
-	mapped := (&ErrorMapper{}).Map(err)
-	if mapped == nil || mapped.Code != "unsupported-capability" || mapped.ExitCode != 4 {
-		t.Fatalf("X25519 PEM gap must map to unsupported-capability exit 4, got %+v", mapped)
+	if err != nil {
+		t.Fatalf("X25519 PEM export: %v", err)
 	}
 	// X25519 raw export still works.
 	xcard2 := emulator.NewCard()

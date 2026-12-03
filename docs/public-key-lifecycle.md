@@ -254,8 +254,9 @@ supports the operation. Explicit `--adapter standard` and automatic selection
 for an unrecognized reader report an unsupported operation. Use the matching
 vendor adapter for a supported device. SafeNet key import is unavailable.
 
-The CLI validates the input in normal and `--raw-cert` modes. Use `--raw-cert`
-for supported ML-DSA certificates. Opaque raw payloads remain exportable through
+The CLI validates supported certificate profiles, including ML-DSA, X25519
+and ML-KEM, in the ordinary import flow. It accepts `--raw-cert` for compatibility.
+Opaque raw payloads remain exportable through
 the standard CLI when their storage container is readable. Explicit
 `--adapter standard` has no qualified standalone public-key storage. A generic
 import that would overwrite the only template is refused. An identical

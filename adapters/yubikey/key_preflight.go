@@ -13,8 +13,8 @@ import (
 var ErrKeyMutationUnsupported = errors.New("unsupported YubiKey key operation")
 
 // preflightKeyMutation rejects documented firmware limitations before touching
-// either public object. Unknown or preview firmware leaves the card command
-// authoritative.
+// either public object. ML-DSA import requires a PIV applet version with
+// vendor-documented support before the card command is attempted.
 func (a *Adapter) preflightKeyMutation(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte, generate bool) error {
 	// YubiKey Manager gates generation and import for these algorithms at
 	// 5.7.0. The Technical Manual's command examples describe 5.7.4.
@@ -33,6 +33,9 @@ func (a *Adapter) preflightKeyMutation(session *adapters.Session, slot piv.Slot,
 		return fmt.Errorf("read PIV applet version: %w", err)
 	}
 	parts, _ := parseFirmwareVersion(version)
+	if !generate && piv.IsMLDSAAlgorithm(algorithm) && (err != nil || parts[0] < 6) {
+		return fmt.Errorf("%w: ML-DSA import requires a PIV applet reporting version 6.0.0 or later (reported %q)", ErrKeyMutationUnsupported, version)
+	}
 	source := "PIV applet version"
 	if err != nil || parts[0] == 1 {
 		// On NEO, PIV GET VERSION can report the applet version 1.x.

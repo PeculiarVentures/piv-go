@@ -106,8 +106,7 @@ func TestParsePrivateKeyData(t *testing.T) {
 
 func TestKeyImportRejectsUnsupportedAlgorithm(t *testing.T) {
 	service := NewMutationService(nil, nil, bytes.NewReader(nil), &bytes.Buffer{})
-	// ML-DSA has no import flow and gap-rejects before reading input.
-	_, err := service.KeyImport(context.Background(), KeyImportRequest{Slot: piv.SlotSignature, Algorithm: piv.AlgMLDSA65, AlgorithmName: "mldsa65", Path: "missing.pem"})
+	_, err := service.KeyImport(context.Background(), KeyImportRequest{Slot: piv.SlotSignature, Algorithm: 0xFF, AlgorithmName: "unknown", Path: "missing.pem"})
 	if err == nil {
 		t.Fatal("expected error for unsupported import algorithm")
 	}

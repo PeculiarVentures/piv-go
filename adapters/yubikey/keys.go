@@ -90,9 +90,6 @@ func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm 
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
-	if piv.IsMLDSAAlgorithm(algorithm) {
-		return fmt.Errorf("import YubiKey key into slot %s: unsupported algorithm 0x%02X: not supported by this release", slot, algorithm)
-	}
 	if _, err := piv.ObjectIDForSlot(slot); err != nil {
 		return err
 	}
@@ -116,6 +113,9 @@ func (a *Adapter) importKey(session *adapters.Session, slot piv.Slot, algorithm 
 		return fmt.Errorf("import YubiKey key into slot %s: %w", slot, err)
 	}
 	session.Observe(adapters.LogLevelInfo, a, "import-key", "starting YubiKey key import for %s", slot)
+	if piv.IsMLDSAAlgorithm(algorithm) {
+		return a.importMLDSAKey(session, slot, algorithm, privateKey, publicKey, pinPolicy, touchPolicy)
+	}
 	storage, err := a.prepareKeyReplacement(session, slot, "import key")
 	if err != nil {
 		return err
@@ -129,6 +129,50 @@ func (a *Adapter) importKey(session *adapters.Session, slot piv.Slot, algorithm 
 		return mutationError(slot, "import key", "persist public key", true, err)
 	}
 	session.Observe(adapters.LogLevelInfo, a, "import-key", "completed YubiKey key import for %s", slot)
+	return nil
+}
+
+// ML-DSA import requires native metadata. With that evidence available, the
+// card can accept or reject the key before existing public objects are touched.
+func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, publicKey crypto.PublicKey, pinPolicy, touchPolicy byte) error {
+	const operation = "import ML-DSA key"
+	tag, err := PublicKeyObjectID(slot)
+	if err != nil {
+		return err
+	}
+	owned, marked, _, err := inspectStandaloneStorage(session.Client, slot, tag)
+	if err != nil {
+		return err
+	}
+	if _, err := readSlotMetadata(session.Client, slot); err != nil && !isNotFound(err) {
+		return fmt.Errorf("read slot metadata before ML-DSA import: %w", err)
+	}
+	if err := session.AuthenticateManagementKey(a); err != nil {
+		return fmt.Errorf("authenticate management key: %w", err)
+	}
+	if err := session.Client.ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy); err != nil {
+		if keyCommandMayHaveChanged(err) {
+			return mutationError(slot, operation, "import command", true, err)
+		}
+		return err
+	}
+	// Invalidate previous public evidence after a confirmed key change,
+	// even if the new metadata is unavailable or does not match.
+	if owned || marked {
+		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			return mutationError(slot, operation, "clear previous public key", true, err)
+		}
+	}
+	if err := session.Client.DeleteCertificate(slot); err != nil {
+		return mutationError(slot, operation, "clear previous certificate", true, err)
+	}
+	metadata, err := readSlotMetadata(session.Client, slot)
+	if err != nil {
+		return mutationError(slot, operation, "verify imported public key", true, err)
+	}
+	if metadata.Algorithm != algorithm || !piv.PublicKeysEqual(metadata.PublicKey, publicKey) {
+		return mutationError(slot, operation, "verify imported public key", true, piv.ErrPublicKeyConflict)
+	}
 	return nil
 }
 
@@ -210,6 +254,12 @@ func opaqueImportPublicKey(requestedAlgorithm byte, keyAlgorithm byte, raw []byt
 			return nil, fmt.Errorf("unsupported X25519 seed: %v: not supported by this release", err)
 		}
 		return &piv.OpaquePublicKey{Algorithm: piv.AlgX25519, Raw: append([]byte(nil), priv.PublicKey().Bytes()...)}, nil
+	case piv.AlgMLDSA44, piv.AlgMLDSA65, piv.AlgMLDSA87:
+		public, err := piv.MLDSAPublicKeyFromSeed(effective, raw)
+		if err != nil {
+			return nil, err
+		}
+		return &piv.OpaquePublicKey{Algorithm: effective, Raw: public}, nil
 	default:
 		return nil, fmt.Errorf("unsupported raw private key algorithm 0x%02X: not supported by this release", effective)
 	}
@@ -545,13 +595,13 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (
 		session.Observe(adapters.LogLevelInfo, a, "delete-key", "token rejected MOVE KEY as unsupported")
 		return true, fmt.Errorf("delete YubiKey key from slot %s: %w: %w", slot, ErrKeyDeletionUnsupported, err)
 	}
-	if deletionCommandMayHaveChanged(err) {
+	if keyCommandMayHaveChanged(err) {
 		return false, mutationError(slot, "delete key", "delete command", true, err)
 	}
 	return false, fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
 }
 
-func deletionCommandMayHaveChanged(err error) bool {
+func keyCommandMayHaveChanged(err error) bool {
 	status, direct := piv.CommandResponseStatus(err)
 	// An unhandled applet exception can occur after a command has changed the key.
 	return !direct || status == iso7816.SwUnknown || internalutil.CardWriteMayHaveChanged(err)

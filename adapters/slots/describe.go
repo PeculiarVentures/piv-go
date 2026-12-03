@@ -2,6 +2,7 @@ package slots
 
 import (
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
@@ -40,6 +41,11 @@ func DescribeSlotWithSession(session *adapters.Session, adapter adapters.Adapter
 // PublicKeyAlgorithmName returns a human-readable name for a public key.
 func PublicKeyAlgorithmName(publicKey crypto.PublicKey) string {
 	switch key := publicKey.(type) {
+	case *ecdh.PublicKey:
+		if key != nil && key.Curve() == ecdh.X25519() {
+			return string(adapters.KeyAlgorithmX25519)
+		}
+		return fmt.Sprintf("%T", key)
 	case *ecdsa.PublicKey:
 		if key == nil || key.Curve == nil {
 			return "ecdsa-unknown"
