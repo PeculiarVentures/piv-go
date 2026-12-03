@@ -67,8 +67,8 @@ func NewAdapter() *Adapter {
 // certificate's public key when native metadata and stored public records
 // supply no key. A match confirms the stored key association. Proof of
 // private-key possession requires a separate cryptographic operation. Native
-// metadata takes precedence, and read failures, conflicting evidence, and a
-// metadata-confirmed empty slot still prevent installation.
+// metadata takes precedence. Unexpected read failures, conflicting independent
+// evidence, and a metadata-confirmed empty slot still prevent installation.
 func (a *Adapter) WithInstalledCertificateKeyFallback() *Adapter {
 	configured := *a
 	configured.trustInstalledCertificateKey = true

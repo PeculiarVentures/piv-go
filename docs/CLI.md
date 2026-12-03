@@ -259,9 +259,9 @@ On YubiKey, `cert import --trust-installed-cert-key` can renew a certificate
 when native metadata and stored public records supply no key. The command
 compares the incoming key with the installed certificate's key to confirm the
 stored key association. Proof of private-key possession requires a separate
-cryptographic operation. Read failures, conflicting evidence, and a slot that
-metadata confirms is empty still prevent import. An actual write requires the
-usual management authentication.
+cryptographic operation. Unexpected read failures, conflicting independent
+evidence, and a slot that metadata confirms is empty still prevent import. An
+actual write requires the usual management authentication.
 
 Prefer `--dry-run` when available. Use `--yes` only when your automation already validated the target device and credentials.
 

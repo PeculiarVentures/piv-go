@@ -147,10 +147,11 @@ certificate against the installed certificate's key if metadata and stored
 public records, including recovered copies, supply no key. The comparison
 confirms the stored key association. Proof of private-key possession requires a
 separate cryptographic operation. A successful metadata read still constrains
-the algorithm even when it omits the public key. Read failures and conflicting
-independent evidence still stop import. With this fallback, identical DER is a
-no-op. A renewal with the same key updates only the certificate object using
-management authentication.
+the algorithm even when it omits the public key. The fallback can also apply
+when the applet lacks metadata support or reports that standalone storage is
+unavailable. Unexpected read failures and conflicting independent evidence still
+stop import. With this fallback, identical DER is a no-op. A renewal with the
+same key updates only the certificate object using management authentication.
 
 Native confirmation of an empty slot refuses installation. Native YubiKey public
 metadata permits a matching import to repair a stale certificate or a stale
