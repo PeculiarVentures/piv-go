@@ -17,8 +17,8 @@ import (
 // a fingerprint marker for a metadata-observable replacement.
 var ErrKeyReplacementStorageUnavailable = errors.New("standalone key replacement marker storage is unavailable")
 
-// ErrKeyReplacementRequiresInspection reports that a previous replacement
-// prevents safe automatic repetition.
+// ErrKeyReplacementRequiresInspection reports that a certificate change would
+// overwrite or clear the slot's key replacement marker.
 var ErrKeyReplacementRequiresInspection = errors.New("previous key replacement requires inspection before another replacement")
 
 // ErrKeyReplacementPublicEvidenceUnavailable was returned when a slot had no

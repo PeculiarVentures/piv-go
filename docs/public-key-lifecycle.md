@@ -375,8 +375,9 @@ no-op callbacks do not imply that a mutation was performed.
 
 ## Key deletion qualification
 
-Hardware entries describe behavior at the listed revisions, including the
-earlier marker-based retry policy on applets without metadata.
+Hardware entries describe behavior at the listed revisions. Earlier revisions
+required a readable certificate key or public-key template on applets without
+key metadata and used a standalone marker to block repeat replacement.
 
 | Device and version | Strategy | Recorded evidence |
 | --- | --- | --- |
@@ -388,6 +389,12 @@ earlier marker-based retry policy on applets without metadata.
 | YubiKey NEO, device 3.4.9, PIV applet 1.0.4, slot `9C` | Opt-in replacement, `key-replaced` | The hardware test on `c96048f` confirmed replacement after reconnect and refused a blind repeat. |
 | YubiKey NEO, device 3.4.9, PIV applet 1.0.4, slot `9E` | Read-only replacement planning | A separate hardware SDK probe on `c96048f` refused a plan when neither public object was readable. |
 | YubiKey 5, firmware 5.0–5.2 (modeled 5.2.7) | Opt-in replacement, `key-replaced` | Emulator only. The modeled 5.2.7 applet covers marker-free replacement and repeat deletion without native metadata. |
+| YubiKey NEO, device 3.4.9, PIV applet 1.0.4, slot `9C` | Opt-in replacement, `key-replaced` | 2026-12-03, `7e07eda`. `TestYubiKeyDeletionByReplacement` passed in `acknowledged` mode. After reconnecting, the original public key failed to verify a signature and the certificate was absent. A fresh plan completed another replacement and returned `key-replaced`. |
+| YubiKey 5C NFC, 5.4.3, slot `9E` | Opt-in replacement, `logical-deletion` | 2026-12-03, `7e07eda`. `TestYubiKeyDeletionByReplacement` passed in `metadata` mode. The certificate was absent after reconnecting, repeat deletion returned `already-logically-deleted`, and an externally generated test key was visible and verified a signature. |
+| YubiKey 5C NFC Enhanced PIN, 6.0.0.alpha.8, slot `9E` | Native MOVE KEY, `physical-deletion` | 2026-12-03, `7e07eda`. A manual CLI run with `--allow-replacement` sent one `MOVE KEY` and zero `GENERATE` commands during deletion. After reconnecting, the key and certificate were absent. |
+
+The hardware report in [PR #48](https://github.com/PeculiarVentures/piv-go/pull/48)
+records the three `7e07eda` runs and the final state of the test slots.
 
 The opt-in YubiKey hardware regression uses an explicitly selected disposable
 user slot. Set `PIV_TEST_ALLOW_REPLACEMENT_DELETION=1`,
@@ -398,7 +405,6 @@ variables described below. Run
 `go test -tags hardware ./integration -run '^TestYubiKeyDeletionByReplacement$' -count=1 -v`.
 It checks that the old public key no longer verifies card signatures and,
 where metadata is available, that a fresh external key is visible again.
-The recorded hardware runs above apply to their listed revisions and slots.
 The emulator also verifies native-only deletion when `GET METADATA` succeeds
 without supplying the slot public key.
 Emulator coverage includes all 24 user slot IDs on a modeled 5.4.3 applet.
