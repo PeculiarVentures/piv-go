@@ -402,7 +402,7 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	}
 	if certData != nil {
 		if err := client.PutCertificate(slot, certData); err != nil {
-			return publicWriteError(slot, operation, "write certificate", wrote, false, err)
+			return publicWriteError(slot, operation, adapters.StageWriteCertificate, wrote, false, err)
 		}
 	} else if w.standardObject != nil {
 		tag, err := piv.ObjectIDForSlot(slot)

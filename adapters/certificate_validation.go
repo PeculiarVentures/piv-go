@@ -38,7 +38,7 @@ func (d SlotDescription) ValidateCertificateMutation(slot piv.Slot) error {
 func (d SlotDescription) ValidateCertificateKey(key crypto.PublicKey) error {
 	evidenceErr := CertificateImportEvidenceError(d.ValidateCertificateMutation(d.Slot))
 	if d.KeyState == SlotStateAbsent {
-		return errors.Join(fmt.Errorf("slot %s: %w", d.Slot, ErrCertificateKeyUnavailable), evidenceErr)
+		return errors.Join(fmt.Errorf("slot %s: %w", d.Slot, ErrCertificateSlotEmpty), evidenceErr)
 	}
 	if evidenceErr != nil {
 		return evidenceErr

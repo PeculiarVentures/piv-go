@@ -67,7 +67,7 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 				t.Fatalf("write error = %v", err)
 			}
 			var partial *adapters.SlotMutationError
-			if errors.As(err, &partial) != tc.partial || partial != nil && (partial.Stage != "preserve mirror public key" || partial.PrivateKeyMayHaveChanged) {
+			if errors.As(err, &partial) != tc.partial || partial != nil && (partial.Stage != "preserve mirror public key" || !partial.CertificateWriteAttempted || partial.PrivateKeyMayHaveChanged) {
 				t.Fatalf("unexpected partial result: %v", err)
 			}
 			if !slices.Equal(*writes, tc.writes) {
@@ -115,6 +115,20 @@ func TestPutCertificatePreservesOnlyCertificateDuringMirrorMigration(t *testing.
 			requireNoSafeNetCertificateWrite(t, card)
 		})
 	}
+	t.Run("mirror uncertain before certificate write", func(t *testing.T) {
+		state := map[uint][]byte{standard: template}
+		var fail uint
+		card, _, writes := safeNetCertificateMutationCard(t, state, &fail)
+		transport := &safeNetIgnoredObjectWrite{Card: card, query: iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(mirror)), status: 0x6581}
+		session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+		err := NewAdapter().PutCertificate(session, slot, replacement)
+		var partial *adapters.SlotMutationError
+		if !iso7816.IsStatus(err, transport.status) || !errors.As(err, &partial) ||
+			partial.Stage != "preserve mirror public key" || partial.CertificateWriteAttempted ||
+			transport.ignored != 1 || len(*writes) != 0 {
+			t.Fatalf("mirror preservation failure: ignored=%d, writes=%X, err=%v", transport.ignored, *writes, err)
+		}
+	})
 }
 
 func safeNetCertificateMutationCard(t *testing.T, state map[uint][]byte, fail *uint) (*emulator.Card, func() *adapters.Session, *[]uint) {
@@ -446,7 +460,7 @@ func TestSafeNetCertificateInstallationDistinguishesIndependentAndRecoveredTempl
 			}
 			requireNoSafeNetCertificateWrite(t, card)
 			changed, err := adapter.ApplyCertificateChange(session(), slot, replacement)
-			if changed != needed || !errors.Is(err, tc.wantErr) {
+			if changed != needed || !errors.Is(err, tc.wantErr) || errors.Is(err, adapters.ErrCertificateSlotEmpty) {
 				t.Fatalf("apply = %t, %v; want error %v", changed, err, tc.wantErr)
 			}
 			if tc.wantErr != nil {

@@ -64,9 +64,11 @@ func NewAdapter() *Adapter {
 }
 
 // WithInstalledCertificateKeyFallback returns a copy that can use an installed
-// certificate's public key when slot metadata and stored templates supply no
-// key. This checks continuity with the installed certificate. Callers must
-// establish that it still belongs to the private key in the slot.
+// certificate's public key when native metadata and stored public records
+// supply no key. A match confirms the stored key association. Proof of
+// private-key possession requires a separate cryptographic operation. Native
+// metadata takes precedence, and read failures, conflicting evidence, and a
+// metadata-confirmed empty slot still prevent installation.
 func (a *Adapter) WithInstalledCertificateKeyFallback() *Adapter {
 	configured := *a
 	configured.trustInstalledCertificateKey = true

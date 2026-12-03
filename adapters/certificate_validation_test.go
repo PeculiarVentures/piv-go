@@ -33,13 +33,13 @@ func TestCertificateKeyChecksNativeMetadata(t *testing.T) {
 	curve := elliptic.P256()
 	key := &ecdsa.PublicKey{Curve: curve, X: curve.Params().Gx, Y: curve.Params().Gy}
 	d := SlotDescription{Slot: piv.SlotSignature, KeyState: SlotStateAbsent, CertState: SlotStateAbsent}
-	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyUnavailable) {
-		t.Fatal("accepted empty native slot", err)
+	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateSlotEmpty) || !errors.Is(err, ErrCertificateKeyUnavailable) || !errors.Is(err, piv.ErrPublicKeyNotFound) {
+		t.Fatal("empty native slot lost its error classification", err)
 	}
 	d.KeyState = SlotStatePresent
 	d.Metadata = &KeyMetadata{Algorithm: KeyAlgorithmECCP384}
-	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyUnavailable) {
-		t.Fatal("accepted metadata without a public key", err)
+	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyUnavailable) || errors.Is(err, ErrCertificateSlotEmpty) {
+		t.Fatal("unexpected error for metadata without a public key", err)
 	}
 	d.PublicKeySource, d.PublicKey = PublicKeySourceStoredTemplate, key
 	if err := d.ValidateCertificateKey(key); !errors.Is(err, ErrCertificateKeyInconsistent) {

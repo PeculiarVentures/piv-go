@@ -171,7 +171,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		certKey = key
 	}
 	var changed bool
-	err := session.WithTransaction(func(scoped *adapters.Session) error {
+	err := session.WithTransaction(func(scoped *adapters.Session) (mutationErr error) {
 		inspection, err := a.inspectSlot(scoped, slot)
 		if err != nil {
 			return err
@@ -191,7 +191,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			}
 			return fmt.Errorf("slot %s: unconfirmed shared storage contains an independent key template: %w", slot, adapters.ErrCertificateKeyStorageUnavailable)
 		}
-		operation, standardStage := "install certificate", "write standard certificate"
+		operation, standardStage := "install certificate", adapters.StageWriteCertificate
 		if certData == nil {
 			operation, standardStage = "remove certificate", "clear standard certificate"
 		}
@@ -229,8 +229,16 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if bytes.Equal(mirrorObject, iso7816.EncodeTLV(0x53, nil)) {
 			mirrorStage = "clear stale mirror public object"
 		}
-		var wrote bool
+		var wrote, certificateWriteAttempted bool
+		defer func() {
+			if partial, ok := mutationErr.(*adapters.SlotMutationError); ok {
+				partial.CertificateWriteAttempted = certificateWriteAttempted
+			}
+		}()
 		write := func(tag uint, object []byte, stage string) error {
+			if stage == adapters.StageWriteCertificate {
+				certificateWriteAttempted = true
+			}
 			if err := scoped.Client.PutData(tag, object); err != nil {
 				return safeNetWriteError(slot, operation, stage, wrote, err)
 			}

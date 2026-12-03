@@ -23,7 +23,14 @@ func PublicKeyObjectID(slot piv.Slot) (uint, error) {
 }
 
 func mutationError(slot piv.Slot, operation, stage string, keyChanged bool, err error) error {
-	return &adapters.SlotMutationError{Slot: slot, Operation: operation, Stage: stage, PrivateKeyMayHaveChanged: keyChanged, Err: err}
+	return &adapters.SlotMutationError{
+		Slot:                      slot,
+		Operation:                 operation,
+		Stage:                     stage,
+		CertificateWriteAttempted: stage == adapters.StageWriteCertificate,
+		PrivateKeyMayHaveChanged:  keyChanged,
+		Err:                       err,
+	}
 }
 
 func publicWriteError(slot piv.Slot, operation, stage string, priorMutation, keyChanged bool, err error) error {

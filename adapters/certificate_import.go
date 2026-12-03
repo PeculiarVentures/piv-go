@@ -17,6 +17,9 @@ import (
 var (
 	// ErrCertificateKeyUnavailable reports that the slot has no usable public key evidence.
 	ErrCertificateKeyUnavailable = fmt.Errorf("certificate import requires an available slot public key: %w", piv.ErrPublicKeyNotFound)
+	// ErrCertificateSlotEmpty reports that inspection confirmed the absence of a
+	// private key. It wraps ErrCertificateKeyUnavailable.
+	ErrCertificateSlotEmpty = fmt.Errorf("slot has no private key: %w", ErrCertificateKeyUnavailable)
 	// ErrCertificateKeyMismatch reports that a supported certificate public key differs from the slot key.
 	ErrCertificateKeyMismatch = fmt.Errorf("certificate public key does not match the slot key: %w", piv.ErrPublicKeyConflict)
 	// ErrCertificateKeyUnsupported reports a key representation or profile that cannot be compared.

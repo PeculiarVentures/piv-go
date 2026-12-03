@@ -256,10 +256,12 @@ present certificate, select an adapter that can preserve the slot's public key
 during deletion.
 
 On YubiKey, `cert import --trust-installed-cert-key` can renew a certificate
-when native metadata and stored templates supply no public key. Enable it when
-you know the installed certificate still belongs to the key in the slot.
-The command compares the incoming key with the installed certificate's key
-and retains the usual management authentication for an actual write.
+when native metadata and stored public records supply no key. The command
+compares the incoming key with the installed certificate's key to confirm the
+stored key association. Proof of private-key possession requires a separate
+cryptographic operation. Read failures, conflicting evidence, and a slot that
+metadata confirms is empty still prevent import. An actual write requires the
+usual management authentication.
 
 Prefer `--dry-run` when available. Use `--yes` only when your automation already validated the target device and credentials.
 
