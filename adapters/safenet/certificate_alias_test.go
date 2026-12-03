@@ -128,7 +128,7 @@ func TestSafeNetCertificateReadbackFailureStopsFurtherWrites(t *testing.T) {
 			}
 			_, err = NewAdapter().ApplyCertificateChange(session(), slot, data)
 			var partial *adapters.SlotMutationError
-			if !errors.As(err, &partial) || !slices.Equal(*writes, []uint{wantWrite}) {
+			if !errors.As(err, &partial) || partial.CertificateWriteAttempted != !deleting || !slices.Equal(*writes, []uint{wantWrite}) {
 				t.Fatalf("readback failure: writes=%X, err=%v", *writes, err)
 			}
 		})
@@ -260,24 +260,35 @@ func TestSafeNetCertificateRenewalChecksStandardBeforeClearingMirror(t *testing.
 	object := buildCertificateObject(der)
 	label := "eToken Fusion NFC PIV"
 	identity := iso7816.EncodeTLV(0x53, append([]byte{0x80, 0x00, 0x11, 0x01, byte(len(label))}, label...))
-	state := map[uint][]byte{standard: object, 0x5FFF12: identity}
-	var fail uint
-	card, _, writes := safeNetCertificateMutationCardWithAliases(t, state, &fail, map[uint]uint{mirror: standard})
-	transport := &safeNetIgnoredObjectWrite{Card: card, query: iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(standard))}
-	session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
-
-	_, err = NewAdapter().ApplyCertificateChange(session, slot, renewed)
-	var partial *adapters.SlotMutationError
-	if !errors.As(err, &partial) ||
-		partial.Stage != "verify standard certificate before mirror cleanup" && partial.Stage != "verify shared certificate object" ||
-		transport.ignored != 1 || len(*writes) != 0 || !bytes.Equal(state[standard], object) {
-		t.Fatalf("ignored certificate renewal: ignored=%d, writes=%X, err=%v", transport.ignored, *writes, err)
+	for _, tc := range []struct {
+		name   string
+		status uint16
+		stage  string
+	}{
+		{"uncertain write", 0x6581, adapters.StageWriteCertificate},
+		{"mismatched readback", 0, "verify shared certificate object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := map[uint][]byte{standard: object, 0x5FFF12: identity}
+			var fail uint
+			card, _, writes := safeNetCertificateMutationCardWithAliases(t, state, &fail, map[uint]uint{mirror: standard})
+			transport := &safeNetIgnoredObjectWrite{Card: card, query: iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(standard)), status: tc.status}
+			session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+			_, err := NewAdapter().ApplyCertificateChange(session, slot, renewed)
+			var partial *adapters.SlotMutationError
+			if !errors.As(err, &partial) || partial.Stage != tc.stage || !partial.CertificateWriteAttempted ||
+				tc.status != 0 && !iso7816.IsStatus(err, tc.status) ||
+				transport.ignored != 1 || len(*writes) != 0 || !bytes.Equal(state[standard], object) {
+				t.Fatalf("ignored certificate renewal: ignored=%d, writes=%X, err=%v", transport.ignored, *writes, err)
+			}
+		})
 	}
 }
 
 type safeNetIgnoredObjectWrite struct {
 	*emulator.Card
 	query    []byte
+	status   uint16
 	ignoring bool
 	ignored  int
 }
@@ -293,6 +304,9 @@ func (c *safeNetIgnoredObjectWrite) Transmit(raw []byte) ([]byte, error) {
 				c.ignored++
 			}
 			c.ignoring = command.Cla&0x10 != 0
+			if !c.ignoring && c.status != 0 {
+				return emulator.BuildResponse(nil, c.status), nil
+			}
 			return emulator.BuildSuccessResponse(nil), nil
 		}
 	}

@@ -144,15 +144,25 @@ against the private key.
 YubiKey uses native metadata or a stored template by default. An adapter copied
 with `WithInstalledCertificateKeyFallback()` can also compare an incoming
 certificate against the installed certificate's key if metadata and stored
-templates supply no key. A successful metadata read still constrains the
-algorithm even when it omits the public key. Read failures and conflicting
-evidence still stop import. Callers must establish that the installed
-certificate belongs to the private key in the slot before opting in.
+public records, including recovered copies, supply no key. The comparison
+confirms the stored key association. Proof of private-key possession requires a
+separate cryptographic operation. A successful metadata read still constrains
+the algorithm even when it omits the public key. The fallback can also apply
+when the applet lacks metadata support or reports that standalone storage is
+unavailable. Unexpected read failures and conflicting independent evidence still
+stop import. With this fallback, identical DER is a no-op. A renewal with the
+same key updates only the certificate object using management authentication.
 
 Native confirmation of an empty slot refuses installation. Native YubiKey public
 metadata permits a matching import to repair a stale certificate or a stale
-provenance-marked recovery. Conflicting independent key records stop installation.
-Ordinary inspection continues to report stale public copies.
+provenance-marked recovery. Ordinary inspection continues to report stale public
+copies.
+
+Import also refuses a slot with no usable public key record, including when
+the fallback is enabled. On applets without key metadata, [YubiKey deletion by
+replacement](#yubikey-deletion-by-replacement) leaves a private key in the slot
+without publishing its public key. A slot with no public key record is therefore
+treated as possibly empty.
 
 A historically installed certificate may be the only readable public source. Removal
 preserves that material with a provenance marker before clearing the certificate.
@@ -214,7 +224,9 @@ own cancellation behavior.
 `adapters.ErrCertificateKeyUnavailable`, `adapters.ErrCertificateKeyUnsupported`,
 `adapters.ErrCertificateKeyInconsistent`, `adapters.ErrCertificateKeyRead`,
 `adapters.ErrInvalidCertificate`, and `adapters.ErrCertificateKeyStorageUnavailable`.
-Mismatch and unavailable errors also match `piv.ErrPublicKeyConflict` and
+`adapters.ErrCertificateSlotEmpty` identifies native confirmation of an empty
+slot and also matches `adapters.ErrCertificateKeyUnavailable`. Mismatch and
+unavailable errors also match `piv.ErrPublicKeyConflict` and
 `piv.ErrPublicKeyNotFound`, respectively. Inspection errors retain the underlying
 transport error, card status, or malformed-object error. Use the checked adapters
 for certificate installation. `piv.Client.PutCertificate` is an unchecked APDU
@@ -271,6 +283,12 @@ as success or blindly retry: public storage may already have been cleared, and
 the private key may already have changed. Read back native metadata where possible
 and explicitly repair/re-provision the selected slot. Public cleanup failures
 are also partial operations even when no private-key command ran.
+
+For a partial installation failure during the certificate write, YubiKey and
+SafeNet set `SlotMutationError.Stage` to `adapters.StageWriteCertificate`.
+`CertificateWriteAttempted` also covers failures during later verification or
+cleanup after the write. Read back the slot to determine which certificate is
+present.
 
 If YubiKey metadata confirms that the private key is absent, repeating
 `piv key delete` or `ApplyKeyDeletion` can finish public cleanup. With

@@ -262,7 +262,7 @@ func TestYubiKeyInstalledCertificateKeyFallback(t *testing.T) {
 		{name: "metadata omits public key", installed: standard, incoming: renewal, metadata: encodeSlotMetadataTLV(piv.AlgECCP256, true, nil), wantChange: true},
 		{name: "identical DER", installed: standard, incoming: first},
 		{name: "different incoming key", installed: standard, incoming: foreign, wantErr: adapters.ErrCertificateKeyMismatch},
-		{name: "empty slot reported by metadata", installed: standard, incoming: renewal, metadataSW: iso7816.SwReferencedDataNotFound, wantErr: adapters.ErrCertificateKeyUnavailable},
+		{name: "empty slot reported by metadata", installed: standard, incoming: renewal, metadataSW: iso7816.SwReferencedDataNotFound, wantErr: adapters.ErrCertificateSlotEmpty},
 		{name: "no installed certificate", incoming: renewal, wantErr: adapters.ErrCertificateKeyUnavailable},
 		{name: "metadata read failed", installed: standard, incoming: renewal, metadataSW: iso7816.SwSecurityNotSatisfied, wantErr: adapters.ErrCertificateKeyRead},
 		{name: "standalone read failed", installed: standard, incoming: renewal, standaloneSW: iso7816.SwSecurityNotSatisfied, wantErr: adapters.ErrCertificateKeyRead},
@@ -324,20 +324,33 @@ func TestYubiKeyCertificateReplacementStopsAtFailedStandaloneCleanup(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	storage := newCertificateStorage(t, nil, recovered)
-	storage.writeError[signatureStandaloneTag] = iso7816.SwSecurityNotSatisfied
-	enqueueManagementAuth(storage.Card)
-	a, s := NewAdapter(), newYubiKeyPolicySession(storage.Card)
 	der := mustCreateYubiKeyTestCertificate(t)
-	stubCertificateTestMetadata(t, storage.Card, der)
-	changed, err := a.ApplyCertificateChange(s, piv.SlotSignature, der)
-	var mutationErr *adapters.SlotMutationError
-	if changed || !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) || errors.As(err, &mutationErr) ||
-		!strings.Contains(err.Error(), "clear stale standalone public key") {
-		t.Fatalf("expected the first write to be rejected without a partial mutation, changed=%t, err=%v", changed, err)
-	}
-	if !slices.Equal(storage.writes, []uint{signatureStandaloneTag}) || !bytes.Equal(storage.objects[signatureStandaloneTag], recovered) {
-		t.Fatalf("replacement attempted a certificate write after cleanup failure: %X", storage.writes)
+	for _, tc := range []struct {
+		name    string
+		status  uint16
+		partial bool
+	}{
+		{"rejected", iso7816.SwSecurityNotSatisfied, false},
+		{"uncertain", 0x6581, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newCertificateStorage(t, nil, recovered)
+			storage.writeError[signatureStandaloneTag] = tc.status
+			enqueueManagementAuth(storage.Card)
+			stubCertificateTestMetadata(t, storage.Card, der)
+			changed, err := NewAdapter().ApplyCertificateChange(newYubiKeyPolicySession(storage.Card), piv.SlotSignature, der)
+			var partial *adapters.SlotMutationError
+			if changed || !iso7816.IsStatus(err, tc.status) || errors.As(err, &partial) != tc.partial ||
+				!strings.Contains(err.Error(), "clear stale standalone public key") {
+				t.Fatalf("unexpected cleanup failure: changed=%t, err=%v", changed, err)
+			}
+			if partial != nil && (partial.Stage == adapters.StageWriteCertificate || partial.CertificateWriteAttempted) {
+				t.Fatalf("cleanup failure reported a certificate write: %+v", partial)
+			}
+			if !slices.Equal(storage.writes, []uint{signatureStandaloneTag}) || !bytes.Equal(storage.objects[signatureStandaloneTag], recovered) {
+				t.Fatalf("replacement attempted a certificate write after cleanup failure: %X", storage.writes)
+			}
+		})
 	}
 }
 
@@ -367,7 +380,7 @@ func TestYubiKeyCertificateWriteFailureAccountsForPriorWrites(t *testing.T) {
 			if changed || !iso7816.IsStatus(err, tc.status) || errors.As(err, &partial) != tc.partial {
 				t.Fatalf("changed=%t, error=%v, expected partial=%t", changed, err, tc.partial)
 			}
-			if partial != nil && (partial.Stage != "write certificate" || partial.PrivateKeyMayHaveChanged) {
+			if partial != nil && (partial.Stage != adapters.StageWriteCertificate || !partial.CertificateWriteAttempted || partial.PrivateKeyMayHaveChanged) {
 				t.Fatalf("unexpected partial error: %+v", partial)
 			}
 			wantWrites := []uint{piv.ObjectCertDigitalSig}

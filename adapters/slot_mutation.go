@@ -11,15 +11,23 @@ import (
 // slot contains a private key.
 var ErrKeyDeletionStateUnknown = errors.New("slot key state is unknown")
 
+// StageWriteCertificate identifies a failure at the attempt to write the
+// certificate object during installation.
+const StageWriteCertificate = "write certificate"
+
 // SlotMutationError reports a non-atomic operation. Public storage may already
 // have changed. PrivateKeyMayHaveChanged also covers lost command responses:
 // callers must inspect/recover the slot before retrying a key replacement.
 type SlotMutationError struct {
-	Slot                     piv.Slot
-	Operation                string
-	Stage                    string
-	PrivateKeyMayHaveChanged bool
-	Err                      error
+	Slot      piv.Slot
+	Operation string
+	Stage     string
+	// CertificateWriteAttempted is true when certificate installation reached
+	// the certificate write, including failures in later verification or cleanup.
+	// Read back the slot to determine which certificate is present.
+	CertificateWriteAttempted bool
+	PrivateKeyMayHaveChanged  bool
+	Err                       error
 }
 
 func (e *SlotMutationError) Error() string {
