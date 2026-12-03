@@ -170,7 +170,7 @@ func applyReplacementDeletion(client *piv.Client, slot piv.Slot, tag uint, delet
 		const generateStage = "generate replacement key"
 		key, err := client.GenerateKeyPair(slot, piv.AlgECCP256)
 		if err != nil {
-			if deletionCommandMayHaveChanged(err) {
+			if keyCommandMayHaveChanged(err) {
 				return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, generateStage, true, err)
 			}
 			return adapters.KeyDeletionResult{}, fmt.Errorf("%s in slot %s: %w", generateStage, slot, err)

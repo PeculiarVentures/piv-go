@@ -79,8 +79,8 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 	return a.changeCertificate(session, slot, certData, true)
 }
 
-// ErrCertificateAlgorithmUnsupported reports a slot algorithm that this
-// adapter cannot use with an X.509 certificate.
+// ErrCertificateAlgorithmUnsupported reports an unsupported certificate profile.
+// Deprecated: use adapters.ErrCertificateKeyUnsupported.
 var ErrCertificateAlgorithmUnsupported = errors.New("YubiKey slot does not support certificate import")
 
 func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, certData []byte, apply bool) (bool, error) {
@@ -328,17 +328,8 @@ func withoutCertificate(data []byte) ([]byte, error) {
 
 func validateYubiKeyCertificateKey(d adapters.SlotDescription, metadata yubiKeySlotMetadata, metaErr error, certKey crypto.PublicKey) error {
 	algorithm, algorithmErr := piv.PublicKeyAlgorithm(d.PublicKey)
-	if metaErr == nil {
-		if d.PublicKey != nil && algorithmErr == nil && algorithm != metadata.Algorithm {
-			return adapters.CertificateImportEvidenceError(piv.ErrPublicKeyConflict)
-		}
-		algorithm = metadata.Algorithm
-	}
-	switch {
-	case algorithm == piv.AlgX25519:
-		return fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w: %w", ErrCertificateAlgorithmUnsupported, adapters.ErrCertificateKeyUnsupported)
-	case piv.IsMLKEMAlgorithm(algorithm):
-		return fmt.Errorf("certificate import for algorithm %s: %w: %w", adapters.NormalizeKeyAlgorithm(algorithm), ErrCertificateAlgorithmUnsupported, adapters.ErrCertificateKeyUnsupported)
+	if metaErr == nil && d.PublicKey != nil && algorithmErr == nil && algorithm != metadata.Algorithm {
+		return adapters.CertificateImportEvidenceError(piv.ErrPublicKeyConflict)
 	}
 	if d.PublicKeySource == adapters.PublicKeySourceCertificate {
 		if err := d.ValidateCertificateMutation(d.Slot); err != nil {

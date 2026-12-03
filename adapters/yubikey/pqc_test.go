@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/mlkem"
 	"encoding/hex"
+	"errors"
 	"testing"
 
+	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -136,6 +138,91 @@ func TestYubiKeyAdapterImportKeyPQC(t *testing.T) {
 			t.Fatal("stored slot object must contain the derived encapsulation key")
 		}
 	})
+}
+
+func TestYubiKeyManagedMLDSAImport(t *testing.T) {
+	const algorithm = piv.AlgMLDSA65
+	seed := bytes.Repeat([]byte{0x23}, piv.MLDSASeedLength)
+	public, err := piv.MLDSAPublicKeyFromSeed(algorithm, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name         string
+		version      []byte
+		status       uint16
+		transportErr error
+		match        bool
+		uncertain    bool
+		omitPublic   bool
+	}{
+		{name: "installed", version: []byte{6, 0, 0}, status: iso7816.SwSuccess, match: true},
+		{name: "wrong metadata", version: []byte{6, 0, 0}, status: iso7816.SwSuccess},
+		{name: "metadata without public key", version: []byte{6, 0, 0}, status: iso7816.SwSuccess, omitPublic: true},
+		{name: "rejected by card", version: []byte{6, 0, 0}, status: iso7816.SwWrongData},
+		{name: "applet exception", version: []byte{6, 0, 0}, status: iso7816.SwUnknown, uncertain: true},
+		{name: "transport status", version: []byte{6, 0, 0}, status: iso7816.SwWrongData, transportErr: iso7816.StatusError(iso7816.SwWrongData), uncertain: true},
+		{name: "preview applet version", version: []byte{0, 0, 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			card := newYubiKeyPreviewStorageCard()
+			card.SetSuccessResponse(0xFD, test.version)
+			card.EnqueueResponse(0xF7, nil, iso7816.SwFileNotFound)
+			metadataKey := bytes.Clone(public)
+			if !test.match {
+				metadataKey[0] ^= 1
+			}
+			if test.omitPublic {
+				data := append(iso7816.EncodeTLV(0x01, []byte{algorithm}), iso7816.EncodeTLV(0x02, []byte{0x02, 0x01})...)
+				card.SetSuccessResponse(0xF7, data)
+			} else {
+				card.SetSuccessResponse(0xF7, encodeYubiKey6SlotMetadata(t, algorithm, iso7816.EncodeTLV(0x87, metadataKey)))
+			}
+			card.SetResponse(InsImportKey, nil, test.status)
+			if test.transportErr != nil {
+				card.RegisterINSHandler(InsImportKey, func(*emulator.Card, []byte) ([]byte, error) {
+					return nil, test.transportErr
+				})
+			}
+			card.SetSuccessResponse(0xDB, nil)
+			enqueueManagementAuth(card)
+			err := NewAdapter().ImportKey(newYubiKeyPolicySession(card), piv.SlotSignature, algorithm, seed, piv.PinPolicyOnce, piv.TouchPolicyAlways)
+			importCmd := findCommand(card, InsImportKey)
+			write := findCommand(card, 0xDB)
+			switch {
+			case test.version[0] == 0:
+				if !errors.Is(err, ErrKeyMutationUnsupported) || importCmd != nil || write != nil || findCommand(card, 0x87) != nil {
+					t.Fatalf("unknown preview was not rejected before authentication: %v", err)
+				}
+				return
+			case test.status != iso7816.SwSuccess:
+				var partial *adapters.SlotMutationError
+				if !iso7816.IsStatus(err, test.status) || errors.As(err, &partial) != test.uncertain ||
+					test.uncertain && !partial.PrivateKeyMayHaveChanged || write != nil {
+					t.Fatalf("card rejection did not preserve public objects: %v", err)
+				}
+			case !test.match:
+				var partial *adapters.SlotMutationError
+				if !errors.Is(err, piv.ErrPublicKeyConflict) || !errors.As(err, &partial) || !partial.PrivateKeyMayHaveChanged || write == nil {
+					t.Fatalf("expected old public evidence cleared and partial mutation on invalid metadata: %v", err)
+				}
+			default:
+				if err != nil || write == nil {
+					t.Fatalf("expected import and cleanup: %v", err)
+				}
+			}
+			command, err := iso7816.ParseCommand(importCmd)
+			if err != nil || command.P1 != algorithm || command.P2 != byte(piv.SlotSignature) {
+				t.Fatalf("invalid ML-DSA import command: %v", err)
+			}
+			want := iso7816.EncodeTLV(0x09, seed)
+			want = append(want, iso7816.EncodeTLV(piv.TagPinPolicy, []byte{piv.PinPolicyOnce})...)
+			want = append(want, iso7816.EncodeTLV(piv.TagTouchPolicy, []byte{piv.TouchPolicyAlways})...)
+			if !bytes.Equal(command.Data, want) {
+				t.Fatal("ML-DSA import payload does not contain the expected seed and policies")
+			}
+		})
+	}
 }
 
 func TestYubiKeyAdapterImportKeyDerivesPublicKey(t *testing.T) {

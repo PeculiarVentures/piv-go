@@ -48,8 +48,7 @@ func (e *UnsupportedPublicKeyError) Error() string {
 // the YubiKey 6 extension set. Extension algorithms are recognized for key
 // discovery and display; per the pqc-v1 matrix most card operations are
 // implemented (RSA-3072/4096, Ed25519, X25519 key agreement, ML-DSA, and
-// ML-KEM generate/import/decapsulation) while ML-KEM signing, on-card
-// encapsulation, and certificate import remain gaps.
+// ML-KEM generate/import/decapsulation).
 func IsYubiKey6Algorithm(algorithm byte) bool {
 	switch algorithm {
 	case AlgRSA3072, AlgRSA4096,
@@ -111,7 +110,7 @@ func inferOpaqueAlgorithm(tag uint, length int) (byte, bool) {
 // OpaquePrivateKey carries raw private key material for YubiKey 6 algorithms
 // without a Go standard-library private key representation. Algorithm holds
 // the PIV algorithm identifier (for example AlgEd25519) and Raw holds the
-// card encoding verbatim: 32-byte raw seed for Ed25519/X25519, and the
+// card encoding verbatim: 32-byte raw seed for Ed25519/X25519/ML-DSA, and the
 // 64-byte raw seed (FIPS 203 d||z) for ML-KEM import.
 type OpaquePrivateKey struct {
 	Algorithm byte
@@ -119,8 +118,7 @@ type OpaquePrivateKey struct {
 }
 
 // IsMLKEMAlgorithm reports whether the identifier selects an ML-KEM variant.
-// ML-KEM supports on-card generation, import, and decapsulation; signing,
-// on-card encapsulation, and certificate import stay unsupported.
+// ML-KEM supports on-card generation, import, and decapsulation.
 func IsMLKEMAlgorithm(algorithm byte) bool {
 	switch algorithm {
 	case AlgMLKEM512, AlgMLKEM768, AlgMLKEM1024:

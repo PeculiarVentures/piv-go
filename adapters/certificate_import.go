@@ -1,9 +1,7 @@
 package adapters
 
 import (
-	"bytes"
 	"crypto"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -48,8 +46,8 @@ func CertificateImportEvidenceError(err error) error {
 }
 
 // ParseCertificateImportKey parses the subject key of a DER certificate for
-// import. It checks the encoding and supported PIV key parameters, including
-// ML-DSA, without verifying the certificate's signature, trust or revocation.
+// import. It checks the encoding and supported PIV key profiles without
+// verifying the certificate's signature, trust or revocation.
 func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 	// Both the X.509 parser and ASN.1 struct decoding can ignore excess
 	// SEQUENCE members. Capture any fourth element to enforce the envelope.
@@ -107,35 +105,16 @@ func ParseCertificateImportKey(der []byte) (crypto.PublicKey, error) {
 			return nil, fmt.Errorf("%w: invalid ML-DSA signature parameters or length", ErrInvalidCertificate)
 		}
 	}
-	var spki struct {
-		Algorithm pkix.AlgorithmIdentifier
-		PublicKey asn1.BitString
-	}
-	rest, err = asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki)
+	key, err := piv.CertificateSubjectPublicKey(cert)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid subject public key: %w", ErrInvalidCertificate, err)
-	}
-	// Unmarshal permits extra SEQUENCE members, and x509 can right-align a
-	// BIT STRING. Require exactly the SPKI fields and a byte-aligned key.
-	encoded, err := asn1.Marshal(spki)
-	if err != nil || len(rest) != 0 || !bytes.Equal(encoded, cert.RawSubjectPublicKeyInfo) || spki.PublicKey.BitLength != 8*len(spki.PublicKey.Bytes) {
-		return nil, fmt.Errorf("%w: malformed SubjectPublicKeyInfo", ErrInvalidCertificate)
-	}
-	key := cert.PublicKey
-	if algorithm, ok := piv.MLDSAAlgorithmForOID(spki.Algorithm.Algorithm); ok {
-		size, _ := piv.MLDSAPublicKeyLength(algorithm)
-		if len(spki.Algorithm.Parameters.FullBytes) != 0 || len(spki.PublicKey.Bytes) != size {
-			return nil, fmt.Errorf("%w: invalid ML-DSA subject public key parameters or length", ErrInvalidCertificate)
+		var unsupported *piv.UnsupportedPublicKeyError
+		if errors.As(err, &unsupported) {
+			return nil, fmt.Errorf("%w: %w", ErrCertificateKeyUnsupported, err)
 		}
-		key = &piv.OpaquePublicKey{Algorithm: algorithm, Raw: spki.PublicKey.Bytes}
-	}
-	if rsaKey, ok := key.(*rsa.PublicKey); ok && !bytes.Equal(x509.MarshalPKCS1PublicKey(rsaKey), spki.PublicKey.Bytes) {
-		// Comparing the canonical PKCS #1 encoding also rules out trailing
-		// data or extra SEQUENCE members ignored by the X.509 parser.
-		return nil, fmt.Errorf("%w: malformed RSA subject public key", ErrInvalidCertificate)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCertificate, err)
 	}
 	if _, err := piv.PublicKeyAlgorithm(key); err != nil {
-		return nil, fmt.Errorf("%w: certificate subject algorithm %s: %w", ErrCertificateKeyUnsupported, spki.Algorithm.Algorithm, err)
+		return nil, fmt.Errorf("%w: %w", ErrCertificateKeyUnsupported, err)
 	}
 	return key, nil
 }

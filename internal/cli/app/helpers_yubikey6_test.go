@@ -111,15 +111,10 @@ func TestInferPublicKeyAlgorithmYubiKey6(t *testing.T) {
 	}
 }
 
-func TestEncodePublicKeyRejectsPQCOpaque(t *testing.T) {
-	for _, algorithm := range []byte{piv.AlgMLDSA44, piv.AlgMLDSA65, piv.AlgMLDSA87, piv.AlgMLKEM512, piv.AlgMLKEM768, piv.AlgMLKEM1024} {
-		_, err := EncodePublicKey(&piv.OpaquePublicKey{Algorithm: algorithm, Raw: []byte{0x01}}, "pem")
-		if err == nil {
-			t.Fatalf("algorithm 0x%02X: expected UnsupportedError, got nil", algorithm)
-		}
-		cliErr, ok := err.(*CLIError)
-		if !ok || cliErr.Code != "unsupported-capability" {
-			t.Fatalf("algorithm 0x%02X: expected unsupported-capability, got %#v", algorithm, err)
-		}
+func TestEncodePublicKeyRejectsAmbiguousOpaqueKey(t *testing.T) {
+	_, err := EncodePublicKey(&piv.OpaquePublicKey{Raw: make([]byte, 32)}, "pem")
+	cliErr, ok := err.(*CLIError)
+	if !ok || cliErr.Code != "unsupported-capability" {
+		t.Fatalf("expected unsupported-capability, got %#v", err)
 	}
 }

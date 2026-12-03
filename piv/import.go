@@ -58,17 +58,13 @@ const (
 // X25519 accepts *ecdh.PrivateKey, and both accept *OpaquePrivateKey,
 // OpaquePrivateKey, or a raw 32-byte []byte. ML-KEM imports the 64-byte raw
 // seed (FIPS 203 d||z, identical for all variants) via tag 0x0A, accepting
-// *OpaquePrivateKey, OpaquePrivateKey, or a raw []byte; the card expands the
-// seed into the full decapsulation key internally. ML-DSA has no import
-// APDU and gap-rejects without sending a command. The
-// algorithm byte selects the key type and must match the private key. Policy
+// *OpaquePrivateKey, OpaquePrivateKey, or a raw []byte. ML-DSA uses the same
+// input types with the 32-byte FIPS 204 seed via tag 0x09. The algorithm
+// byte selects the key type and must match the private key. Policy
 // value 0x00 (default) omits the corresponding tag, in which case the device
 // applies its own default policy instead of preserving the slot's previous
 // policy; values above 0x03 are rejected.
 func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
-	if IsMLDSAAlgorithm(algorithm) {
-		return unsupportedExtendedAlgorithmError("import", algorithm)
-	}
 	data, err := encodeImportKeyData(algorithm, privateKey, pinPolicy, touchPolicy)
 	if err != nil {
 		return err
@@ -123,11 +119,7 @@ func (c *Client) importKeyChunk(cla byte, slot Slot, algorithm byte, chunk []byt
 		Data: chunk,
 		Le:   -1,
 	}
-	resp, err := c.sendCommand(cmd)
-	if err != nil {
-		return fmt.Errorf("piv: import key into slot %s: %w", slot, err)
-	}
-	if err := resp.Err(); err != nil {
+	if _, err := c.ExecuteChecked(cmd); err != nil {
 		return fmt.Errorf("piv: import key into slot %s: %w", slot, err)
 	}
 	return nil
@@ -285,8 +277,8 @@ func paddedBigInt(value *big.Int, length int) []byte {
 // opaqueImportFields validates raw private key material for Ed25519/X25519
 // and ML-KEM import and resolves the IMPORT KEY tag: 0x07 for Ed25519,
 // 0x08 for X25519, and 0x0A for ML-KEM. Ed25519/X25519 take a 32-byte raw
-// seed; ML-KEM takes the 64-byte raw seed (FIPS 203 d||z, identical for all
-// variants), which the card expands into the full decapsulation key. A zero
+// seed. ML-DSA takes the 32-byte seed and ML-KEM takes the 64-byte seed
+// (FIPS 203 d||z). The card expands both into the full private key. A zero
 // key algorithm defers to the requested algorithm. Algorithm mismatch and
 // wrong lengths are rejected before any APDU is sent.
 func opaqueImportFields(requestedAlgorithm byte, keyAlgorithm byte, raw []byte) ([]byte, uint, error) {
@@ -297,6 +289,9 @@ func opaqueImportFields(requestedAlgorithm byte, keyAlgorithm byte, raw []byte) 
 		tag = 0x07
 	case AlgX25519:
 		tag = 0x08
+	case AlgMLDSA44, AlgMLDSA65, AlgMLDSA87:
+		tag = 0x09
+		wantLen = MLDSASeedLength
 	case AlgMLKEM512, AlgMLKEM768, AlgMLKEM1024:
 		tag = 0x0A
 		wantLen = MLKEMSeedLength

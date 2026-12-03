@@ -13,6 +13,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"math/big"
+	"os"
 	"testing"
 	"time"
 
@@ -167,6 +168,59 @@ func TestCertificateImportAllowsClassicalIssuerForMLDSASubject(t *testing.T) {
 	got, err := ParseCertificateImportKey(der)
 	if err != nil || !piv.PublicKeysEqual(got, key) {
 		t.Fatalf("classical issuer with ML-DSA subject error = %v", err)
+	}
+}
+
+func TestCertificateImportValidatesMLDSAKeyUsage(t *testing.T) {
+	issuer := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	size, _ := piv.MLDSAPublicKeyLength(piv.AlgMLDSA44)
+	spki, err := piv.MarshalPKIXPublicKey(&piv.OpaquePublicKey{Algorithm: piv.AlgMLDSA44, Raw: make([]byte, size)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		usage x509.KeyUsage
+		valid bool
+	}{
+		{name: "signing", usage: x509.KeyUsageDigitalSignature, valid: true},
+		{name: "encipherment", usage: x509.KeyUsageKeyEncipherment},
+		{name: "signing and agreement", usage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyAgreement},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			template := &x509.Certificate{SerialNumber: big.NewInt(1), KeyUsage: tc.usage}
+			der, err := x509.CreateCertificate(rand.Reader, template, template, issuer.Public(), issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal(err)
+			}
+			der = replaceCertificateTestSPKI(t, der, cert.RawSubjectPublicKeyInfo, spki)
+			_, err = ParseCertificateImportKey(der)
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrInvalidCertificate) {
+				t.Fatalf("ParseCertificateImportKey() = %v", err)
+			}
+		})
+	}
+}
+
+func TestCertificateImportRejectsNoncanonicalKeyUsage(t *testing.T) {
+	der, err := os.ReadFile("../piv/testdata/key-agreement-x25519.der")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCertificateImportKey(der); err != nil {
+		t.Fatalf("valid X25519 certificate: %v", err)
+	}
+	canonical := []byte{0x03, 0x02, 0x03, 0x08}
+	if !bytes.Contains(der, canonical) {
+		t.Fatal("fixture is missing the expected keyUsage encoding")
+	}
+	der = bytes.Replace(der, canonical, []byte{0x03, 0x02, 0x00, 0x08}, 1)
+	if _, err := ParseCertificateImportKey(der); !errors.Is(err, ErrInvalidCertificate) {
+		t.Fatalf("accepted noncanonical keyUsage: %v", err)
 	}
 }
 

@@ -3,14 +3,15 @@ package app
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -248,22 +249,15 @@ func parsePrivateKeyDER(data []byte) (crypto.PrivateKey, error) {
 	return nil, IOError("unable to parse private key input", "provide a PKCS #8, SEC 1, or PKCS #1 encoded private key", nil)
 }
 
-// ParsePrivateKeyForAlgorithm parses private key input for a key import with
-// algorithm context. Baseline algorithms use ParsePrivateKeyData directly.
-// Ed25519/X25519 first try the PEM/DER encodings (PKCS #8 round-trips for
-// both); when that fails they fall back to a raw 32-byte seed supplied as
-// binary, hex (64 characters), or base64 (44 characters), returned as
-// *piv.OpaquePrivateKey. ML-KEM accepts only the raw 64-byte seed
-// (FIPS 203 d||z, identical for all variants) supplied as binary, hex, or
-// base64, returned as *piv.OpaquePrivateKey. Document the raw fallback for
-// --in handling.
+// ParsePrivateKeyForAlgorithm parses PEM, DER, or supported raw seeds for
+// key import. Post-quantum keys are returned as algorithm-tagged seeds.
 func ParsePrivateKeyForAlgorithm(data []byte, algorithm byte) (crypto.PrivateKey, error) {
-	if piv.IsMLKEMAlgorithm(algorithm) {
-		raw, err := parseRawKeyBytes(data, piv.MLKEMSeedLength)
+	if piv.IsMLKEMAlgorithm(algorithm) || piv.IsMLDSAAlgorithm(algorithm) {
+		key, err := parsePQPrivateKeyInput(data, algorithm)
 		if err != nil {
-			return nil, IOError("unable to parse private key input", fmt.Sprintf("provide a raw %d-byte seed (binary, hex, or base64) for %s", piv.MLKEMSeedLength, AlgorithmName(algorithm)), err)
+			return nil, err
 		}
-		return &piv.OpaquePrivateKey{Algorithm: algorithm, Raw: raw}, nil
+		return key, nil
 	}
 	if algorithm != piv.AlgEd25519 && algorithm != piv.AlgX25519 {
 		return ParsePrivateKeyData(data)
@@ -276,6 +270,41 @@ func ParsePrivateKeyForAlgorithm(data []byte, algorithm byte) (crypto.PrivateKey
 		return nil, IOError("unable to parse private key input", "provide a PKCS #8 private key or a raw 32-byte seed (binary, hex, or base64) for ed25519/x25519", err)
 	}
 	return &piv.OpaquePrivateKey{Algorithm: algorithm, Raw: raw}, nil
+}
+
+func parsePQPrivateKeyInput(data []byte, algorithm byte) (*piv.OpaquePrivateKey, error) {
+	seedLength := piv.MLDSASeedLength
+	if piv.IsMLKEMAlgorithm(algorithm) {
+		seedLength = piv.MLKEMSeedLength
+	}
+	hint := fmt.Sprintf("provide a seed-bearing PKCS #8 key or a raw %d-byte seed for %s", seedLength, AlgorithmName(algorithm))
+	trimmed := bytes.TrimSpace(data)
+	der := data
+	if bytes.HasPrefix(trimmed, []byte("-----BEGIN ")) && len(data) != seedLength {
+		if bytes.Contains(trimmed, []byte("\n-----BEGIN ")) {
+			return nil, IOError("expected one PKCS #8 PEM private key", hint, nil)
+		}
+		block, rest := pem.Decode(trimmed)
+		if block == nil || block.Type != "PRIVATE KEY" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+			return nil, IOError("invalid PKCS #8 PEM private key", hint, nil)
+		}
+		der = block.Bytes
+		defer clear(der)
+	} else if seed, err := parseRawKeyBytes(data, seedLength); err == nil {
+		return &piv.OpaquePrivateKey{Algorithm: algorithm, Raw: seed}, nil
+	}
+	key, err := piv.ParsePQPKCS8PrivateKey(der)
+	if errors.Is(err, piv.ErrPrivateKeySeedRequired) {
+		return nil, IOError("the private key contains only expanded material", hint, err)
+	}
+	if err != nil {
+		return nil, IOError("unable to parse private key input", hint, err)
+	}
+	if key.Algorithm != algorithm {
+		clear(key.Raw)
+		return nil, UsageError(fmt.Sprintf("import key type mismatch: input contains %s", AlgorithmName(key.Algorithm)), hint)
+	}
+	return key, nil
 }
 
 func parseRawSeed(data []byte) ([]byte, error) {
@@ -375,6 +404,10 @@ func AlgorithmName(value byte) string {
 // InferPublicKeyAlgorithm resolves a PIV algorithm identifier from a public key.
 func InferPublicKeyAlgorithm(publicKey crypto.PublicKey) (byte, string, error) {
 	switch key := publicKey.(type) {
+	case *ecdh.PublicKey:
+		if key != nil && key.Curve() == ecdh.X25519() {
+			return piv.AlgX25519, "x25519", nil
+		}
 	case *ecdsa.PublicKey:
 		switch key.Curve {
 		case elliptic.P256():
@@ -403,9 +436,8 @@ func InferPublicKeyAlgorithm(publicKey crypto.PublicKey) (byte, string, error) {
 		return inferOpaqueKeyAlgorithm(key.Algorithm, publicKey)
 	case piv.OpaquePublicKey:
 		return inferOpaqueKeyAlgorithm(key.Algorithm, publicKey)
-	default:
-		return 0, "", UnsupportedError(fmt.Sprintf("unsupported public key type %T", publicKey), "use piv key public to inspect the slot")
 	}
+	return 0, "", UnsupportedError(fmt.Sprintf("unsupported public key type %T", publicKey), "use piv key public to inspect the slot")
 }
 
 // inferOpaqueKeyAlgorithm resolves a PIV algorithm identifier from a
@@ -416,28 +448,6 @@ func inferOpaqueKeyAlgorithm(algorithm byte, publicKey crypto.PublicKey) (byte, 
 		return algorithm, AlgorithmName(algorithm), nil
 	}
 	return 0, "", UnsupportedError(fmt.Sprintf("unsupported public key type %T", publicKey), "use piv key public to inspect the slot")
-}
-
-// ed25519OpaqueRaw extracts the 32-byte raw key from an Ed25519 opaque
-// public key in either pointer or value form.
-func ed25519OpaqueRaw(publicKey crypto.PublicKey) ([]byte, bool) {
-	var algorithm byte
-	var raw []byte
-	switch key := publicKey.(type) {
-	case *piv.OpaquePublicKey:
-		if key == nil {
-			return nil, false
-		}
-		algorithm, raw = key.Algorithm, key.Raw
-	case piv.OpaquePublicKey:
-		algorithm, raw = key.Algorithm, key.Raw
-	default:
-		return nil, false
-	}
-	if algorithm != piv.AlgEd25519 || len(raw) != 32 {
-		return nil, false
-	}
-	return append([]byte(nil), raw...), true
 }
 
 // opaquePublicKeyAlgorithm extracts the algorithm identifier from a YubiKey 6
@@ -453,18 +463,6 @@ func opaquePublicKeyAlgorithm(publicKey crypto.PublicKey) (byte, bool) {
 		return key.Algorithm, true
 	default:
 		return 0, false
-	}
-}
-
-// isPostQuantumAlgorithm reports whether the identifier selects an ML-DSA
-// or ML-KEM algorithm without a PEM/DER encoding in this release.
-func isPostQuantumAlgorithm(algorithm byte) bool {
-	switch algorithm {
-	case piv.AlgMLDSA44, piv.AlgMLDSA65, piv.AlgMLDSA87,
-		piv.AlgMLKEM512, piv.AlgMLKEM768, piv.AlgMLKEM1024:
-		return true
-	default:
-		return false
 	}
 }
 
@@ -517,34 +515,12 @@ func ParseCertificateDataRaw(data []byte) ([]byte, error) {
 	return append([]byte(nil), data...), nil
 }
 
-// EncodePublicKey serializes a public key as PEM or DER.
-//
-// Post-quantum YubiKey 6 keys (ML-DSA/ML-KEM), X25519, and ambiguous opaque
-// keys have no PEM/DER encoding here and report an unsupported capability
-// instead of panicking inside x509. Ed25519 opaque keys (32-byte raw) encode
-// through the standard library.
+// EncodePublicKey serializes a public key as PKIX PEM or DER.
 func EncodePublicKey(publicKey crypto.PublicKey, format string) ([]byte, error) {
-	if algorithm, ok := opaquePublicKeyAlgorithm(publicKey); ok && isPostQuantumAlgorithm(algorithm) {
-		return nil, UnsupportedError("the selected slot uses a post-quantum algorithm without PEM or DER encoding support", "use piv key public --format raw, base64, or hex for the opaque key bytes")
+	if algorithm, ok := opaquePublicKeyAlgorithm(publicKey); ok && algorithm == 0 {
+		return nil, UnsupportedError("the selected slot key lacks algorithm context for PEM or DER export", "use piv key public --format raw, base64, or hex")
 	}
-	if raw, ok := ed25519OpaqueRaw(publicKey); ok {
-		der, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(raw))
-		if err != nil {
-			return nil, InternalError("unable to encode public key", "inspect the slot and retry", err)
-		}
-		switch strings.ToLower(strings.TrimSpace(format)) {
-		case "", "pem":
-			return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), nil
-		case "der":
-			return der, nil
-		default:
-			return nil, UsageError(fmt.Sprintf("unsupported public key format %q", format), "use pem or der")
-		}
-	}
-	if _, ok := opaquePublicKeyAlgorithm(publicKey); ok {
-		return nil, UnsupportedError("the selected slot uses an opaque key without PEM or DER encoding support", "use piv key public --format raw, base64, or hex for the opaque key bytes")
-	}
-	der, err := x509.MarshalPKIXPublicKey(publicKey)
+	der, err := piv.MarshalPKIXPublicKey(publicKey)
 	if err != nil {
 		return nil, InternalError("unable to encode public key", "inspect the slot and retry", err)
 	}
