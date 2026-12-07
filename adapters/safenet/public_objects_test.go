@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,29 +161,106 @@ func TestDescribeSlotsMatchesSafeNetFusionPublicReadTrace(t *testing.T) {
 	testtrace.RequireMatchFile(t, "testdata/read_public_slots_apdu_trace.txt", card.APDULog())
 }
 
-func TestCHUIDMissingAliasWrongDataIsPublicObjectAbsence(t *testing.T) {
+func TestCHUIDFallback(t *testing.T) {
+	chuid := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x35, []byte("20360101")))
+	transportErr := errors.New("test transport failure")
+	statusTransportErr := fmt.Errorf("test transport failure: %w", iso7816.StatusError(iso7816.SwFileNotFound))
+	selectPIV := []byte{0x00, 0xA4, 0x04, 0x00, 0x0B, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00}
+	getStandard := []byte{0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02, 0x00}
+	getAlias := []byte{0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0xFF, 0xF3, 0x02, 0x00}
+	getResponse := []byte{0x00, 0xC0, 0x00, 0x00, 0x03}
 	for _, tc := range []struct {
-		name       string
-		standardSW uint16
-		aliasSW    uint16
-		wantSW     uint16
-		wantReads  int
+		name           string
+		standardSW     uint16
+		standardErr    error
+		aliasSW        uint16
+		aliasErr       error
+		continuationSW uint16
+		wantData       []byte
+		wantErr        error
+		wantReads      [][]byte
 	}{
-		{name: "missing alias", standardSW: iso7816.SwFileNotFound, aliasSW: iso7816.SwWrongData, wantSW: iso7816.SwFileNotFound, wantReads: 2},
-		{name: "standard wrong data", standardSW: iso7816.SwWrongData, wantSW: iso7816.SwWrongData, wantReads: 1},
-		{name: "alias security failure", standardSW: iso7816.SwFileNotFound, aliasSW: iso7816.SwSecurityNotSatisfied, wantSW: iso7816.SwSecurityNotSatisfied, wantReads: 2},
+		{name: "prefer standard data", standardSW: iso7816.SwSuccess, wantData: chuid, wantReads: [][]byte{getStandard}},
+		{name: "missing standard falls back", standardSW: iso7816.SwFileNotFound, aliasSW: iso7816.SwSuccess,
+			wantData: chuid, wantReads: [][]byte{getStandard, getAlias}},
+		{name: "wrong data on standard falls back", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwSuccess,
+			wantData: chuid, wantReads: [][]byte{getStandard, getAlias}},
+		{name: "missing standard and wrong data on alias", standardSW: iso7816.SwFileNotFound, aliasSW: iso7816.SwWrongData,
+			wantErr: iso7816.StatusError(iso7816.SwFileNotFound), wantReads: [][]byte{getStandard, getAlias}},
+		{name: "both report wrong data", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwWrongData,
+			wantErr: iso7816.StatusError(iso7816.SwFileNotFound), wantReads: [][]byte{getStandard, getAlias}},
+		{name: "alias reports file not found", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwFileNotFound,
+			wantErr: iso7816.StatusError(iso7816.SwFileNotFound), wantReads: [][]byte{getStandard, getAlias}},
+		{name: "alias reports referenced data not found", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwReferencedDataNotFound,
+			wantErr: iso7816.StatusError(iso7816.SwReferencedDataNotFound), wantReads: [][]byte{getStandard, getAlias}},
+		{name: "alias security failure", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwSecurityNotSatisfied,
+			wantErr: iso7816.StatusError(iso7816.SwSecurityNotSatisfied), wantReads: [][]byte{getStandard, getAlias}},
+		{name: "alias transport failure", standardSW: iso7816.SwWrongData, aliasErr: transportErr,
+			wantErr: transportErr, wantReads: [][]byte{getStandard, getAlias}},
+		{name: "standard referenced data not found stays intact", standardSW: iso7816.SwReferencedDataNotFound,
+			wantErr: iso7816.StatusError(iso7816.SwReferencedDataNotFound), wantReads: [][]byte{getStandard}},
+		{name: "standard security failure", standardSW: iso7816.SwSecurityNotSatisfied,
+			wantErr: iso7816.StatusError(iso7816.SwSecurityNotSatisfied), wantReads: [][]byte{getStandard}},
+		{name: "standard continuation wrong data", standardSW: 0x6103, continuationSW: iso7816.SwWrongData,
+			wantErr: iso7816.StatusError(iso7816.SwWrongData), wantReads: [][]byte{getStandard, getResponse}},
+		{name: "standard continuation file not found", standardSW: 0x6103, continuationSW: iso7816.SwFileNotFound,
+			aliasSW: iso7816.SwSuccess, wantErr: iso7816.StatusError(iso7816.SwFileNotFound), wantReads: [][]byte{getStandard, getResponse}},
+		{name: "standard transport failure carrying file not found", standardErr: statusTransportErr, aliasSW: iso7816.SwSuccess,
+			wantErr: statusTransportErr, wantReads: [][]byte{getStandard}},
+		{name: "alias continuation failure", standardSW: iso7816.SwWrongData, aliasSW: 0x6103, continuationSW: iso7816.SwWrongData,
+			wantErr: iso7816.StatusError(iso7816.SwWrongData), wantReads: [][]byte{getStandard, getAlias, getResponse}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := emulator.NewCard()
 			card.SetSuccessResponse(0xA4, nil)
-			card.EnqueueResponse(0xCB, nil, tc.standardSW)
-			card.EnqueueResponse(0xCB, nil, tc.aliasSW)
-			data, err := NewAdapter().CHUID(adapters.NewSession(piv.NewClient(card)))
-			if len(data) != 0 || !iso7816.IsStatus(err, tc.wantSW) {
-				t.Fatalf("CHUID = %X, %v; want status %04X and no public object", data, err, tc.wantSW)
+			card.SetResponse(0xC0, nil, tc.continuationSW)
+			if tc.standardErr != nil {
+				card.RegisterPrefixHandler(getStandard, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+					return nil, tc.standardErr
+				})
 			}
-			if len(card.TransmittedCommands) != tc.wantReads+1 {
-				t.Fatalf("commands = %d, want SELECT and %d reads", len(card.TransmittedCommands), tc.wantReads)
+			for _, status := range []uint16{tc.standardSW, tc.aliasSW} {
+				if status == 0 {
+					continue
+				}
+				var data []byte
+				if status == iso7816.SwSuccess {
+					data = chuid
+				}
+				card.EnqueueResponse(0xCB, data, status)
+			}
+			if tc.aliasErr != nil {
+				card.RegisterPrefixHandler(getAlias, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+					return nil, tc.aliasErr
+				})
+			}
+			data, err := NewAdapter().CHUID(adapters.NewSession(piv.NewClient(card)))
+			if !bytes.Equal(data, tc.wantData) || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("CHUID = %X, %v; want %X, %v", data, err, tc.wantData, tc.wantErr)
+			}
+			wantCommands := append([][]byte{selectPIV}, tc.wantReads...)
+			if !slices.EqualFunc(card.TransmittedCommands, wantCommands, bytes.Equal) {
+				t.Fatalf("commands = %X, want %X", card.TransmittedCommands, wantCommands)
+			}
+		})
+	}
+}
+
+func TestCHUIDPreservesWrongDataOutsideSafeNetGETData(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		adapter adapters.Adapter
+		ins     byte
+	}{
+		{name: "standard PIV read", ins: 0xCB},
+		{name: "SafeNet select", adapter: NewAdapter(), ins: 0xA4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetResponse(tc.ins, nil, iso7816.SwWrongData)
+			_, err := adapters.ReadCHUIDWithSession(adapters.NewSession(piv.NewClient(card)), tc.adapter)
+			if !iso7816.IsStatus(err, iso7816.SwWrongData) || len(card.TransmittedCommands) != 1 {
+				t.Fatalf("CHUID error = %v, commands = %X; want 6A80 from one command", err, card.TransmittedCommands)
 			}
 		})
 	}
