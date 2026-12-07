@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"crypto/elliptic"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -69,6 +70,61 @@ func TestRenderInfo_ShowsChuid(t *testing.T) {
 	got := buf.String()
 	if !strings.Contains(got, "FASC-N: AABBCCDD") || !strings.Contains(got, "GUID: 11223344556677889900AABBCCDDEEFF") || !strings.Contains(got, "Expiration: 20360401") {
 		t.Fatalf("expected CHUID components in output, got %q", got)
+	}
+}
+
+func TestInfoSafeNetCHUIDWarningsDependOnStatusOrigin(t *testing.T) {
+	const reader = "SafeNet eToken Fusion"
+	getStandard := []byte{0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02}
+	getAlias := []byte{0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0xFF, 0xF3, 0x02}
+	for _, tc := range []struct {
+		name           string
+		adapter        string
+		standardSW     uint16
+		standardErr    error
+		aliasSW        uint16
+		continuationSW uint16
+		wantWarning    bool
+	}{
+		{name: "direct alias wrong data", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwWrongData},
+		{name: "direct alias file not found", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwFileNotFound},
+		{name: "direct standard referenced data not found", standardSW: iso7816.SwReferencedDataNotFound},
+		{name: "direct alias referenced data not found", standardSW: iso7816.SwWrongData, aliasSW: iso7816.SwReferencedDataNotFound},
+		{name: "standard continuation file not found", standardSW: 0x6103,
+			continuationSW: iso7816.SwFileNotFound, wantWarning: true},
+		{name: "alias continuation referenced data not found", standardSW: iso7816.SwWrongData, aliasSW: 0x6103,
+			continuationSW: iso7816.SwReferencedDataNotFound, wantWarning: true},
+		{name: "transport failure wraps file not found",
+			standardErr: fmt.Errorf("test transport error: %w", iso7816.StatusError(iso7816.SwFileNotFound)), wantWarning: true},
+		{name: "standard adapter retains its warning policy", adapter: "standard", standardSW: 0x6103,
+			continuationSW: iso7816.SwFileNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			stubSelect(card)
+			card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+			card.SetResponse(0xC0, nil, tc.continuationSW)
+			card.RegisterPrefixHandler(getStandard, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				return emulator.BuildResponse(nil, tc.standardSW), tc.standardErr
+			})
+			card.RegisterPrefixHandler(getAlias, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				return emulator.BuildResponse(nil, tc.aliasSW), nil
+			})
+			info := NewInfoService(newPQCResolver(card, reader))
+			response, err := info.Info(t.Context(), InfoRequest{
+				Global: GlobalOptions{Reader: reader, Adapter: tc.adapter}, Sections: []string{"summary"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var hasWarning bool
+			for _, warning := range response.Warnings {
+				hasWarning = hasWarning || warning.Code == "chuid-read-failed"
+			}
+			if hasWarning != tc.wantWarning {
+				t.Fatalf("warnings = %+v, want CHUID read warning %v", response.Warnings, tc.wantWarning)
+			}
+		})
 	}
 }
 

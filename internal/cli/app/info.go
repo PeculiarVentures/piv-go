@@ -13,6 +13,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
+	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -104,7 +105,7 @@ func (s *InfoService) Info(ctx context.Context, request InfoRequest) (response R
 		}
 		if chuid, readErr := adapters.ReadCHUID(target.Runtime); readErr == nil {
 			result.CHUID = chuid
-		} else if !(iso7816.IsStatus(readErr, iso7816.SwFileNotFound) || iso7816.IsStatus(readErr, iso7816.SwReferencedDataNotFound)) {
+		} else if !isCHUIDNotFound(target.Runtime.Adapter, readErr) {
 			warnings = append(warnings, Warning{Code: "chuid-read-failed", Message: readErr.Error()})
 		}
 	}
@@ -137,6 +138,13 @@ func (s *InfoService) Info(ctx context.Context, request InfoRequest) (response R
 	}
 	response.traceLines = target.TraceLines()
 	return response, nil
+}
+
+func isCHUIDNotFound(adapter adapters.Adapter, err error) bool {
+	if _, ok := adapter.(*safenet.Adapter); ok {
+		return safenet.IsCHUIDNotFound(err)
+	}
+	return iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound)
 }
 
 func formatSerial(adapter adapters.Adapter, serial []byte) string {

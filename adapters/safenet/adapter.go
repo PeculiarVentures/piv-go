@@ -1,6 +1,7 @@
 package safenet
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -66,9 +67,9 @@ func (a *Adapter) MatchReader(readerName string) bool {
 
 // CHUID returns the token CHUID object for SafeNet tokens.
 //
-// SafeNet may store CHUID in the standard PIV object or in a vendor-specific
-// alias object. This method prefers the standard CHUID object and falls back
-// to SafeNet's metadata alias when necessary.
+// SafeNet can expose CHUID at the standard PIV address and at a vendor alias.
+// Prefer the standard address and try the alias when GET DATA itself returns
+// 6A82 or 6A80 for the standard CHUID.
 func (a *Adapter) CHUID(session *adapters.Session) ([]byte, error) {
 	if err := session.Client.Select(); err != nil {
 		return nil, fmt.Errorf("safenet: select PIV application: %w", err)
@@ -78,10 +79,19 @@ func (a *Adapter) CHUID(session *adapters.Session) ([]byte, error) {
 	if err == nil {
 		return chuid, nil
 	}
-	if iso7816.IsStatus(err, iso7816.SwFileNotFound) {
+	status, _ := piv.CommandResponseStatus(err)
+	if status == iso7816.SwFileNotFound || status == iso7816.SwWrongData {
 		return readPublicObject(session.Client, safeNetCHUIDAlias)
 	}
 	return nil, err
+}
+
+// IsCHUIDNotFound reports whether an error from Adapter.CHUID represents
+// confirmed absence from a direct GET DATA status.
+func IsCHUIDNotFound(err error) bool {
+	status, _ := piv.CommandResponseStatus(err)
+	var missingAlias missingCHUIDAliasError
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound || errors.As(err, &missingAlias)
 }
 
 // Capabilities reports how SafeNet support is split between standard PIV flows
