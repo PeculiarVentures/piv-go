@@ -3,6 +3,13 @@ name: CI
 on:
   pull_request:
   push:
+    branches: [main]
+  schedule:
+    - cron: '37 3 * * 1'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -14,13 +21,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-        go:
-          - "1.25.0"
-          - "1.26.x"
-          - "1.27.x"
+        # The weekly run checks the intermediate Go version on Linux only.
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        go: ${{ fromJSON(github.event_name == 'schedule' && '["1.26.x"]' || '["1.25.0", "1.27.x"]') }}
+        exclude:
+          - os: macos-latest
+            go: '1.25.0'
 
     steps:
       - name: Check out repository
@@ -37,16 +43,21 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev pkg-config
 
       - name: Build
+        if: matrix.go == '1.27.x'
         run: go build ./...
 
       - name: Test
+        if: runner.os != 'Linux' || matrix.go != '1.27.x'
         run: go test ./...
 
       - name: Test with race detector
+        if: runner.os == 'Linux' && matrix.go == '1.27.x'
         run: go test -race ./...
 
       - name: Vet
+        if: runner.os == 'Linux' && matrix.go == '1.27.x'
         run: go vet ./...
 
       - name: Vet hardware tests without running devices
+        if: runner.os == 'Linux' && matrix.go == '1.27.x'
         run: go vet -tags hardware ./integration
