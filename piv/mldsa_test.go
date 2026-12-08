@@ -1266,6 +1266,61 @@ func TestMLDSAGoldenDeterminism(t *testing.T) {
 	}
 }
 
+func TestMarshalMLDSATBSCertificateValidityDER(t *testing.T) {
+	plusOne := time.FixedZone("UTC+01:00", 60*60)
+	minusFiveThirty := time.FixedZone("UTC-05:30", -(5*60+30)*60)
+	start := time.Date(2026, 12, 8, 15, 53, 19, 0, time.UTC)
+	end := time.Date(2027, 12, 8, 15, 58, 19, 0, time.UTC)
+	const utcValidity = "\x30\x1e\x17\x0d261208155319Z\x17\x0d271208155819Z"
+	pub, _ := mldsaKATKey(t, AlgMLDSA44)
+	key := &OpaquePublicKey{Algorithm: AlgMLDSA44, Raw: pub}
+
+	for _, tt := range []struct {
+		name         string
+		notBefore    time.Time
+		notAfter     time.Time
+		wantValidity string
+	}{
+		{
+			name:         "positive offset",
+			notBefore:    start.In(plusOne),
+			notAfter:     end.In(plusOne),
+			wantValidity: utcValidity,
+		},
+		{
+			name:         "negative offset",
+			notBefore:    start.In(minusFiveThirty),
+			notAfter:     end.In(minusFiveThirty),
+			wantValidity: utcValidity,
+		},
+		{
+			name: "2049 to 2050",
+			// The offsets put both dates in the opposite year from UTC.
+			notBefore:    time.Date(2050, 1, 1, 0, 30, 0, 0, plusOne),
+			notAfter:     time.Date(2049, 12, 31, 19, 0, 0, 0, minusFiveThirty),
+			wantValidity: "\x30\x20\x17\x0d491231233000Z\x18\x0f20500101003000Z",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			der, err := MarshalMLDSATBSCertificate(&MLDSACertificateTemplate{
+				SerialNumber: big.NewInt(1),
+				NotBefore:    tt.notBefore,
+				NotAfter:     tt.notAfter,
+			}, AlgMLDSA44, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tbs mldsaTBSCertificate
+			if rest, err := asn1.Unmarshal(der, &tbs); err != nil || len(rest) != 0 {
+				t.Fatalf("unmarshal TBSCertificate: trailing bytes %x, error %v", rest, err)
+			}
+			if got := tbs.Validity.FullBytes; !bytes.Equal(got, []byte(tt.wantValidity)) {
+				t.Fatalf("Validity DER = %q, want %q", got, tt.wantValidity)
+			}
+		})
+	}
+}
+
 func TestMarshalMLDSATBSCertificateRejects(t *testing.T) {
 	pub44, _ := mldsaKATKey(t, AlgMLDSA44)
 	good := &MLDSACertificateTemplate{
