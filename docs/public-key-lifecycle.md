@@ -460,7 +460,7 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | YubiKey 5, modeled version 5.7.4 | P-256 lifecycle | Pending |
 | YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle rechecked in slot `9C` on `7ee4c0f`. Private-key deletion and partial-deletion recovery were qualified on `4585e3a`. X25519 and ML-KEM import and certificate workflows, ML-DSA key generation and certificate workflows, and low-level ML-DSA import were exercised. Managed ML-DSA import remains pending. See the preview results below. |
 | YubiKey 5 NFC (reported model), PQC beta firmware 6.0.0.beta.0 / raw PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 key and certificate import and preservation across rejected replacements verified in slot `9E` on `ed7cb17`. See the beta results below. |
-| SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
+| SafeNet eToken Fusion, firmware unrecorded | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | [P-256 certificate lifecycle](safenet-fusion.md#certificate-lifecycle-on-the-tested-device) passed in slot `9C` on `df65413` with an existing key. The original certificate absence and signing key were verified after reconnect. |
 
 ### YubiKey NEO hardware result
 
