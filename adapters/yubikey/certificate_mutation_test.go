@@ -25,7 +25,7 @@ type certificateStorage struct {
 	readError   map[uint]uint16
 	writeError  map[uint]uint16
 	ignoreWrite map[uint]bool
-	beforeWrite func(tag uint) (uint16, error)
+	beforeWrite func(tag uint, data []byte) (uint16, error)
 	beforeRead  func(card *emulator.Card)
 	writes      []uint
 }
@@ -89,7 +89,7 @@ func newCertificateStorageForSlot(t *testing.T, slot piv.Slot, standard, standal
 			if bytes.Equal(selector.Value, iso7816.EncodeTag(tag)) {
 				storage.writes = append(storage.writes, tag)
 				if storage.beforeWrite != nil {
-					status, err := storage.beforeWrite(tag)
+					status, err := storage.beforeWrite(tag, data)
 					if err != nil {
 						return nil, err
 					}

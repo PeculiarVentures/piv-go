@@ -459,6 +459,7 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Stale certificate repair and corrupt certificate cleanup rechecked with native metadata for P-256 in slot `9C` on `7ee4c0f`. |
 | YubiKey 5, modeled version 5.7.4 | P-256 lifecycle | Pending |
 | YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle rechecked in slot `9C` on `7ee4c0f`. Private-key deletion and partial-deletion recovery were qualified on `4585e3a`. X25519 and ML-KEM import and certificate workflows, ML-DSA key generation and certificate workflows, and low-level ML-DSA import were exercised. Managed ML-DSA import remains pending. See the preview results below. |
+| YubiKey 5 NFC (reported model), PQC beta firmware 6.0.0.beta.0 / raw PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 key and certificate import and preservation across rejected replacements verified in slot `9E` on `ed7cb17`. See the beta results below. |
 | SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
 
 ### YubiKey NEO hardware result
@@ -626,6 +627,28 @@ preview slot `9E`. A 19,000-byte DER replacement succeeded. After the
 the original error. A fresh PC/SC connection verified the original raw
 object byte for byte and confirmed the slot public key was unchanged.
 A final reconnect verified that the test key and certificate were removed.
+
+#### YubiKey 6 PQC beta
+
+The device reported YubiKey 5 NFC with firmware `6.0.0.beta.0`. Raw PIV
+GET VERSION returned `0.0.1`, while YubiKey Manager displayed `6.0.0`.
+After a PIV reset, `ed7cb17` imported a P-256 key and a matching 312-byte
+DER certificate into slot `9E` over USB PC/SC. Certificate readback
+matched byte for byte, and OpenSSL verified a signature made by the card.
+
+Matching replacements of 14,355 and 19,355 DER bytes returned `6A84` on
+the final `PUT DATA` APDU. A 25,355-byte replacement returned `6700`
+during chaining. Readback after reconnect confirmed the original
+certificate and public key. Those attempts qualify preservation at the
+tested sizes and statuses. The `6581` recovery result above applies to
+the alpha device.
+
+Management `READ STORAGE INFO` reported 152 free object slots and 415
+free pages with the key and certificate installed. After cleanup it
+reported 154 free object slots and 418 free pages, and a reconnect
+confirmed slot `9E` was empty. The shared-storage counters require
+separate qualification before they can predict available bytes for a PIV
+write. [PIV size preflight issue](https://github.com/PeculiarVentures/piv-go/issues/52)
 
 ### Running hardware qualification
 

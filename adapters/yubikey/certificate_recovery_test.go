@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,7 @@ func TestYubiKeyCertificateReplacementMemoryFailure(t *testing.T) {
 		writeContinued bool
 		readError      uint16
 		restoreError   uint16
+		restoreApplied bool
 		ignoreRestore  bool
 		want           adapters.CertificateReplacementOutcome
 		wantAttempts   int
@@ -69,6 +71,7 @@ func TestYubiKeyCertificateReplacementMemoryFailure(t *testing.T) {
 		{name: "missing then restored", replaceObject: true, want: adapters.CertificatePreviousRestored, wantAttempts: 2},
 		{name: "empty TLV then restored", replaceObject: true, newObject: emptyObject, want: adapters.CertificatePreviousRestored, wantAttempts: 2},
 		{name: "restore rejected", replaceObject: true, restoreError: iso7816.SwMemoryFailure, want: adapters.CertificateReplacementAbsent, wantAttempts: 2, wantCause: true},
+		{name: "restore applied with an error response", replaceObject: true, restoreError: iso7816.SwUnknown, restoreApplied: true, want: adapters.CertificatePreviousRestored, wantAttempts: 2, wantCause: true},
 		{name: "restore ignored", replaceObject: true, ignoreRestore: true, want: adapters.CertificateReplacementAbsent, wantAttempts: 2, wantCause: true},
 		{name: "readback fails", readError: iso7816.SwSecurityNotSatisfied, want: adapters.CertificateReplacementUnknown, wantAttempts: 1, wantCause: true},
 		{name: "read continuation not-found is not proof of absence", replaceObject: true, readContinued: true, want: adapters.CertificateReplacementUnknown, wantAttempts: 1, wantCause: true},
@@ -96,7 +99,7 @@ func TestYubiKeyCertificateReplacementMemoryFailure(t *testing.T) {
 					t.Fatal("readback sent outside the managed transaction")
 				}
 			}
-			storage.beforeWrite = func(tag uint) (uint16, error) {
+			storage.beforeWrite = func(tag uint, data []byte) (uint16, error) {
 				if tag != objectTag {
 					t.Fatalf("unexpected PUT DATA to %X", tag)
 				}
@@ -117,6 +120,9 @@ func TestYubiKeyCertificateReplacementMemoryFailure(t *testing.T) {
 						return 0, iso7816.StatusError(iso7816.SwMemoryFailure)
 					}
 					return iso7816.SwMemoryFailure, nil
+				}
+				if tc.restoreApplied {
+					storage.objects[tag] = data
 				}
 				storage.ignoreWrite[tag] = tc.ignoreRestore
 				return tc.restoreError, nil
@@ -141,6 +147,10 @@ func TestYubiKeyCertificateReplacementMemoryFailure(t *testing.T) {
 			}
 			if result != nil && (result.Outcome != tc.want || (result.RecoveryError != nil) != tc.wantCause) {
 				t.Fatalf("outcome=%q, recovery error=%v, want %q", result.Outcome, result.RecoveryError, tc.want)
+			}
+			if tc.restoreApplied && (result == nil || !iso7816.IsStatus(result.RecoveryError, tc.restoreError) ||
+				!strings.Contains(err.Error(), "verified by readback after the restore command returned")) {
+				t.Fatalf("expected verified restoration and separate restore command error: %v", err)
 			}
 			if tc.want == adapters.CertificatePreviousPreserved || tc.want == adapters.CertificatePreviousRestored {
 				if !bytes.Equal(storage.objects[objectTag], original) {

@@ -21,6 +21,8 @@ const (
 // CertificateReplacementError describes the outcome of a failed certificate
 // replacement. Err is the original write failure. RecoveryError, when set,
 // describes a separate failure during readback or restoration.
+// A restoration command error can accompany CertificatePreviousRestored when
+// readback verified the original object.
 type CertificateReplacementError struct {
 	Outcome       CertificateReplacementOutcome
 	Err           error
@@ -28,10 +30,13 @@ type CertificateReplacementError struct {
 }
 
 func (e *CertificateReplacementError) Error() string {
-	if e.RecoveryError != nil {
-		return fmt.Sprintf("%v (%s; recovery: %v)", e.Err, e.Outcome, e.RecoveryError)
+	if e.RecoveryError == nil {
+		return fmt.Sprintf("%v (%s)", e.Err, e.Outcome)
 	}
-	return fmt.Sprintf("%v (%s)", e.Err, e.Outcome)
+	if e.Outcome == CertificatePreviousRestored {
+		return fmt.Sprintf("%v (%s and verified by readback after %v)", e.Err, e.Outcome, e.RecoveryError)
+	}
+	return fmt.Sprintf("%v (%s; recovery: %v)", e.Err, e.Outcome, e.RecoveryError)
 }
 
 func (e *CertificateReplacementError) Unwrap() error { return e.Err }

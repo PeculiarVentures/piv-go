@@ -42,7 +42,7 @@ func readCertificateObjectForRecovery(client *piv.Client, tag uint) ([]byte, boo
 
 func (w certificateWrite) restoreCertificate(client *piv.Client, tag uint, result *adapters.CertificateReplacementError) {
 	if err := client.PutData(tag, w.previousObject); err != nil {
-		result.RecoveryError = fmt.Errorf("restore previous certificate: %w", err)
+		result.RecoveryError = fmt.Errorf("the restore command returned %w", err)
 	}
 	data, empty, err := readCertificateObjectForRecovery(client, tag)
 	switch {

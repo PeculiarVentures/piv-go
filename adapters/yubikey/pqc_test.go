@@ -445,7 +445,7 @@ func TestYubiKeyManagedMLDSAImportClearsOldPublicObjects(t *testing.T) {
 			storage.SetSuccessResponse(0xF7, encodeYubiKey6SlotMetadata(t, algorithm, iso7816.EncodeTLV(0x87, public)))
 			storage.SetSuccessResponse(InsImportKey, nil)
 			storage.writeError[tc.failingTag] = iso7816.SwSecurityNotSatisfied
-			storage.beforeWrite = func(_ uint) (uint16, error) {
+			storage.beforeWrite = func(uint, []byte) (uint16, error) {
 				if findCommand(storage.Card, InsImportKey) == nil {
 					t.Fatal("public records cleared before IMPORT KEY")
 				}
