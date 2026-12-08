@@ -102,7 +102,12 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	}
 	var partial *adapters.SlotMutationError
 	if errors.As(err, &partial) {
-		return newCLIError("partial-failure", partial.Error(), "inspect the slot before retrying; public storage may already have changed", 7, err)
+		hint := "inspect the slot before retrying; public storage may already have changed"
+		var replacement *adapters.CertificateReplacementError
+		if errors.As(err, &replacement) {
+			hint = fmt.Sprintf("check with piv cert export %s using the same --reader and --adapter options before retrying", SlotHex(partial.Slot))
+		}
+		return newCLIError("partial-failure", partial.Error(), hint, 7, err)
 	}
 	if errors.Is(err, adapters.ErrCertificateKeyMismatch) {
 		return newCLIError("certificate-key-mismatch", "the certificate public key does not match the slot key", "use a certificate issued for the slot's public key", 6, err)
@@ -129,7 +134,7 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	if errors.Is(err, adapters.ErrCertificateKeyStorageUnavailable) {
 		return UnsupportedError(err.Error(), "use an adapter that can retain the slot public key separately", err)
 	}
-	if errors.Is(err, adapters.ErrCertificateKeyUnsupported) || errors.Is(err, yubikey.ErrCertificateAlgorithmUnsupported) {
+	if errors.Is(err, adapters.ErrCertificateKeyUnsupported) {
 		return UnsupportedError(err.Error(), "use a slot backed by an algorithm that supports certificates", err)
 	}
 	if errors.Is(err, adapters.ErrKeyDeletionPlanChanged) {

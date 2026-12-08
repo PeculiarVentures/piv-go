@@ -203,7 +203,16 @@ retrying rotation.
   the certificate against the slot key. `--raw-cert` remains accepted for
   compatibility. Certificate storage capacity depends on the applet and
   the encoded certificate size. PQ issuer signatures can substantially
-  increase certificate size.
+  increase certificate size. Save the current certificate with
+  `piv cert export <slot> --out previous.pem` before replacing it. Use the
+  same `--reader` and `--adapter` options for export and import. A failed
+  YubiKey write can leave the slot without its previous certificate. After
+  `6581`, managed replacement checks the slot and attempts recovery once if
+  the object is empty and independent key evidence matches the previous
+  certificate.
+  The command still returns `partial-failure` (exit code 7) and reports the
+  observed outcome. Run `piv cert export <slot>` with the same target
+  options to check the certificate before retrying.
 - Public keys for these algorithms export as PKIX PEM or DER. Opaque keys
   also support `key public <slot> --format raw|base64|hex`.
 

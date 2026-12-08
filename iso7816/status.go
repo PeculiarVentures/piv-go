@@ -8,6 +8,7 @@ import (
 // Well-known ISO 7816 status words.
 const (
 	SwSuccess                    uint16 = 0x9000
+	SwMemoryFailure              uint16 = 0x6581
 	SwFileNotFound               uint16 = 0x6A82
 	SwSecurityNotSatisfied       uint16 = 0x6982
 	SwAuthBlocked                uint16 = 0x6983
@@ -24,6 +25,7 @@ const (
 
 var statusMessages = map[uint16]string{
 	SwSuccess:                    "success",
+	SwMemoryFailure:              "memory failure",
 	SwFileNotFound:               "file not found",
 	SwSecurityNotSatisfied:       "security status not satisfied",
 	SwAuthBlocked:                "authentication method blocked",

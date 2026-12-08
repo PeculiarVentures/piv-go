@@ -138,26 +138,28 @@ func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algor
 	const operation = "import ML-DSA key"
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s in slot %s: %w", operation, slot, err)
 	}
 	owned, marked, _, err := inspectStandaloneStorage(session.Client, slot, tag)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s in slot %s: %w", operation, slot, err)
 	}
 	if _, err := readSlotMetadata(session.Client, slot); err != nil && !isNotFound(err) {
-		return fmt.Errorf("read slot metadata before ML-DSA import: %w", err)
+		return fmt.Errorf("read slot %s metadata before ML-DSA import: %w", slot, err)
 	}
 	if err := session.AuthenticateManagementKey(a); err != nil {
-		return fmt.Errorf("authenticate management key: %w", err)
+		return fmt.Errorf("authenticate management key for slot %s: %w", slot, err)
 	}
+	session.Observe(adapters.LogLevelDebug, a, "import-key", "issuing ML-DSA IMPORT KEY for %s", slot)
 	if err := session.Client.ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy); err != nil {
 		if keyCommandMayHaveChanged(err) {
 			return mutationError(slot, operation, "import command", true, err)
 		}
-		return err
+		return fmt.Errorf("%s in slot %s: %w", operation, slot, err)
 	}
 	// Invalidate previous public evidence after a confirmed key change,
 	// even if the new metadata is unavailable or does not match.
+	session.Observe(adapters.LogLevelDebug, a, "import-key", "clearing previous public records for %s", slot)
 	if owned || marked {
 		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 			return mutationError(slot, operation, "clear previous public key", true, err)
@@ -166,6 +168,7 @@ func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algor
 	if err := session.Client.DeleteCertificate(slot); err != nil {
 		return mutationError(slot, operation, "clear previous certificate", true, err)
 	}
+	session.Observe(adapters.LogLevelDebug, a, "import-key", "verifying imported ML-DSA public key for %s", slot)
 	metadata, err := readSlotMetadata(session.Client, slot)
 	if err != nil {
 		return mutationError(slot, operation, "verify imported public key", true, err)
@@ -173,6 +176,7 @@ func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algor
 	if metadata.Algorithm != algorithm || !piv.PublicKeysEqual(metadata.PublicKey, publicKey) {
 		return mutationError(slot, operation, "verify imported public key", true, piv.ErrPublicKeyConflict)
 	}
+	session.Observe(adapters.LogLevelInfo, a, "import-key", "completed YubiKey key import for %s", slot)
 	return nil
 }
 

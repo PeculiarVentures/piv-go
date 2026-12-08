@@ -25,6 +25,8 @@ type certificateStorage struct {
 	readError   map[uint]uint16
 	writeError  map[uint]uint16
 	ignoreWrite map[uint]bool
+	beforeWrite func(tag uint) (uint16, error)
+	beforeRead  func(card *emulator.Card)
 	writes      []uint
 }
 
@@ -51,7 +53,10 @@ func newCertificateStorageForSlot(t *testing.T, slot piv.Slot, standard, standal
 		ignoreWrite: make(map[uint]bool),
 	}
 	for tag := range storage.objects {
-		storage.RegisterPrefixHandler(yubiKeyGetDataPrefix(tag), func(_ *emulator.Card, _ []byte) ([]byte, error) {
+		storage.RegisterPrefixHandler(yubiKeyGetDataPrefix(tag), func(card *emulator.Card, _ []byte) ([]byte, error) {
+			if storage.beforeRead != nil {
+				storage.beforeRead(card)
+			}
 			if status := storage.readError[tag]; status != 0 {
 				return emulator.BuildResponse(nil, status), nil
 			}
@@ -83,6 +88,15 @@ func newCertificateStorageForSlot(t *testing.T, slot piv.Slot, standard, standal
 		for tag := range storage.objects {
 			if bytes.Equal(selector.Value, iso7816.EncodeTag(tag)) {
 				storage.writes = append(storage.writes, tag)
+				if storage.beforeWrite != nil {
+					status, err := storage.beforeWrite(tag)
+					if err != nil {
+						return nil, err
+					}
+					if status != 0 {
+						return emulator.BuildResponse(nil, status), nil
+					}
+				}
 				if status := storage.writeError[tag]; status != 0 {
 					return emulator.BuildResponse(nil, status), nil
 				}

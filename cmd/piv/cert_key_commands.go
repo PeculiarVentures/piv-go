@@ -320,7 +320,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	}
 	importKey.Flags().StringVar(&importAlgorithm, "alg", "", "Key algorithm: p256, p384, rsa1024, rsa2048, rsa3072, rsa4096, ed25519, x25519, mldsa44, mldsa65, mldsa87, mlkem512, mlkem768, mlkem1024")
 	_ = importKey.MarkFlagRequired("alg")
-	importKey.Flags().StringVar(&importPath, "in", "", "Read a PEM or DER private key, or a raw seed (32 bytes for Ed25519, X25519, ML-DSA and 64 bytes for ML-KEM)")
+	importKey.Flags().StringVar(&importPath, "in", "", "Read a PEM or DER private key, or a seed in binary, hex, or base64 (32 bytes for Ed25519, X25519 and ML-DSA, 64 bytes for ML-KEM)")
 	_ = importKey.MarkFlagRequired("in")
 	importKey.Flags().BoolVar(&importMGMStdin, "mgm-stdin", false, "Read the management key from stdin")
 	importKey.Flags().StringVar(&importMGMEnv, "mgm-env", "", "Read the management key from the specified environment variable")

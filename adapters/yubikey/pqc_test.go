@@ -411,3 +411,69 @@ func TestYubiKeyAdapterDeleteKeyClearsStaleTemplate(t *testing.T) {
 		t.Fatal("ReadPublicKey() must fail on the cleared slot")
 	}
 }
+
+func TestYubiKeyManagedMLDSAImportClearsOldPublicObjects(t *testing.T) {
+	const algorithm = piv.AlgMLDSA65
+	slot := piv.SlotSignature
+	seed := bytes.Repeat([]byte{0x23}, piv.MLDSASeedLength)
+	public, err := piv.MLDSAPublicKeyFromSeed(algorithm, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, err := piv.EncodePublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := (replacementMarker{kind: replacementAcknowledged}).encode(slot)
+	certificate := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t)))
+	empty := iso7816.EncodeTLV(0x53, nil)
+	for _, tc := range []struct {
+		name       string
+		standalone []byte
+		failingTag uint
+		stage      string
+	}{
+		{name: "owned", standalone: owned},
+		{name: "marked", standalone: marker},
+		{name: "standalone clear rejected", standalone: owned, failingTag: signatureStandaloneTag, stage: "clear previous public key"},
+		{name: "certificate clear rejected", standalone: marker, failingTag: piv.ObjectCertDigitalSig, stage: "clear previous certificate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newCertificateStorage(t, certificate, tc.standalone)
+			storage.SetSuccessResponse(0xFD, []byte{6, 0, 0})
+			storage.EnqueueResponse(0xF7, nil, iso7816.SwFileNotFound)
+			storage.SetSuccessResponse(0xF7, encodeYubiKey6SlotMetadata(t, algorithm, iso7816.EncodeTLV(0x87, public)))
+			storage.SetSuccessResponse(InsImportKey, nil)
+			storage.writeError[tc.failingTag] = iso7816.SwSecurityNotSatisfied
+			storage.beforeWrite = func(_ uint) (uint16, error) {
+				if findCommand(storage.Card, InsImportKey) == nil {
+					t.Fatal("public records cleared before IMPORT KEY")
+				}
+				return 0, nil
+			}
+			enqueueManagementAuth(storage.Card)
+			err := NewAdapter().ImportKey(newYubiKeyPolicySession(storage.Card), slot, algorithm, seed, 0, 0)
+			var partial *adapters.SlotMutationError
+			if tc.failingTag != 0 {
+				if !errors.As(err, &partial) || !partial.PrivateKeyMayHaveChanged || partial.Stage != tc.stage || partial.Slot != slot ||
+					!iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+					t.Fatalf("expected partial import at %q, got %v", tc.stage, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			wantStandalone, wantCertificate, writes := empty, empty, 2
+			switch tc.failingTag {
+			case signatureStandaloneTag:
+				wantStandalone, wantCertificate, writes = tc.standalone, certificate, 1
+			case piv.ObjectCertDigitalSig:
+				wantCertificate = certificate
+			}
+			if len(storage.writes) != writes || storage.writes[0] != signatureStandaloneTag ||
+				!bytes.Equal(storage.objects[signatureStandaloneTag], wantStandalone) ||
+				!bytes.Equal(storage.objects[piv.ObjectCertDigitalSig], wantCertificate) {
+				t.Fatalf("unexpected cleanup result after %v, writes=%X", err, storage.writes)
+			}
+		})
+	}
+}

@@ -149,7 +149,7 @@ func SlotHex(slot piv.Slot) string {
 // eccp384 (with p256 and p384 aliases), ed25519, x25519, mldsa44, mldsa65,
 // mldsa87 (YubiKey 6 preview), and mlkem512, mlkem768, mlkem1024. ML-KEM
 // names select on-card decapsulation keys (generate/import/decapsulate);
-// signing, on-card encapsulation, and certificate import stay unsupported.
+// signing and on-card encapsulation stay unsupported.
 func ParseKeyAlgorithm(value string) (byte, string, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "p256", "eccp256":

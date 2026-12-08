@@ -19,8 +19,8 @@ type subjectPublicKeyInfo struct {
 	PublicKey asn1.BitString
 }
 
-// ParsePKIXPublicKey parses DER SubjectPublicKeyInfo. ML-DSA and ML-KEM
-// keys use OpaquePublicKey across Go versions.
+// ParsePKIXPublicKey parses DER SubjectPublicKeyInfo. X25519 returns an
+// *ecdh.PublicKey. ML-DSA and ML-KEM use *OpaquePublicKey across Go versions.
 func ParsePKIXPublicKey(der []byte) (crypto.PublicKey, error) {
 	var spki subjectPublicKeyInfo
 	rest, err := asn1.Unmarshal(der, &spki)

@@ -132,8 +132,8 @@ func encodeManagedPublicKeyTemplate(algorithm byte, publicKey crypto.PublicKey) 
 	return encodeGeneratedPublicKeyTemplate(algorithm, publicKey)
 }
 
-// CertificatePublicKey returns certificate public material. ML-DSA and ML-KEM
-// public keys use the PIV OpaquePublicKey representation.
+// CertificatePublicKey returns certificate public material. X25519, ML-DSA
+// and ML-KEM public keys use the PIV *OpaquePublicKey representation.
 func CertificatePublicKey(der []byte) (crypto.PublicKey, error) {
 	_, key, err := ParseCertificateWithPublicKey(der)
 	return key, err
