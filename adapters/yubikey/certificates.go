@@ -79,8 +79,9 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 	return a.changeCertificate(session, slot, certData, true)
 }
 
-// ErrCertificateAlgorithmUnsupported reports a slot algorithm that this
-// adapter cannot use with an X.509 certificate.
+// ErrCertificateAlgorithmUnsupported reports an unsupported certificate profile.
+//
+// Deprecated: use adapters.ErrCertificateKeyUnsupported.
 var ErrCertificateAlgorithmUnsupported = errors.New("YubiKey slot does not support certificate import")
 
 func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, certData []byte, apply bool) (bool, error) {
@@ -138,6 +139,8 @@ type certificateWrite struct {
 	preserveKey     crypto.PublicKey
 	algorithm       byte
 	recovered       bool
+	previousObject  []byte
+	canRestore      bool
 }
 
 func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaErr error, certData []byte, certKey crypto.PublicKey, trustInstalledCertificateKey bool) (*certificateWrite, error) {
@@ -231,6 +234,7 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 	}
 
 	if !removing {
+		independentKey := key
 		if key == nil {
 			// A retained marked recovery is a stored match on legacy cards.
 			// Compare it with any still-present certificate before relying on it.
@@ -274,6 +278,13 @@ func (i slotInspection) planCertificateWrite(metadata yubiKeySlotMetadata, metaE
 				return nil, nil
 			}
 			write.keepCertificate = true
+		}
+		if !write.keepCertificate && len(standard.CertDER) != 0 {
+			write.previousObject = i.standardData
+			if independentKey != nil {
+				previousKey, err := piv.CertificatePublicKey(standard.CertDER)
+				write.canRestore = err == nil && piv.PublicKeysEqual(independentKey, previousKey)
+			}
 		}
 	}
 
@@ -328,17 +339,8 @@ func withoutCertificate(data []byte) ([]byte, error) {
 
 func validateYubiKeyCertificateKey(d adapters.SlotDescription, metadata yubiKeySlotMetadata, metaErr error, certKey crypto.PublicKey) error {
 	algorithm, algorithmErr := piv.PublicKeyAlgorithm(d.PublicKey)
-	if metaErr == nil {
-		if d.PublicKey != nil && algorithmErr == nil && algorithm != metadata.Algorithm {
-			return adapters.CertificateImportEvidenceError(piv.ErrPublicKeyConflict)
-		}
-		algorithm = metadata.Algorithm
-	}
-	switch {
-	case algorithm == piv.AlgX25519:
-		return fmt.Errorf("x25519 certificate import is not supported: no X.509 profile: %w: %w", ErrCertificateAlgorithmUnsupported, adapters.ErrCertificateKeyUnsupported)
-	case piv.IsMLKEMAlgorithm(algorithm):
-		return fmt.Errorf("certificate import for algorithm %s: %w: %w", adapters.NormalizeKeyAlgorithm(algorithm), ErrCertificateAlgorithmUnsupported, adapters.ErrCertificateKeyUnsupported)
+	if metaErr == nil && d.PublicKey != nil && algorithmErr == nil && algorithm != metadata.Algorithm {
+		return adapters.CertificateImportEvidenceError(piv.ErrPublicKeyConflict)
 	}
 	if d.PublicKeySource == adapters.PublicKeySourceCertificate {
 		if err := d.ValidateCertificateMutation(d.Slot); err != nil {
@@ -409,6 +411,9 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	if certData != nil {
 		certificateWriteAttempted = true
 		if err := client.PutCertificate(slot, certData); err != nil {
+			if status, _ := piv.CommandResponseStatus(err); status == iso7816.SwMemoryFailure && w.previousObject != nil {
+				err = w.recoverCertificate(client, slot, err)
+			}
 			return publicWriteError(slot, operation, adapters.StageWriteCertificate, wrote, false, err)
 		}
 	} else if w.standardObject != nil {

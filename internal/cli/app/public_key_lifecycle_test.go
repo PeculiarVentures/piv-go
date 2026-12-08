@@ -460,3 +460,17 @@ func writeCertificateTestInput(t *testing.T, der []byte) string {
 	}
 	return path
 }
+
+func TestCertificateReplacementErrorMapping(t *testing.T) {
+	writeErr := iso7816.StatusError(iso7816.SwMemoryFailure)
+	err := &adapters.SlotMutationError{
+		Slot: piv.SlotSignature, Operation: "install certificate", Stage: adapters.StageWriteCertificate,
+		CertificateWriteAttempted: true,
+		Err:                       &adapters.CertificateReplacementError{Outcome: adapters.CertificatePreviousRestored, Err: writeErr},
+	}
+	got := (&ErrorMapper{}).Map(err)
+	if got.Code != "partial-failure" || got.ExitCode != 7 || !errors.Is(got, writeErr) ||
+		!strings.Contains(got.Message, "previous certificate restored") || !strings.Contains(got.Hint, "piv cert export 9c using the same --reader and --adapter options") {
+		t.Fatalf("unexpected certificate replacement error: %+v", got)
+	}
+}

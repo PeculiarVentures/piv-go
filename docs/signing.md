@@ -191,7 +191,9 @@ are 64 bytes for Ed25519 and 2420/3309/4627 bytes for ML-DSA-44/65/87. The profi
 retain the tested USB PC/SC extended-APDU path and its conservative bounds;
 they do not qualify NFC or every reader. Device randomness remains unknown.
 `Client.Sign` implements Ed25519; `MLDSASigner.Sign` implements pure ML-DSA
-with nil or `crypto.Hash(0)` options. ML-DSA key import remains unsupported.
+with nil or `crypto.Hash(0)` options. Managed ML-DSA import requires the
+PIV applet to report version 6.0.0 or later. Import hardware qualification
+is tracked separately from signing.
 ML-KEM and X25519 have no signing profile: generation, import, public-key
 inspection or ECDH APIs do not establish a signing operation.
 

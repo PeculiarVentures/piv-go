@@ -92,14 +92,12 @@ func TestYubiKeyAdapterVersionReturnsPreviewRaw(t *testing.T) {
 	}
 }
 
-func TestYubiKeyAdapterGenerateImportGapWithoutAPDU(t *testing.T) {
-	// ML-KEM generates on-card; only the ML-DSA import gap rejects
-	// without an APDU. ML-KEM-512 now derives via circl and imports.
+func TestYubiKeyAdapterRejectsInvalidMLDSAImportWithoutAPDU(t *testing.T) {
 	for _, algorithm := range []byte{piv.AlgMLDSA44, piv.AlgMLDSA65, piv.AlgMLDSA87} {
 		mock := emulator.NewCard()
 		mock.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
-		if err := NewAdapter().ImportKey(newYubiKeyPolicySession(mock), piv.SlotSignature, algorithm, "not-a-key", 0x00, 0x00); err == nil || !strings.Contains(err.Error(), "not supported") {
-			t.Fatalf("import 0x%02X: expected not-supported error, got %v", algorithm, err)
+		if err := NewAdapter().ImportKey(newYubiKeyPolicySession(mock), piv.SlotSignature, algorithm, "not-a-key", 0x00, 0x00); err == nil || !strings.Contains(err.Error(), "private key type") {
+			t.Fatalf("import 0x%02X: expected invalid key error, got %v", algorithm, err)
 		}
 		if len(mock.TransmittedCommands) != 0 {
 			t.Fatalf("import 0x%02X: no APDU must be sent on rejection, got %d commands", algorithm, len(mock.TransmittedCommands))

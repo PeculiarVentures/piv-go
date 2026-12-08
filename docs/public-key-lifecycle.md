@@ -257,8 +257,9 @@ supports the operation. Explicit `--adapter standard` and automatic selection
 for an unrecognized reader report an unsupported operation. Use the matching
 vendor adapter for a supported device. SafeNet key import is unavailable.
 
-The CLI validates the input in normal and `--raw-cert` modes. Use `--raw-cert`
-for supported ML-DSA certificates. Opaque raw payloads remain exportable through
+The CLI validates supported certificate profiles, including ML-DSA, X25519
+and ML-KEM, in the ordinary import flow. It accepts `--raw-cert` for compatibility.
+Opaque raw payloads remain exportable through
 the standard CLI when their storage container is readable. Explicit
 `--adapter standard` has no qualified standalone public-key storage. A generic
 import that would overwrite the only template is refused. An identical
@@ -457,8 +458,9 @@ fixtures describe the new flows; historical capture fixtures are retained.
 | YubiKey 5, modeled version 5.2.7 without metadata | Stored template and certificate fallback | Pending |
 | YubiKey 5C NFC, PIV applet and device firmware 5.4.3 | Native metadata, stored-copy conflict checks | Stale certificate repair and corrupt certificate cleanup rechecked with native metadata for P-256 in slot `9C` on `7ee4c0f`. |
 | YubiKey 5, modeled version 5.7.4 | P-256 lifecycle | Pending |
-| YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle rechecked in slot `9C` on `7ee4c0f`. Private-key deletion and partial-deletion recovery were qualified on `4585e3a`. PQC hardware qualification remains pending. |
-| SafeNet Fusion | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | Pending; vendor import is unavailable |
+| YubiKey 5C NFC - Enhanced PIN, device firmware 6.0.0.alpha.8 / PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 lifecycle rechecked in slot `9C` on `7ee4c0f`. Private-key deletion and partial-deletion recovery were qualified on `4585e3a`. X25519 and ML-KEM import and certificate workflows, ML-DSA key generation and certificate workflows, and low-level ML-DSA import were exercised. Managed ML-DSA import remains pending. See the preview results below. |
+| YubiKey 5 NFC (reported model), PQC beta firmware 6.0.0.beta.0 / raw PIV applet 0.0.1 | Opaque/PQC encoding and capacity tests | P-256 key and certificate import and preservation across rejected replacements verified in slot `9E` on `ed7cb17`. See the beta results below. |
+| SafeNet eToken Fusion, firmware unrecorded | Known mirrors, migration retry, deletion and reset order, and standard certificate separation | [P-256 certificate lifecycle](safenet-fusion.md#certificate-lifecycle-on-the-tested-device) passed in slot `9C` on `df65413` with an existing key. The original certificate absence and signing key were verified after reconnect. |
 
 ### YubiKey NEO hardware result
 
@@ -581,6 +583,72 @@ a fresh PC/SC connection found both the standard certificate and the
 standalone public object absent. The P-256 key from GET METADATA verified
 a fresh card signature. The MOVE KEY and partial-deletion recovery results
 above apply to revision `4585e3a`.
+
+### YubiKey post-quantum certificate and key qualification
+
+The [PR #49 hardware runs](https://github.com/PeculiarVentures/piv-go/pull/49#yubikey-hardware-results)
+used USB CCID on macOS and OpenSSL 3.6.3 as an independent verifier. The
+Enhanced PIN preview reported device firmware `6.0.0.alpha.8` and PIV applet
+`0.0.1`.
+
+| Slot key | Physical results on the preview |
+| --- | --- |
+| X25519 | Card generation, OpenSSL PKCS #8 import, SPKI export, and ECDH secret comparison. Managed certificate install, repeat import, replacement, readback after reconnect, and removal. |
+| ML-KEM-512/768/1024 | OpenSSL seed-bearing PKCS #8 import, SPKI export, managed certificate lifecycle, and matching OpenSSL encapsulation and card decapsulation secrets. |
+| ML-DSA-44/65/87 | Managed generation, public-key and certificate handling, and OpenSSL signature verification. The low-level seed import succeeded for every variant, with public-key matching and independent signature verification. The managed import preflight rejected applet `0.0.1` before changing the slot. |
+
+Uncompressed single-certificate writes were verified by byte-for-byte
+readback. The certificate lengths below count DER bytes.
+
+| Device and write path | Accepted | Rejected |
+| --- | --- | --- |
+| YubiKey 5C NFC, firmware and PIV `5.4.3`, slot `9D`, chained `PUT DATA` | 3,053 bytes | 3,054 bytes, card status `6700` |
+| Same YubiKey 5C and slot, `ykman 5.9.2` | 3,037 bytes | 3,038 bytes, host-side APDU length check |
+| YubiKey Enhanced PIN preview, slots `9D` and `9E`, first write to freshly reset PIV | 19,357 bytes | 19,358 bytes, card status `6700` |
+
+[Yubico's size table](https://docs.yubico.com/yesdk/users-manual/application-piv/cert-size.html)
+lists 3,052 bytes for the YubiKey 5 Series. The preview's 19,357-byte result
+applies to the first write after PIV reset. In repeated write/delete cycles
+with an empty target object, slot `9E` accepted 6,801 bytes and later returned
+`6581` at 6,800 bytes. Slot `9D` accepted 6,014 bytes and later returned
+`6581` at 6,013 bytes. A 7,441-byte certificate also passed as the first
+write after reset. These results establish the trial conditions for each number.
+
+In the original preview replacement comparison, replacing a 2,888-byte
+ML-DSA-87 certificate with a 7,441-byte certificate in slot `9E` returned
+`6581` and removed the previous certificate. Both `piv-go` and YubiKey
+Manager 6.0.0-beta.0 reproduced the loss. The latter also failed with GZIP
+enabled. OpenSSL verified that the same card key could still sign.
+
+On 2026-12-08, a follow-up over USB PC/SC used a disposable P-256 key in
+preview slot `9E`. A 19,000-byte DER replacement succeeded. After the
+600-byte baseline was installed again, a 19,357-byte replacement returned
+`6581`. The adapter reported the previous certificate restored and retained
+the original error. A fresh PC/SC connection verified the original raw
+object byte for byte and confirmed the slot public key was unchanged.
+A final reconnect verified that the test key and certificate were removed.
+
+#### YubiKey 6 PQC beta
+
+The device reported YubiKey 5 NFC with firmware `6.0.0.beta.0`. Raw PIV
+GET VERSION returned `0.0.1`, while YubiKey Manager displayed `6.0.0`.
+After a PIV reset, `ed7cb17` imported a P-256 key and a matching 312-byte
+DER certificate into slot `9E` over USB PC/SC. Certificate readback
+matched byte for byte, and OpenSSL verified a signature made by the card.
+
+Matching replacements of 14,355 and 19,355 DER bytes returned `6A84` on
+the final `PUT DATA` APDU. A 25,355-byte replacement returned `6700`
+during chaining. Readback after reconnect confirmed the original
+certificate and public key. Those attempts qualify preservation at the
+tested sizes and statuses. The `6581` recovery result above applies to
+the alpha device.
+
+Management `READ STORAGE INFO` reported 152 free object slots and 415
+free pages with the key and certificate installed. After cleanup it
+reported 154 free object slots and 418 free pages, and a reconnect
+confirmed slot `9E` was empty. The shared-storage counters require
+separate qualification before they can predict available bytes for a PIV
+write. [PIV size preflight issue](https://github.com/PeculiarVentures/piv-go/issues/52)
 
 ### Running hardware qualification
 

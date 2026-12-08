@@ -65,6 +65,27 @@ comes from the CLI and SDK. A raw APDU bypasses these checks. See the
 [CLI rotation guide], [key-length validation] and the
 [SafeNet management-key implementation].
 
+## Certificate lifecycle on the tested device
+
+On 2026-12-08, the SafeNet certificate checker at revision `df65413`,
+based on `14ac1c0`, passed on one SafeNet eToken Fusion over PC/SC in slot
+`9C` with an existing P-256 signing key. The host ran macOS arm64, Go
+1.25.0 and OpenSSL 3.6.0. The device firmware was unrecorded.
+
+| Check | Result |
+| --- | --- |
+| Initial read | Standard object `5FC10A` and mirror `FFF30A` each exposed the same 77-byte public-key template. Both showed certificate absence. PEM and DER export yielded the same P-256 key. |
+| Managed import and replacement | The 355-byte DER certificate and its 354-byte renewal both read back byte for byte through the standard and mirror addresses after reconnect. |
+| Identical reimport and wrong-key rejection | The identical certificate returned `changed=false`. A certificate for a different P-256 key was rejected as a key mismatch. Each operation sent zero management authentication and zero `PUT DATA` APDUs. Both raw objects remained byte-identical. |
+| Certificate-only deletion | Both addresses showed certificate absence after reconnect. Each returned a 104-byte recovered public-key template matching the original key. OpenSSL verified fresh signatures with that key before the first write and after deletion. |
+
+The run ended with the original certificate state (absent) confirmed at both
+addresses. The stored template representation changed from 77 to 104 bytes
+as part of certificate-only deletion and public-key recovery. Observed retry
+counters stayed at 16/16 for the management key and 5/5 for the PIN. This run
+qualifies the tested P-256 certificate workflow. Private-key import and
+storage limits remain separate qualification work.
+
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go
 [tag allowlist]: ../adapters/safenet/tags.go

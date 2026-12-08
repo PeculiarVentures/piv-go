@@ -382,12 +382,6 @@ func (c *Client) putDataChunk(cla byte, data []byte, final bool) error {
 		cmd.Le = 256
 	}
 
-	resp, err := c.sendCommand(cmd)
-	if err != nil {
-		return err
-	}
-	if err := resp.Err(); err != nil {
-		return err
-	}
-	return nil
+	_, err := c.ExecuteChecked(cmd)
+	return err
 }
