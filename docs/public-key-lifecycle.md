@@ -191,6 +191,9 @@ of empty public objects leave SafeNet private-key presence unknown. Repeating
 the sequence skips already-empty public copies and issues the same vendor reset
 to remove any remaining private and generation state.
 
+See [SafeNet Fusion read behavior](safenet-fusion.md#how-the-adapter-interprets-reads)
+for the public-object tags that treat `6A80` as absence.
+
 Certificate-only deletion preserves the applicable public-key source. If
 YubiKey native metadata confirms a slot is empty, deletion can clear a readable
 orphaned certificate and its certificate-derived standalone copy without

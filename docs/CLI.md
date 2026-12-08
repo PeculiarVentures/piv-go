@@ -143,6 +143,7 @@ plan or asking for confirmation. The key lengths are 16 bytes for `aes128`,
 - SafeNet requires `--new-alg aes128` with a 16-byte new key. An existing
   3DES, AES-192, or AES-256 key can still authenticate if the token supports
   it. Use `--alg` to specify the current key's algorithm.
+  [SafeNet retry status and raw write risks](safenet-fusion.md#management-key-retry-status-and-rotation).
 - YubiKey requires firmware 5.4.2 or later for AES management keys. Use
   `--touch` to require touch confirmation for management operations on
   compatible models.
