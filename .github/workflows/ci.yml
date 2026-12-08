@@ -22,11 +22,14 @@ jobs:
       fail-fast: false
       matrix:
         # The weekly run checks the intermediate Go version on Linux only.
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
-        go: ${{ fromJSON(github.event_name == 'schedule' && '["1.26.x"]' || '["1.25.0", "1.27.x"]') }}
-        exclude:
-          - os: macos-latest
-            go: '1.25.0'
+        include: >-
+          ${{ fromJSON(github.event_name == 'schedule'
+          && '[{"os":"ubuntu-latest","go":"1.26.x","primary":false}]'
+          || '[
+          {"os":"ubuntu-latest","go":"1.25.0","primary":false},
+          {"os":"ubuntu-latest","go":"1.27.x","primary":true},
+          {"os":"macos-latest","go":"1.27.x","primary":true}
+          ]') }}
 
     steps:
       - name: Check out repository
@@ -43,21 +46,21 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev pkg-config
 
       - name: Build
-        if: matrix.go == '1.27.x'
+        if: matrix.primary
         run: go build ./...
 
       - name: Test
-        if: runner.os != 'Linux' || matrix.go != '1.27.x'
+        if: runner.os != 'Linux' || !matrix.primary
         run: go test ./...
 
       - name: Test with race detector
-        if: runner.os == 'Linux' && matrix.go == '1.27.x'
+        if: runner.os == 'Linux' && matrix.primary
         run: go test -race ./...
 
       - name: Vet
-        if: runner.os == 'Linux' && matrix.go == '1.27.x'
+        if: runner.os == 'Linux' && matrix.primary
         run: go vet ./...
 
       - name: Vet hardware tests without running devices
-        if: runner.os == 'Linux' && matrix.go == '1.27.x'
+        if: runner.os == 'Linux' && matrix.primary
         run: go vet -tags hardware ./integration
