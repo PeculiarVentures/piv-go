@@ -646,7 +646,10 @@ func MarshalMLDSATBSCertificate(template *MLDSACertificateTemplate, signatureAlg
 		Serial:    new(big.Int).Set(template.SerialNumber),
 		Signature: mldsaAlgorithmIdentifier{Algorithm: sigOID},
 		Issuer:    template.Issuer.ToRDNSequence(),
-		Validity:  mldsaValidityOut{NotBefore: template.NotBefore, NotAfter: template.NotAfter},
+		Validity: mldsaValidityOut{
+			NotBefore: template.NotBefore.UTC(),
+			NotAfter:  template.NotAfter.UTC(),
+		},
 		Subject:   template.Subject.ToRDNSequence(),
 		PublicKey: asn1.RawValue{FullBytes: spkiDER},
 	}
