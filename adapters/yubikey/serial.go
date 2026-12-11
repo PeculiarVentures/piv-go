@@ -13,6 +13,10 @@ import (
 var ErrSerialNumberUnavailable = errors.New("yubikey: serial number unavailable")
 
 // SerialNumber returns the token serial number for YubiKey PIV tokens.
+// It selects PIV before GET SERIAL. An unsupported instruction, incorrect
+// parameters, missing reference, or invalid serial can trigger an OTP read
+// and return to PIV. These selections can clear PIV authentication. If OTP
+// was attempted and PIV restoration fails, the error contains ErrPIVRestore.
 func (a *Adapter) SerialNumber(session *adapters.Session) ([]byte, error) {
 	if err := requireSessionClient(session); err != nil {
 		return nil, err

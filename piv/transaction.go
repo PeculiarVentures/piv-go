@@ -11,8 +11,9 @@ import (
 var errTransactionEnded = errors.New("piv: scoped transaction has ended")
 
 type transactionScope struct {
-	active   atomic.Bool
-	exchange sync.Mutex
+	active        atomic.Bool
+	exchange      sync.Mutex
+	secureChannel *SecureChannel
 }
 
 func (s *transactionScope) acquireExchange() error {
@@ -31,6 +32,7 @@ func (s *transactionScope) expire() {
 	s.active.Store(false)
 	// Wait for any command already admitted before ending the transaction.
 	s.exchange.Lock()
+	s.secureChannel = nil
 	s.exchange.Unlock()
 }
 
@@ -73,18 +75,25 @@ func (c *Client) InTransaction() bool {
 // SelectForTransaction selects PIV while preserving an already established
 // secure messaging channel. Call this after acquiring a new transaction.
 func (c *Client) SelectForTransaction() error {
-	if selected, err := c.preservePIVSelection(); selected || err != nil {
+	if selected, err := c.SecureMessagingActive(); selected || err != nil {
 		return err
 	}
 	return c.Select()
 }
 
-func (c *Client) preservePIVSelection() (bool, error) {
+// SecureMessagingActive reports whether this client uses an open secure
+// channel, including one opened through another client in the same scoped
+// transaction. Query it while holding the transaction when deciding whether
+// to switch applets.
+func (c *Client) SecureMessagingActive() (bool, error) {
 	release, err := c.acquireExchange()
 	if err != nil {
 		return false, err
 	}
 	defer release()
+	if c.transaction != nil && c.transaction.secureChannel != nil {
+		return c.transaction.secureChannel.preservePIVSelection()
+	}
 	return preservePIVSelection(c.card)
 }
 

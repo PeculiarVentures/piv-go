@@ -219,6 +219,17 @@ func (c *Client) Execute(cmd *iso7816.Command) (*iso7816.Response, error) {
 	return c.sendCommand(cmd)
 }
 
+// ExecuteSingle returns the direct response to one command. It leaves status
+// checking and any GET RESPONSE continuation to the caller.
+func (c *Client) ExecuteSingle(cmd *iso7816.Command) (*iso7816.Response, error) {
+	release, err := c.acquireExchange()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return c.transmitCommand(cmd)
+}
+
 // ExecuteChecked executes a command and checks the returned status. On
 // failure, CommandResponseStatus identifies a status returned by the command
 // itself, independently of transport errors and failed response continuation.
@@ -448,14 +459,7 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 		return nil, 0, err
 	}
 	defer release()
-	raw, err := c.card.Transmit(cmd.Bytes())
-	if err != nil {
-		if len(raw) > 0 {
-			err = withoutNotTransmitted(err)
-		}
-		return nil, 0, err
-	}
-	resp, err := iso7816.ParseResponse(raw)
+	resp, err := c.transmitCommand(cmd)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -468,19 +472,26 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 		if continuations == maxResponseContinuations {
 			return nil, initialStatus, errTooManyResponseContinuations
 		}
-		raw, err = c.card.Transmit(getResponseCommand(resp).Bytes())
+		resp, err = c.transmitCommand(getResponseCommand(resp))
 		if err != nil {
 			return nil, initialStatus, withoutNotTransmitted(err)
-		}
-		resp, err = iso7816.ParseResponse(raw)
-		if err != nil {
-			return nil, initialStatus, err
 		}
 		data = append(data, resp.Data...)
 	}
 	resp.Data = data
 
 	return resp, initialStatus, nil
+}
+
+func (c *Client) transmitCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
+	raw, err := c.card.Transmit(cmd.Bytes())
+	if err != nil {
+		if len(raw) > 0 {
+			err = withoutNotTransmitted(err)
+		}
+		return nil, err
+	}
+	return iso7816.ParseResponse(raw)
 }
 
 // acquireExchange protects one command and its response continuation. A
