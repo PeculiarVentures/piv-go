@@ -16,9 +16,12 @@ type outcomeTestCard struct {
 	*emulator.Card
 	transmitBefore func([]byte) error
 	endErr         error
+	direct         func() bool
 }
 
-func (c *outcomeTestCard) DirectAPDUResponses(transport any) bool { return c == transport }
+func (c *outcomeTestCard) DirectAPDUResponses(transport any) bool {
+	return c == transport && (c.direct == nil || c.direct())
+}
 
 func (c *outcomeTestCard) Transmit(command []byte) ([]byte, error) {
 	if c.transmitBefore != nil {
@@ -312,5 +315,35 @@ func TestYubiKeyCredentialTransportStatusDoesNotTriggerQualification(t *testing.
 	requireYubiKeyOutcome(t, err, piv.OperationChangePIN, "write", piv.Unknown)
 	if !errors.Is(err, iso7816.StatusError(0x63C2)) || findCommand(mock, 0xFD) != nil {
 		t.Fatalf("transport failure was used as refusal evidence: %v", err)
+	}
+}
+
+func TestYubiKeyCertificateOutcomeRequiresCompanionWriteProof(t *testing.T) {
+	der := mustCreateYubiKeyTestCertificate(t)
+	stale, err := piv.EncodeRecoveredPublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endFailure := errors.New("test End failed")
+	for _, want := range []piv.Outcome{piv.Applied, piv.Unknown} {
+		storage := newCertificateStorage(t, nil, stale)
+		stubCertificateTestMetadata(t, storage.Card, der)
+		enqueueManagementAuth(storage.Card)
+		direct := true
+		card := &outcomeTestCard{
+			Card: storage.Card, endErr: endFailure, direct: func() bool { return direct },
+			transmitBefore: func(command []byte) error {
+				direct = want == piv.Applied || command[1] != 0xDB || len(storage.writes) != 0
+				return nil
+			},
+		}
+		session := newYubiKeyPolicySession(storage.Card)
+		session.Client = piv.NewClient(card)
+		changed, err := NewAdapter().ApplyCertificateChange(session, piv.SlotSignature, der)
+		outcome := requireYubiKeyOutcome(t, err, piv.OperationPutCertificate, "end", want)
+		if !errors.Is(err, endFailure) || !changed || len(outcome.CertificateWrites) != 1 ||
+			len(storage.writes) != 2 || storage.TransmittedCommands[len(storage.TransmittedCommands)-1][1] != 0xDB {
+			t.Fatalf("outcome=%+v, changed=%t, writes=%X", outcome, changed, storage.writes)
+		}
 	}
 }

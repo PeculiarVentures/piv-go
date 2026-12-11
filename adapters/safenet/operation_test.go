@@ -279,6 +279,7 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 		endErr      error
 		pukStatus   uint16
 		clearStatus uint16
+		aliasProbe  []byte
 		clearProbe  []byte
 		continuedSW uint16
 		stage       string
@@ -292,6 +293,8 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 		{name: "wrong data and End failure both survive", endErr: endFailure, clearStatus: 0x6A80, stage: "verify cleared object", outcome: piv.Unknown},
 		{name: "missing write target but live object on read", clearStatus: 0x6A82, clearProbe: emulator.BuildSuccessResponse([]byte{0x53, 1, 0x42}), stage: "verify cleared object", outcome: piv.Unknown},
 		{name: "continued missing status does not prove absence", clearStatus: 0x6A82, clearProbe: emulator.BuildResponse(nil, 0x6101), continuedSW: 0x6A88, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "live CHUID alias prevents reset success", clearStatus: 0x6A82, clearProbe: emulator.BuildResponse(nil, 0x6A82), aliasProbe: emulator.BuildSuccessResponse([]byte{0x53, 1, 0x42}), stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "direct wrong data for both CHUID views", clearStatus: 0x6A80, clearProbe: emulator.BuildResponse(nil, 0x6A80), aliasProbe: emulator.BuildResponse(nil, 0x6A80), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 		{name: "direct read verifies slot absence", clearStatus: 0x6A82, clearProbe: emulator.BuildResponse(nil, 0x6A88), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 		{name: "readback verifies empty slot value after wrong data", clearStatus: 0x6A80, clearProbe: emulator.BuildSuccessResponse([]byte{0x53, 0}), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 		{name: "completed before End failed", endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
@@ -316,7 +319,11 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 				})
 			}
 			if tc.clearProbe != nil {
-				card.RegisterHandler(isGetDataCommand, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				card.RegisterHandler(isGetDataCommand, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+					aliasSelector := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(safeNetCHUIDAlias))
+					if tc.aliasProbe != nil && bytes.Contains(raw, aliasSelector) {
+						return tc.aliasProbe, nil
+					}
 					return tc.clearProbe, nil
 				})
 			}

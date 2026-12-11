@@ -411,8 +411,11 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 		}
 	}()
 	if w.preserveData != nil {
-		if err := slotStep(client, operation.Prepare, "preserve public key", slot, standaloneTag).
-			PutData(standaloneTag, w.preserveData); err != nil {
+		preserve := operationbridge.WithOperationStep(client, operation.Step{
+			Role: operation.Prepare, Stage: "preserve public key",
+			Slot: byte(slot), Object: standaloneTag, Required: true,
+		})
+		if err := preserve.PutData(standaloneTag, w.preserveData); err != nil {
 			if certData != nil && (isNotFound(err) || isStandaloneUnsupported(err)) {
 				return fmt.Errorf("%w: %w", adapters.ErrCertificateKeyStorageUnavailable, err)
 			}
@@ -423,6 +426,10 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 			if err := w.writeLegacyTemplate(certificateObjectStep(client, operation.Target, "write legacy public template", slot), slot); err != nil {
 				return publicWriteError(slot, action, "write legacy public template", wrote, false, err)
 			}
+			operationbridge.ConfirmOperationFallback(preserve, func(e operation.CommandEvidence) bool {
+				return e.Header == [4]byte{0, 0xDB, 0x3F, 0xFF} && e.Step.Object == standaloneTag &&
+					(e.Status == iso7816.SwFileNotFound || e.Status == iso7816.SwWrongData)
+			})
 			return nil
 		} else {
 			wrote = true
@@ -435,8 +442,11 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 		if w.keepCertificate {
 			role = operation.Target
 		}
-		if err := slotStep(client, role, "clear stale standalone public key", slot, standaloneTag).
-			PutData(standaloneTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		clear := operationbridge.WithOperationStep(client, operation.Step{
+			Role: role, Stage: "clear stale standalone public key",
+			Slot: byte(slot), Object: standaloneTag, Required: true,
+		})
+		if err := clear.PutData(standaloneTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 			return publicWriteError(slot, action, "clear stale standalone public key", wrote, false, err)
 		}
 		wrote = true
