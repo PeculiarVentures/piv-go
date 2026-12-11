@@ -9,6 +9,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -56,7 +57,7 @@ func parseSlotCertificate(data []byte) ([]byte, error) {
 // writing a standard PIV certificate object.
 func (a *Adapter) PutCertificate(session *adapters.Session, slot piv.Slot, certData []byte) error {
 	if certData == nil {
-		return piv.FinishOperation(operation.New(piv.OperationPutCertificate),
+		return operationbridge.FinishOperation(operation.New(piv.OperationPutCertificate),
 			fmt.Errorf("%w: certificate DER is required", adapters.ErrInvalidCertificate))
 	}
 	_, err := a.ApplyCertificateChange(session, slot, certData)
@@ -89,7 +90,7 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 		id = piv.OperationDeleteCertificate
 	}
 	tracker := operation.New(id)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	return a.changeCertificate(session, slot, certData, tracker)
 }
 
@@ -446,7 +447,7 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	if certData != nil {
 		certificateWriteAttempted = true
 		tag, _ := piv.ObjectIDForSlot(slot)
-		writeClient := client.WithOperationStep(operation.Step{
+		writeClient := operationbridge.WithOperationStep(client, operation.Step{
 			Role: operation.Target, Stage: adapters.StageWriteCertificate,
 			Slot: byte(slot), Object: tag, Certificate: true,
 		})

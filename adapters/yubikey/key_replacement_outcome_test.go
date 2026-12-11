@@ -52,7 +52,7 @@ func TestLogicalKeyDeletionOutcomeAfterUnsupportedMove(t *testing.T) {
 			}
 			session.Client = piv.NewClient(transport)
 			result, err := adapter.ApplyPlannedKeyDeletion(session, slot, plan)
-			requireYubiKeyOutcome(t, err, operationDeleteKey, tc.wantStage, tc.wantOutcome)
+			requireYubiKeyOutcome(t, err, piv.OperationDeleteKey, tc.wantStage, tc.wantOutcome)
 
 			var end *piv.TransactionEndError
 			if !errors.As(err, &end) || end.CallbackSucceeded != tc.replaced || !errors.Is(err, endFailure) {

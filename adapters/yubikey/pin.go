@@ -7,6 +7,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -90,11 +91,11 @@ func (a *Adapter) UnblockPIN(session *adapters.Session, puk string, newPIN strin
 
 func changeCredential(session *adapters.Session, id, currentValue, newValue string, header [4]byte, change func(*piv.Client) error) (err error) {
 	tracker := operation.New(id)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
-	client := session.Client.WithOperation(tracker)
+	client := operationbridge.WithOperation(session.Client, tracker)
 	// Leave parameter errors to the standard PIV method, without beginning
 	// a transaction for an input that its command builder will reject.
 	if len(currentValue) == 0 || len(currentValue) > 8 || len(newValue) == 0 || len(newValue) > 8 {
@@ -128,7 +129,7 @@ func qualifyDirectPINRefusal(client *piv.Client, tracker *operation.Tracker, hea
 		if err == nil && !secure {
 			// Read the version after the refusal inside the same reservation.
 			// Direct FD data identifies the applet without clearing authentication.
-			probe := client.WithOperationStep(operation.Step{Role: operation.Read})
+			probe := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read})
 			resp, err := probe.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
 			if err == nil && resp.IsSuccess() && bytes.Equal(resp.Data, []byte{4, 2, 8}) {
 				return

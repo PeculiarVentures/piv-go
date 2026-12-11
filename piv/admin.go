@@ -90,7 +90,7 @@ func (c *Client) GenerateKeyPair(slot Slot, algorithm byte) (crypto.PublicKey, e
 // unsupported.
 func (c *Client) GenerateKeyPairWithPolicies(slot Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (_ crypto.PublicKey, err error) {
 	c, tracker := c.startOperation(OperationGenerateKey)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	cmd, err := generateAsymmetricKeyPairWithPoliciesCommand(slot, algorithm, pinPolicy, touchPolicy)
 	if err != nil {
@@ -273,7 +273,7 @@ func parseOpaquePublicKey(algorithm byte, tlvs []*iso7816.TLV, tag uint) (crypto
 // Use a device adapter to select a qualified standalone storage location.
 func (c *Client) StoreGeneratedPublicKey(slot Slot, algorithm byte, publicKey crypto.PublicKey) (err error) {
 	c, tracker := c.startOperation(OperationStoreGeneratedPublicKey)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	tag, err := ObjectIDForSlot(slot)
 	if err != nil {

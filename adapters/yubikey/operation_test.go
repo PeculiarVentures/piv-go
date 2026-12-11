@@ -109,7 +109,7 @@ func TestYubiKeyRotationPublishesVerifiedKeyWhenEndFails(t *testing.T) {
 	session.Client = piv.NewClient(card)
 	newKey := bytes.Repeat([]byte{0x22}, 24)
 	err := admin.ChangeManagementKey(adapters.NewRuntime(session, NewAdapter()), piv.Alg3DES, newKey)
-	requireYubiKeyOutcome(t, err, operationChangeManagementKey, "end", piv.Applied)
+	requireYubiKeyOutcome(t, err, piv.OperationChangeManagementKey, "end", piv.Applied)
 	var end *piv.TransactionEndError
 	var mutation *adapters.ManagementKeyMutationError
 	if !errors.Is(err, endFailure) || !errors.As(err, &end) || !end.CallbackSucceeded ||
@@ -227,7 +227,7 @@ func TestYubiKeyKeyDeletionNoOpWithEndFailure(t *testing.T) {
 	session := newYubiKeyPolicySession(mock)
 	session.Client = piv.NewClient(&outcomeTestCard{Card: mock, endErr: endFailure})
 	result, err := NewAdapter().DeleteKeyWithResult(session, piv.SlotSignature)
-	requireYubiKeyOutcome(t, err, operationDeleteKey, "end", piv.NotSent)
+	requireYubiKeyOutcome(t, err, piv.OperationDeleteKey, "end", piv.NotSent)
 	if result.Outcome != adapters.KeyDeletionAlreadyAbsent || !errors.Is(err, endFailure) {
 		t.Fatalf("undeleted empty slot should retain no-op and End: %+v, %v", result, err)
 	}

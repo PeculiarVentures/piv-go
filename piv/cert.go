@@ -32,7 +32,7 @@ func (c *Client) ReadPublicKey(slot Slot) (crypto.PublicKey, error) {
 // for a checked installation.
 func (c *Client) PutCertificate(slot Slot, certData []byte) (err error) {
 	c, tracker := c.startOperation(OperationPutCertificate)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	// Build certificate object: 0x70 = cert, 0x71 = cert info (uncompressed), 0xFE = error detection
 	certObj := iso7816.EncodeTLV(0x70, certData)
@@ -56,7 +56,7 @@ func (c *Client) PutCertificate(slot Slot, certData []byte) (err error) {
 // DeleteCertificate clears the slot's standard PIV certificate object.
 func (c *Client) DeleteCertificate(slot Slot) (err error) {
 	c, tracker := c.startOperation(OperationDeleteCertificate)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	tag, err := ObjectIDForSlot(slot)
 	if err != nil {
@@ -368,7 +368,7 @@ func (c *Client) ReadStoredPublicKey(slot Slot) (crypto.PublicKey, error) {
 // It holds one connection reservation across all fragments of the write.
 func (c *Client) PutData(tag uint, value []byte) (err error) {
 	c, tracker := c.startOperation(OperationPutData)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	tracker.SetStage("write")
 	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: tag})

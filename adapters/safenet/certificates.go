@@ -10,6 +10,7 @@ import (
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -141,7 +142,7 @@ func mergeSlotObjects(standard, mirror adapters.SlotDescription) adapters.SlotDe
 // verifies detected shared storage in the same transaction.
 func (a *Adapter) PutCertificate(session *adapters.Session, slot piv.Slot, certData []byte) error {
 	if certData == nil {
-		return piv.FinishOperation(operation.New(piv.OperationPutCertificate), fmt.Errorf("%w: certificate DER is required", adapters.ErrInvalidCertificate))
+		return operationbridge.FinishOperation(operation.New(piv.OperationPutCertificate), fmt.Errorf("%w: certificate DER is required", adapters.ErrInvalidCertificate))
 	}
 	_, err := a.ApplyCertificateChange(session, slot, certData)
 	return err
@@ -167,7 +168,7 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 		id = piv.OperationDeleteCertificate
 	}
 	tracker := operation.New(id)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	return a.changeCertificate(mutationSession(session, tracker), slot, certData, tracker)
 }
 
@@ -256,7 +257,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			}
 		}()
 		write := func(tag uint, object []byte, stage string, role operation.Role, certificate bool) error {
-			client := scoped.Client.WithOperationStep(operation.Step{Stage: stage, Role: role, Object: tag, Slot: byte(slot), Certificate: certificate})
+			client := operationbridge.WithOperationStep(scoped.Client, operation.Step{Stage: stage, Role: role, Object: tag, Slot: byte(slot), Certificate: certificate})
 			if err := client.PutData(tag, object); err != nil {
 				return safeNetWriteError(slot, label, stage, wrote, err)
 			}
@@ -268,7 +269,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			return write(inspection.standardTag, standardObject, standardStage, operation.Target, certData != nil)
 		}
 		verify := func(tag uint, stage string) ([]byte, error) {
-			client := scoped.Client.WithOperationStep(operation.Step{Stage: stage, Role: operation.Verify, Object: tag, Slot: byte(slot)})
+			client := operationbridge.WithOperationStep(scoped.Client, operation.Step{Stage: stage, Role: operation.Verify, Object: tag, Slot: byte(slot)})
 			return client.GetData(tag)
 		}
 		// Install the certificate before clearing any certificate-derived copy.
@@ -343,7 +344,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		changed = true
 		if shared {
 			verify := *scoped
-			verify.Client = scoped.Client.WithOperationStep(operation.Step{Stage: "verify shared certificate object", Role: operation.Verify, Slot: byte(slot)})
+			verify.Client = operationbridge.WithOperationStep(scoped.Client, operation.Step{Stage: "verify shared certificate object", Role: operation.Verify, Slot: byte(slot)})
 			if err := a.verifySharedCertificateChange(&verify, slot, standardObject, mirrorObject); err != nil {
 				return safeNetMutation(slot, label, "verify shared certificate object", false, err)
 			}

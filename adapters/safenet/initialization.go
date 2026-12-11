@@ -8,6 +8,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -58,7 +59,7 @@ func (a *Adapter) InitializeToken(session *adapters.Session, params adapters.Ini
 	flowSession.Observe(adapters.LogLevelInfo, a, "initialize-token", "starting SafeNet initialization")
 
 	if err := a.runInitialization(flowSession, params, result); err != nil {
-		return nil, untrackedMutationError("initialize-token", err)
+		return nil, untrackedMutationError(piv.OperationInitializeToken, err)
 	}
 	flowSession.Observe(adapters.LogLevelInfo, a, "initialize-token", "completed SafeNet initialization")
 	if trace := flowSession.TraceLog(); len(trace) != 0 {
@@ -129,7 +130,7 @@ func (a *Adapter) determineTokenStructure(session *adapters.Session) (safeNetTok
 		return safeNetTokenStructure{}, err
 	}
 	session.Observe(adapters.LogLevelDebug, a, "determine-structure", "re-selecting PIV application after admin metadata reads")
-	selectPIV := session.Client.WithOperationStep(operation.Step{Stage: "select-piv", Role: operation.Select})
+	selectPIV := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "select-piv", Role: operation.Select})
 	if err := selectPIV.Select(); err != nil {
 		return safeNetTokenStructure{}, fmt.Errorf("safenet: re-select piv applet: %w", err)
 	}
@@ -285,7 +286,7 @@ func readInitializationCredentialMetadata(client *piv.Client) error {
 }
 
 func readStatus(client *piv.Client) error {
-	client = client.WithOperationStep(operation.Step{Stage: "read-status", Role: operation.Read})
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-status", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x39, Le: 0x04})
 	if err != nil {
 		return fmt.Errorf("read SafeNet status: %w", err)
@@ -297,7 +298,7 @@ func readStatus(client *piv.Client) error {
 }
 
 func readTagList(client *piv.Client, selector byte) ([]uint, error) {
-	client = client.WithOperationStep(operation.Step{Stage: "read-tag-list", Role: operation.Read})
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-tag-list", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: selector, Le: 256})
 	if err != nil {
 		return nil, fmt.Errorf("read SafeNet tag list DF%02X: %w", selector, err)

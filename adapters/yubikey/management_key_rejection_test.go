@@ -149,9 +149,9 @@ func TestYubiKeyRotationClassifiesManagementKeyRoles(t *testing.T) {
 			requireManagementRejectionStep(t, err, tc.step)
 			requireManagementRejectionStatus(t, err, 0x6982)
 			if tc.step == piv.CredentialStepNewManagementKey {
-				requireYubiKeyOutcome(t, err, operationChangeManagementKey, "verification", piv.Unknown)
+				requireYubiKeyOutcome(t, err, piv.OperationChangeManagementKey, "verification", piv.Unknown)
 			} else {
-				requireYubiKeyOutcome(t, err, operationChangeManagementKey, "authenticate current management key", piv.NotSent)
+				requireYubiKeyOutcome(t, err, piv.OperationChangeManagementKey, "authenticate current management key", piv.NotSent)
 			}
 			var mutation *adapters.ManagementKeyMutationError
 			if errors.As(err, &mutation) != (tc.step == piv.CredentialStepNewManagementKey) {

@@ -78,8 +78,8 @@ func InitializeTokenWithRuntime(runtime *adapters.Runtime, params adapters.Initi
 	// Initialization has no complete mutation contract. A child primitive's
 	// outcome cannot describe the earlier initialization steps.
 	var outcome *piv.OperationError
-	if errors.As(err, &outcome) && (outcome == nil || outcome.Operation != "initialize-token" || outcome.Outcome != piv.Unknown) {
-		err = &piv.OperationError{Operation: "initialize-token", Stage: "adapter", Outcome: piv.Unknown, Err: err}
+	if errors.As(err, &outcome) && (outcome == nil || outcome.Operation != piv.OperationInitializeToken || outcome.Outcome != piv.Unknown) {
+		err = &piv.OperationError{Operation: piv.OperationInitializeToken, Stage: "adapter", Outcome: piv.Unknown, Err: err}
 	}
 	return result, err
 }

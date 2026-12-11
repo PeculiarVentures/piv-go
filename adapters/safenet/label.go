@@ -7,6 +7,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -70,7 +71,7 @@ func (a *Adapter) Identity(session *adapters.Session) (adapters.TokenIdentity, e
 }
 
 func readSafeNetTokenLabel(client *piv.Client) (string, error) {
-	client = client.WithOperationStep(operation.Step{Stage: "read-label", Role: operation.Read, Object: 0x5FFF12})
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-label", Role: operation.Read, Object: 0x5FFF12})
 	resp, err := client.ExecuteChecked(&iso7816.Command{
 		Cla:  0x00,
 		Ins:  0xCB,
