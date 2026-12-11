@@ -52,6 +52,20 @@ piv info --reader "YubiKey 5C NFC"
 piv slot show auth --reader "YubiKey 5C NFC"
 ```
 
+`pin status`, `puk status`, `mgm status` and the `info` credential section
+report retry state and any factory observation available from the card.
+JSON uses `default_state` with `factory`, `changed` or `unknown`. An
+unknown observation can include `default_reason` with `unsupported`,
+`tag_missing`, `malformed`, `unreliable` or `unverifiable`. Providers
+that supply no factory observation omit both fields. Management key status
+includes `algorithm` as the numeric PIV algorithm ID when available.
+
+YubiKey factory observations come from GET METADATA (`05=00` means changed,
+`05=01` means factory). Use the PIN flag for automatic entry or policy only
+when the model on the current connection is a known ordinary YubiKey. Either
+PIN flag value is unverified on Bio and unidentified devices. Reading the
+factory flag performs no extra model probe.
+
 Export public artifacts:
 
 ```sh

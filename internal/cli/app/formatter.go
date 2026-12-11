@@ -232,15 +232,25 @@ func (f *Formatter) renderCredentialStatus(writer io.Writer, command string, sta
 	}
 	if status.Blocked {
 		_, _ = fmt.Fprintf(writer, "%s is blocked\n", name)
-		return
+	} else {
+		switch status.RetriesRemaining {
+		case adapters.UnlimitedRetries:
+			_, _ = fmt.Fprintf(writer, "%s retries remaining: unlimited\n", name)
+		case adapters.UnknownRetries:
+			_, _ = fmt.Fprintf(writer, "%s retries remaining: unknown\n", name)
+		default:
+			_, _ = fmt.Fprintf(writer, "%s retries remaining: %d\n", name, status.RetriesRemaining)
+		}
 	}
-	switch status.RetriesRemaining {
-	case adapters.UnlimitedRetries:
-		_, _ = fmt.Fprintf(writer, "%s retries remaining: unlimited\n", name)
-	case adapters.UnknownRetries:
-		_, _ = fmt.Fprintf(writer, "%s retries remaining: unknown\n", name)
-	default:
-		_, _ = fmt.Fprintf(writer, "%s retries remaining: %d\n", name, status.RetriesRemaining)
+	if status.DefaultState != "" {
+		_, _ = fmt.Fprintf(writer, "%s default state: %s", name, status.DefaultState)
+		if status.DefaultReason != "" {
+			_, _ = fmt.Fprintf(writer, " (%s)", status.DefaultReason)
+		}
+		_, _ = fmt.Fprintln(writer)
+	}
+	if status.Algorithm != 0 {
+		_, _ = fmt.Fprintf(writer, "%s algorithm: %s (0x%02X)\n", name, AlgorithmName(status.Algorithm), status.Algorithm)
 	}
 }
 

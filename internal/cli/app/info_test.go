@@ -2,8 +2,10 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/elliptic"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -153,6 +155,128 @@ func TestRenderInfo_ShowsMGMRetriesUnlimited(t *testing.T) {
 	got := buf.String()
 	if !strings.Contains(got, "MGM retries remaining: unlimited") {
 		t.Fatalf("expected MGM unlimited retries output, got %q", got)
+	}
+}
+
+func TestYubiKeyCredentialStatusOutput(t *testing.T) {
+	const reader = "YubiKey Test"
+	for _, tc := range []struct {
+		name     string
+		read     func(*InfoService, context.Context, StatusRequest) (Response, error)
+		ref      byte
+		metadata []byte
+		text     string
+		json     []string
+	}{
+		{
+			name: "PIN factory", read: (*InfoService).PINStatus, ref: 0x80,
+			metadata: []byte{5, 1, 1, 6, 2, 3, 2},
+			text:     "PIN retries remaining: 2\nPIN default state: factory\n",
+			json:     []string{`"retries_remaining":2`, `"default_state":"factory"`},
+		},
+		{
+			name: "PUK changed and blocked", read: (*InfoService).PUKStatus, ref: 0x81,
+			metadata: []byte{5, 1, 0, 6, 2, 3, 0},
+			text:     "PUK is blocked\nPUK default state: changed\n",
+			json:     []string{`"blocked":true`, `"default_state":"changed"`},
+		},
+		{
+			name: "MGM malformed flag", read: (*InfoService).MGMStatus, ref: 0x9B,
+			metadata: []byte{5, 1, 2, 1, 1, piv.AlgAES192},
+			text:     "MGM retries remaining: unlimited\nMGM default state: unknown (malformed)\nMGM algorithm: aes192 (0x0A)\n",
+			json:     []string{`"retries_remaining":-2`, `"default_state":"unknown"`, `"default_reason":"malformed"`, `"algorithm":10`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			stubSelect(card)
+			card.SetSuccessResponse(0xF7, tc.metadata)
+			service := NewInfoService(newPQCResolver(card, reader))
+			response, err := tc.read(service, t.Context(), StatusRequest{Global: GlobalOptions{Reader: reader}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCredentialOutput(t, response, tc.text, tc.json)
+			if len(card.TransmittedCommands) != 2 || card.TransmittedCommands[0][1] != 0xA4 ||
+				!bytes.Equal(card.TransmittedCommands[1], []byte{0, 0xF7, 0, tc.ref}) {
+				t.Fatalf("status introduced an unexpected probe: %X", card.TransmittedCommands)
+			}
+		})
+	}
+}
+
+func TestInfoCredentialFactoryObservations(t *testing.T) {
+	const reader = "YubiKey Test"
+	card := emulator.NewCard()
+	stubSelect(card)
+	for ref, metadata := range map[byte][]byte{
+		0x80: {5, 1, 1, 6, 2, 3, 3},
+		0x81: {6, 2, 3, 3},
+		0x9B: {5, 1, 0, 1, 1, piv.Alg3DES},
+	} {
+		card.RegisterPrefixHandler([]byte{0, 0xF7, 0, ref}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+			return emulator.BuildSuccessResponse(metadata), nil
+		})
+	}
+	service := NewInfoService(newPQCResolver(card, reader))
+	response, err := service.Info(t.Context(), InfoRequest{
+		Global: GlobalOptions{Reader: reader}, Sections: []string{"credentials"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCredentialOutput(t, response,
+		"PIN default state: factory\nPUK retries remaining: 3\nPUK default state: unknown (tag_missing)\nMGM retries remaining: unlimited\nMGM default state: changed\nMGM algorithm: 3des (0x03)\n",
+		[]string{
+			`"pin":{"supported":true,"retries_remaining":3,"default_state":"factory"}`,
+			`"puk":{"supported":true,"retries_remaining":3,"default_state":"unknown","default_reason":"tag_missing"}`,
+			`"mgm":{"supported":true,"retries_remaining":-2,"default_state":"changed","algorithm":3}`,
+		})
+
+	var instructions []byte
+	var references []byte
+	for _, cmd := range card.TransmittedCommands {
+		instructions = append(instructions, cmd[1])
+		if cmd[1] == 0xF7 {
+			references = append(references, cmd[3])
+		}
+	}
+	if !bytes.Equal(instructions, []byte{0xA4, 0xF7, 0xF7, 0xF7, 0xCB}) || !bytes.Equal(references, []byte{0x80, 0x81, 0x9B}) {
+		t.Fatalf("info introduced an unexpected probe: %X", card.TransmittedCommands)
+	}
+}
+
+func TestStandardPINStatusOmitsUnobservedDefault(t *testing.T) {
+	const reader = "Standard PIV Test"
+	card := emulator.NewCard()
+	stubSelect(card)
+	card.SetResponse(0x20, nil, 0x63C3)
+	service := NewInfoService(newPQCResolver(card, reader))
+	response, err := service.PINStatus(t.Context(), StatusRequest{Global: GlobalOptions{Reader: reader, Adapter: "standard"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCredentialOutput(t, response, "PIN retries remaining: 3\n", []string{`"result":{"supported":true,"retries_remaining":3}`})
+}
+
+func checkCredentialOutput(t *testing.T, response Response, text string, json []string) {
+	t.Helper()
+	var output bytes.Buffer
+	formatter := &Formatter{}
+	if err := formatter.WriteResponse(&output, io.Discard, response, GlobalOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(output.String(), text) {
+		t.Fatalf("text = %q, want suffix %q", output.String(), text)
+	}
+	output.Reset()
+	if err := formatter.WriteResponse(&output, io.Discard, response, GlobalOptions{JSON: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range json {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("JSON = %s, want %s", output.String(), want)
+		}
 	}
 }
 

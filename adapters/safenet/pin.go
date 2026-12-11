@@ -10,6 +10,9 @@ import (
 
 // PINStatus reads PIN/PUK retry status from the SafeNet credential metadata
 // objects FF8180/FF8181. Tag 9A is the configured limit and 9B is the remaining count.
+// A 6881 response triggers selection of the admin applet on logical channel 1
+// and a retry. The fallback empty VERIFY uses the current PIV selection on
+// channel 0. The method presents no credential and supplies no factory observation.
 func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (adapters.PINStatus, error) {
 	if err := requireSessionClient(session); err != nil {
 		return adapters.PINStatus{}, err

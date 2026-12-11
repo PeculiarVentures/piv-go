@@ -20,7 +20,42 @@ const (
 // is empty or longer than eight bytes.
 var ErrInvalidPINLength = errors.New("piv: verification value must be 1 to 8 bytes long")
 
+// DefaultState describes what the provider observed about a credential's
+// factory value.
+type DefaultState uint8
+
+const (
+	// DefaultUnknown means the factory state could not be established.
+	DefaultUnknown DefaultState = iota
+	// DefaultFactory means the credential is reported as set to its factory value.
+	DefaultFactory
+	// DefaultChanged means the credential is reported as different from its factory value.
+	DefaultChanged
+)
+
+// DefaultReason explains an unknown factory state.
+type DefaultReason uint8
+
+const (
+	// DefaultReasonNone accompanies a known state or an unreported observation.
+	DefaultReasonNone DefaultReason = iota
+	// DefaultReasonUnsupported means the card rejected GET METADATA itself
+	// as unsupported.
+	DefaultReasonUnsupported
+	// DefaultReasonTagMissing means metadata omitted the factory flag.
+	DefaultReasonTagMissing
+	// DefaultReasonMalformed means the factory flag was invalid or repeated.
+	DefaultReasonMalformed
+	// DefaultReasonUnreliable means a known limitation affects the flag.
+	DefaultReasonUnreliable
+	// DefaultReasonUnverifiable means the flag's reliability for this device
+	// has not been established.
+	DefaultReasonUnverifiable
+)
+
 // PINStatus describes the observed state of a PIV reference value.
+// Use named fields in composite literals. Factory observations participate
+// in equality and are included in the default JSON encoding.
 type PINStatus struct {
 	Type        PINType
 	RetriesLeft int
@@ -29,9 +64,15 @@ type PINStatus struct {
 	MaxRetries int
 	Blocked    bool
 	Verified   bool
+	// The zero pair (DefaultUnknown, DefaultReasonNone) means the provider
+	// supplied no factory observation. A known state has DefaultReasonNone.
+	DefaultState  DefaultState
+	DefaultReason DefaultReason
 }
 
-// PINStatus reads the state of the specified reference without presenting a value.
+// PINStatus sends an empty VERIFY in the current applet to read the state of
+// the specified reference without presenting a value. It supplies no factory
+// observation.
 func (c *Client) PINStatus(pinType PINType) (PINStatus, error) {
 	status := PINStatus{Type: pinType, RetriesLeft: -1, MaxRetries: -1}
 

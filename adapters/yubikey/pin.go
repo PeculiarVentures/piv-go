@@ -8,27 +8,38 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-// PINStatus handles PUK status for YubiKey, where standard VERIFY status for PUK
-// may return 6A88 (referenced data not found) or, on some firmware such as
-// YubiKey 4 (FW 4.2.8), 6A80 (wrong data). In either case we report status as
-// available but retries unknown.
+// PINStatus reads retry counters and the factory flag with one GET METADATA in
+// the selected PIV applet. It neither selects an applet nor presents a secret.
+// If the card directly rejects GET METADATA as unsupported, an empty VERIFY
+// reads the reference status. For PUK, 6A80 and 6A88 report unknown retries.
+//
+// DefaultState reflects the value reported by the card in tag 05, where a
+// single byte 00 means changed and 01 means factory. Using the PIN flag for
+// automatic credential entry or policy requires a known ordinary YubiKey
+// model on the current connection. The reliability of either PIN flag value
+// is unverified for Bio and unidentified devices. PINStatus performs no
+// model detection. The PUK observation uses its own metadata response.
 func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (adapters.PINStatus, error) {
 	if err := requireSessionClient(session); err != nil {
 		return adapters.PINStatus{}, err
 	}
 
 	session.Observe(adapters.LogLevelDebug, a, "read-pin-status", "reading YubiKey PIN metadata for %v", pinType)
-	metadata, metadataErr := readPINMetadata(session.Client, pinType)
+	metadata, metadataErr := readPINMetadata(session.Client, pinType, true)
+	reference := fmt.Sprintf("PIN reference 0x%02X", byte(pinType))
 	if metadataErr == nil {
 		session.Observe(adapters.LogLevelDebug, a, "read-pin-status", "using YubiKey PIN metadata for %v", pinType)
+		a.observeDefaultReason(session, "read-pin-status", reference, metadata.DefaultReason)
 		return adapters.PINStatus{
-			Type:        pinType,
-			RetriesLeft: metadata.AttemptsRemaining,
-			MaxRetries:  metadata.TotalAttempts,
-			Blocked:     metadata.AttemptsRemaining == 0,
+			Type:          pinType,
+			RetriesLeft:   metadata.AttemptsRemaining,
+			MaxRetries:    metadata.TotalAttempts,
+			Blocked:       metadata.AttemptsRemaining == 0,
+			DefaultState:  metadata.DefaultState,
+			DefaultReason: metadata.DefaultReason,
 		}, nil
 	}
-	if !isMetadataUnsupported(metadataErr) {
+	if !isMetadataCommandUnsupported(metadataErr) {
 		return adapters.PINStatus{}, fmt.Errorf("yubikey: read PIN metadata: %w", metadataErr)
 	}
 
@@ -37,8 +48,13 @@ func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (ada
 	if err != nil && pinType == piv.PINTypePUK {
 		if iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) || iso7816.IsStatus(err, iso7816.SwWrongData) {
 			session.Observe(adapters.LogLevelInfo, a, "read-pin-status", "PUK metadata unavailable, reporting unknown retry count")
-			return adapters.PINStatus{Type: pinType, RetriesLeft: adapters.UnknownRetries, MaxRetries: adapters.UnknownRetries}, nil
+			// The standard read already initialized both counters as unknown.
+			err = nil
 		}
+	}
+	if err == nil {
+		status.DefaultReason = piv.DefaultReasonUnsupported
+		a.observeDefaultReason(session, "read-pin-status", reference, status.DefaultReason)
 	}
 	return status, err
 }
@@ -59,8 +75,8 @@ func (a *Adapter) ChangePUK(session *adapters.Session, oldPUK string, newPUK str
 	return session.Client.ChangePUK(oldPUK, newPUK)
 }
 
-func readPINMetadata(client *piv.Client, pinType piv.PINType) (yubiKeyPINMetadata, error) {
-	values, err := readMetadata(client, byte(pinType))
+func readPINMetadata(client *piv.Client, pinType piv.PINType, recoverDefaultFlag bool) (yubiKeyPINMetadata, error) {
+	values, err := readMetadataValues(client, byte(pinType), recoverDefaultFlag)
 	if err != nil {
 		return yubiKeyPINMetadata{}, err
 	}
@@ -68,8 +84,10 @@ func readPINMetadata(client *piv.Client, pinType piv.PINType) (yubiKeyPINMetadat
 	if !ok || len(retries) < 2 {
 		return yubiKeyPINMetadata{}, fmt.Errorf("yubikey: retry metadata is missing")
 	}
+	defaultState, defaultReason := decodeDefaultFlag(values)
 	return yubiKeyPINMetadata{
-		DefaultValue:      len(values[yubiKeyMetadataTagIsDefault]) > 0 && values[yubiKeyMetadataTagIsDefault][0] != 0x00,
+		DefaultState:      defaultState,
+		DefaultReason:     defaultReason,
 		TotalAttempts:     int(retries[0]),
 		AttemptsRemaining: int(retries[1]),
 	}, nil

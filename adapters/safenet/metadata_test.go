@@ -55,10 +55,16 @@ func TestSafeNetCredentialStatusSelectsAdminOnChannelError(t *testing.T) {
 				var status adapters.PINStatus
 				status, err = adapter.PINStatus(session, test.pinType)
 				maximum, remaining = status.MaxRetries, status.RetriesLeft
+				if status.DefaultState != piv.DefaultUnknown || status.DefaultReason != piv.DefaultReasonNone {
+					t.Fatalf("SafeNet status inferred a factory observation: %+v", status)
+				}
 			} else {
 				var status adapters.ManagementKeyStatus
 				status, err = adapter.ManagementKeyStatus(session)
 				maximum, remaining = status.MaxRetries, status.RetriesLeft
+				if status.DefaultState != piv.DefaultUnknown || status.DefaultReason != piv.DefaultReasonNone || status.Algorithm != 0 {
+					t.Fatalf("SafeNet management key status inferred factory state or algorithm: %+v", status)
+				}
 				wantCommands = append([][]byte{pivSelect}, wantCommands...)
 			}
 			if err != nil || maximum != int(test.limit) || remaining != int(test.limit)-1 {

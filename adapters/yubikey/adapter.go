@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 var defaultManagementKey = []byte{
@@ -34,15 +35,17 @@ const (
 )
 
 type yubiKeyPINMetadata struct {
-	DefaultValue      bool
+	DefaultState      piv.DefaultState
+	DefaultReason     piv.DefaultReason
 	TotalAttempts     int
 	AttemptsRemaining int
 }
 
 type yubiKeyManagementMetadata struct {
-	Algorithm    byte
-	DefaultValue bool
-	TouchPolicy  byte
+	Algorithm     byte
+	DefaultState  piv.DefaultState
+	DefaultReason piv.DefaultReason
+	TouchPolicy   byte
 }
 
 type yubiKeySlotMetadata struct {

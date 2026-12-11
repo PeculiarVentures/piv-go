@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -39,7 +40,7 @@ func TestYubiKeyAdapterDescribeSlotRetiredSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !description.KeyPresent || description.KeyUnknown {
+	if description.KeyMetadataObservation != adapters.KeyMetadataPresent || !description.KeyPresent || description.KeyUnknown {
 		t.Fatalf("metadata key must mark the key present: %+v", description)
 	}
 	if description.KeyAlgorithm != "eccp256" || description.PublicKey == nil || description.PublicKeySource != adapters.PublicKeySourceMetadata {
@@ -98,15 +99,16 @@ func TestYubiKeyDescribeSlotPublicObjectWithMetadataFailure(t *testing.T) {
 	point := internalutil.MustEncodeUncompressedPoint(elliptic.P256(), elliptic.P256().Params().Gx, elliptic.P256().Params().Gy)
 	stored := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
 	for _, tc := range []struct {
-		name       string
-		metadataSW uint16
-		wantState  adapters.SlotState
-		wantError  bool
-		wantReason adapters.KeyUnknownReason
+		name            string
+		metadataSW      uint16
+		wantObservation adapters.KeyMetadataObservation
+		wantState       adapters.SlotState
+		wantError       bool
+		wantReason      adapters.KeyUnknownReason
 	}{
-		{"transient security failure", uint16(iso7816.SwSecurityNotSatisfied), adapters.SlotStateError, true, ""},
-		{"NEO unsupported metadata", uint16(iso7816.SwInsNotSupported), adapters.SlotStateUnknown, false, adapters.KeyUnknownReasonUnobservable},
-		{"unsupported class", uint16(iso7816.SwClaNotSupported), adapters.SlotStateUnknown, false, adapters.KeyUnknownReasonUnobservable},
+		{"transient security failure", iso7816.SwSecurityNotSatisfied, adapters.KeyMetadataFailed, adapters.SlotStateError, true, ""},
+		{"NEO unsupported metadata", iso7816.SwInsNotSupported, adapters.KeyMetadataUnsupported, adapters.SlotStateUnknown, false, adapters.KeyUnknownReasonUnobservable},
+		{"unsupported class", iso7816.SwClaNotSupported, adapters.KeyMetadataUnsupported, adapters.SlotStateUnknown, false, adapters.KeyUnknownReasonUnobservable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := emulator.NewCard()
@@ -116,7 +118,7 @@ func TestYubiKeyDescribeSlotPublicObjectWithMetadataFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d.KeyState != tc.wantState || (d.KeyError != nil) != tc.wantError || d.KeyUnknownReason != tc.wantReason || d.PublicKey == nil || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate || d.CertState != adapters.SlotStateAbsent {
+			if d.KeyMetadataObservation != tc.wantObservation || d.KeyState != tc.wantState || (d.KeyError != nil) != tc.wantError || d.KeyUnknownReason != tc.wantReason || d.PublicKey == nil || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate || d.CertState != adapters.SlotStateAbsent {
 				t.Fatalf("slot description = %+v, want key=%s error=%v and retained public object", d, tc.wantState, tc.wantError)
 			}
 			if tc.wantError && !iso7816.IsStatus(d.KeyError, tc.metadataSW) {
@@ -144,7 +146,7 @@ func TestYubiKeyAdapterDescribeSlotMetadataUnavailableKeepsUnknown(t *testing.T)
 	if description.KeyPresent {
 		t.Fatalf("empty slot must not report a key: %+v", description)
 	}
-	if !description.KeyUnknown || description.KeyUnknownReason != adapters.KeyUnknownReasonUnobservable || description.KeyError != nil {
+	if description.KeyMetadataObservation != adapters.KeyMetadataUnsupported || !description.KeyUnknown || description.KeyUnknownReason != adapters.KeyUnknownReasonUnobservable || description.KeyError != nil {
 		t.Fatalf("metadata-less token with an empty view must be unobservable without a read error: %+v", description)
 	}
 	if description.Metadata != nil {
@@ -184,15 +186,17 @@ func TestYubiKeyAdapterDescribeSlotReadsEachSourceOnce(t *testing.T) {
 func TestYubiKeyDescribeSlotMetadataAbsenceOverridesStaleStoredKey(t *testing.T) {
 	point := internalutil.MustEncodeUncompressedPoint(elliptic.P256(), elliptic.P256().Params().Gx, elliptic.P256().Params().Gy)
 	stored := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
-	card := emulator.NewCard()
-	setYubiKeySlotObjectResponse(t, card, piv.SlotSignature, stored)
-	card.SetResponse(0xF7, nil, uint16(iso7816.SwReferencedDataNotFound))
-	d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotSignature)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.KeyState != adapters.SlotStateAbsent || d.KeyPresent || d.PublicKey != nil || d.PublicKeySource != "" || d.KeyUnknownReason != "" || !errors.Is(d.PublicKeyError, piv.ErrPublicKeyConflict) {
-		t.Fatalf("metadata absence must win over stale public storage: %+v", d)
+	for _, sw := range []uint16{iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound} {
+		card := emulator.NewCard()
+		setYubiKeySlotObjectResponse(t, card, piv.SlotSignature, stored)
+		card.SetResponse(0xF7, nil, sw)
+		d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotSignature)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.KeyMetadataObservation != adapters.KeyMetadataAbsent || d.KeyState != adapters.SlotStateAbsent || d.KeyPresent || d.PublicKey != nil || d.PublicKeySource != "" || d.KeyUnknownReason != "" || !errors.Is(d.PublicKeyError, piv.ErrPublicKeyConflict) {
+			t.Fatalf("metadata absence must win over stale public storage: %+v", d)
+		}
 	}
 }
 
@@ -204,7 +208,7 @@ func TestYubiKeyDescribeSlotMetadataWithoutPublicKeyPreservesCertificateKey(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.KeyState != adapters.SlotStatePresent || d.CertState != adapters.SlotStatePresent || d.PublicKey == nil || d.PublicKeySource != adapters.PublicKeySourceCertificate {
+	if d.KeyMetadataObservation != adapters.KeyMetadataPresent || d.KeyState != adapters.SlotStatePresent || d.CertState != adapters.SlotStatePresent || d.PublicKey == nil || d.PublicKeySource != adapters.PublicKeySourceCertificate {
 		t.Fatalf("successful metadata must prove key while preserving certificate public key: %+v", d)
 	}
 }
@@ -230,7 +234,7 @@ func TestYubiKeyDescribeSlotMalformedObjectStaysErrorWithoutMetadata(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.KeyState != adapters.SlotStateError || d.CertState != adapters.SlotStateError || d.KeyError == nil || d.CertError == nil || d.KeyUnknownReason != "" {
+	if d.KeyMetadataObservation != adapters.KeyMetadataUnsupported || d.KeyState != adapters.SlotStateError || d.CertState != adapters.SlotStateError || d.KeyError == nil || d.CertError == nil || d.KeyUnknownReason != "" {
 		t.Fatalf("malformed object must remain an error: %+v", d)
 	}
 }
@@ -243,7 +247,33 @@ func TestYubiKeyDescribeSlotMalformedMetadataKeepsCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.KeyState != adapters.SlotStateError || d.KeyError == nil || d.KeyUnknownReason != "" || d.CertState != adapters.SlotStatePresent || d.PublicKeySource != adapters.PublicKeySourceCertificate || d.Metadata != nil {
+	if d.KeyMetadataObservation != adapters.KeyMetadataFailed || d.KeyState != adapters.SlotStateError || d.KeyError == nil || d.KeyUnknownReason != "" || d.CertState != adapters.SlotStatePresent || d.PublicKeySource != adapters.PublicKeySourceCertificate || d.Metadata != nil {
 		t.Fatalf("malformed metadata must remain a key error beside certificate observation: %+v", d)
+	}
+}
+
+func TestYubiKeyDescribeSlotMetadataContinuationFailure(t *testing.T) {
+	point := internalutil.MustEncodeUncompressedPoint(elliptic.P256(), elliptic.P256().Params().Gx, elliptic.P256().Params().Gy)
+	stored := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
+	for _, sw := range []uint16{iso7816.SwInsNotSupported, iso7816.SwClaNotSupported, iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound} {
+		t.Run(fmt.Sprintf("%04X", sw), func(t *testing.T) {
+			card := emulator.NewCard()
+			setYubiKeySlotObjectResponse(t, card, piv.SlotSignature, stored)
+			card.SetResponse(0xF7, nil, 0x6101)
+			card.SetResponse(0xC0, nil, sw)
+			d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), piv.SlotSignature)
+			if err != nil || d.KeyMetadataObservation != adapters.KeyMetadataFailed || d.KeyState != adapters.SlotStateError || d.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
+				t.Fatalf("failed continuation must retain independent public evidence: %+v, %v", d, err)
+			}
+			if !iso7816.IsStatus(d.KeyError, sw) || !iso7816.IsStatus(d.PublicKeyError, sw) {
+				t.Fatalf("failed continuation lost its status: %+v", d)
+			}
+			if _, direct := piv.CommandResponseStatus(d.KeyError); direct {
+				t.Fatalf("continuation failure must be distinguishable from direct status: %v", d.KeyError)
+			}
+			if len(card.TransmittedCommands) != 4 || card.TransmittedCommands[1][1] != 0xC0 {
+				t.Fatalf("expected GET METADATA, GET RESPONSE, and two public object reads: %X", card.TransmittedCommands)
+			}
+		})
 	}
 }

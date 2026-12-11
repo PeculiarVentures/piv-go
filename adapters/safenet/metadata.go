@@ -69,7 +69,11 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	return nil
 }
 
-// ManagementKeyStatus reads the SafeNet MGM retry counter from the proprietary admin object.
+// ManagementKeyStatus selects PIV on channel 0 and reads the SafeNet management
+// key retry counter from the proprietary admin object on channel 1. Reselecting
+// PIV may clear existing PIV authentication. A 6881 response triggers selection
+// of the admin applet on channel 1 and a retry. These selections can persist
+// if a subsequent read fails. The method supplies no factory or algorithm observation.
 func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.ManagementKeyStatus, error) {
 	if err := session.Client.Select(); err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: select PIV application: %w", err)

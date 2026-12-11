@@ -2,6 +2,7 @@ package yubikey
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -15,7 +16,11 @@ func TestManagementKeyStatusUnsupportedMetadata(t *testing.T) {
 		card := emulator.NewCard()
 		card.SetResponse(0xF7, nil, sw)
 		status, err := NewAdapter().ManagementKeyStatus(newSlotDescriptionSession(card))
-		if err != nil || status.RetriesLeft != adapters.UnlimitedRetries || status.MaxRetries != adapters.UnlimitedRetries || status.Blocked {
+		want := adapters.ManagementKeyStatus{
+			RetriesLeft: adapters.UnlimitedRetries, MaxRetries: adapters.UnlimitedRetries,
+			DefaultReason: piv.DefaultReasonUnsupported,
+		}
+		if err != nil || status != want {
 			t.Fatalf("GET METADATA %04X: status=%+v err=%v, want unlimited retries", sw, status, err)
 		}
 		if len(card.TransmittedCommands) != 1 || card.TransmittedCommands[0][3] != byte(piv.SlotManagement) {
@@ -88,21 +93,41 @@ func TestInspectionMetadataFailuresRemainErrors(t *testing.T) {
 	}
 }
 
-func TestPUKUnknownUsesOnlyEmptyStatusProbe(t *testing.T) {
-	for _, sw := range []uint16{iso7816.SwReferencedDataNotFound, iso7816.SwWrongData} {
-		card := emulator.NewCard()
-		card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
-		card.SetResponse(0x20, nil, sw)
-		status, err := NewAdapter().PINStatus(newSlotDescriptionSession(card), piv.PINTypePUK)
-		if err != nil || status.RetriesLeft != adapters.UnknownRetries || status.MaxRetries != adapters.UnknownRetries {
-			t.Fatalf("PUK status %04X: %+v err=%v", sw, status, err)
-		}
-		if len(card.TransmittedCommands) != 2 {
-			t.Fatalf("expected metadata and status reads: %X", card.TransmittedCommands)
-		}
-		probe, err := iso7816.ParseCommand(card.TransmittedCommands[1])
-		if err != nil || probe.Ins != 0x20 || probe.P2 != byte(piv.PINTypePUK) || len(probe.Data) != 0 {
-			t.Fatalf("PUK status must be an empty VERIFY, got %+v err=%v", probe, err)
+func TestPINStatusFallbackUsesOnlyEmptyStatusProbe(t *testing.T) {
+	for _, f7Status := range []uint16{iso7816.SwInsNotSupported, iso7816.SwClaNotSupported} {
+		for _, tc := range []struct {
+			ref      piv.PINType
+			sw       uint16
+			retries  int
+			verified bool
+			blocked  bool
+		}{
+			{ref: piv.PINTypeCard, sw: 0x63C3, retries: 3},
+			{ref: piv.PINTypeCard, sw: iso7816.SwSuccess, retries: adapters.UnknownRetries, verified: true},
+			{ref: piv.PINTypeCard, sw: iso7816.SwAuthBlocked, blocked: true},
+			{ref: piv.PINTypePUK, sw: iso7816.SwReferencedDataNotFound, retries: adapters.UnknownRetries},
+			{ref: piv.PINTypePUK, sw: iso7816.SwWrongData, retries: adapters.UnknownRetries},
+		} {
+			t.Run(fmt.Sprintf("%04X/%02X/%04X", f7Status, tc.ref, tc.sw), func(t *testing.T) {
+				card := emulator.NewCard()
+				card.SetResponse(0xF7, nil, f7Status)
+				card.SetResponse(0x20, nil, tc.sw)
+				status, err := NewAdapter().PINStatus(newSlotDescriptionSession(card), tc.ref)
+				want := adapters.PINStatus{
+					Type: tc.ref, RetriesLeft: tc.retries, MaxRetries: adapters.UnknownRetries,
+					Blocked: tc.blocked, Verified: tc.verified, DefaultReason: piv.DefaultReasonUnsupported,
+				}
+				if err != nil || status != want {
+					t.Fatalf("status %+v, error %v; want %+v", status, err, want)
+				}
+				if len(card.TransmittedCommands) != 2 {
+					t.Fatalf("expected metadata and status reads: %X", card.TransmittedCommands)
+				}
+				probe, err := iso7816.ParseCommand(card.TransmittedCommands[1])
+				if err != nil || probe.Cla != 0 || probe.Ins != 0x20 || probe.P1 != 0 || probe.P2 != byte(tc.ref) || len(probe.Data) != 0 {
+					t.Fatalf("status probe must be an empty VERIFY, got %+v err=%v", probe, err)
+				}
+			})
 		}
 	}
 }

@@ -26,8 +26,8 @@ func (a *Adapter) ManagementKeyAlgorithm(session *adapters.Session, key []byte) 
 		return piv.AlgAES128, nil
 	case 24:
 		session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "reading YubiKey management metadata for 24-byte key")
-		metadata, err := readManagementKeyMetadata(session.Client)
-		if isMetadataUnsupported(err) {
+		metadata, err := readManagementKeyMetadata(session.Client, false)
+		if isMetadataCommandUnsupported(err) {
 			session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "GET METADATA is unsupported; using 3DES for 24-byte key")
 			return piv.Alg3DES, nil
 		}
@@ -154,6 +154,10 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 }
 
 func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
+	return readMetadataValues(client, reference, false)
+}
+
+func readMetadataValues(client *piv.Client, reference byte, recoverDefaultFlag bool) (map[uint][]byte, error) {
 	cmd := &iso7816.Command{
 		Cla: 0x00,
 		Ins: yubiKeyInsGetMetadata,
@@ -172,12 +176,31 @@ func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
 	values := make(map[uint][]byte, len(tlvs))
 	for _, tlv := range tlvs {
 		if _, duplicate := values[tlv.Tag]; duplicate && tlv.Tag >= yubiKeyMetadataTagAlgorithm && tlv.Tag <= yubiKeyMetadataTagRetries {
+			if recoverDefaultFlag && tlv.Tag == yubiKeyMetadataTagIsDefault {
+				// A present tag with a nil value decodes as malformed.
+				values[tlv.Tag] = nil
+				continue
+			}
 			return nil, fmt.Errorf("yubikey: duplicate metadata tag 0x%02X: %w", tlv.Tag, piv.ErrMalformedPublicObject)
 		}
 		// ParseAllTLV already owns a copy of each value.
 		values[tlv.Tag] = tlv.Value
 	}
 	return values, nil
+}
+
+func decodeDefaultFlag(values map[uint][]byte) (piv.DefaultState, piv.DefaultReason) {
+	flag, ok := values[yubiKeyMetadataTagIsDefault]
+	if !ok {
+		return piv.DefaultUnknown, piv.DefaultReasonTagMissing
+	}
+	if len(flag) != 1 || flag[0] > 1 {
+		return piv.DefaultUnknown, piv.DefaultReasonMalformed
+	}
+	if flag[0] == 0 {
+		return piv.DefaultChanged, piv.DefaultReasonNone
+	}
+	return piv.DefaultFactory, piv.DefaultReasonNone
 }
 
 func readVersion(client *piv.Client) (string, error) {
@@ -201,8 +224,8 @@ func readVersion(client *piv.Client) (string, error) {
 	return fmt.Sprintf("%d.%d.%d", resp.Data[0], resp.Data[1], resp.Data[2]), nil
 }
 
-func readManagementKeyMetadata(client *piv.Client) (yubiKeyManagementMetadata, error) {
-	values, err := readMetadata(client, byte(piv.SlotManagement))
+func readManagementKeyMetadata(client *piv.Client, recoverDefaultFlag bool) (yubiKeyManagementMetadata, error) {
+	values, err := readMetadataValues(client, byte(piv.SlotManagement), recoverDefaultFlag)
 	if err != nil {
 		return yubiKeyManagementMetadata{}, err
 	}
@@ -222,40 +245,52 @@ func readManagementKeyMetadata(client *piv.Client) (yubiKeyManagementMetadata, e
 		}
 		metadata.TouchPolicy = policy[1]
 	}
-	if defaultValue, ok := values[yubiKeyMetadataTagIsDefault]; ok {
-		if len(defaultValue) != 1 || defaultValue[0] > 1 {
-			return yubiKeyManagementMetadata{}, fmt.Errorf("yubikey: invalid management key default flag: %w", piv.ErrMalformedPublicObject)
-		}
-		metadata.DefaultValue = defaultValue[0] != 0
+	metadata.DefaultState, metadata.DefaultReason = decodeDefaultFlag(values)
+	if !recoverDefaultFlag && metadata.DefaultReason == piv.DefaultReasonMalformed {
+		return yubiKeyManagementMetadata{}, fmt.Errorf("yubikey: invalid management key default flag: %w", piv.ErrMalformedPublicObject)
 	}
 	return metadata, nil
 }
 
-// isMetadataUnsupported identifies firmware without GET METADATA support.
-// Other statuses and transport or parse failures must remain read errors.
+// isMetadataUnsupported matches the status words used by legacy fallback paths.
 func isMetadataUnsupported(err error) bool {
 	return iso7816.IsStatus(err, iso7816.SwInsNotSupported) || iso7816.IsStatus(err, iso7816.SwClaNotSupported)
 }
 
+func isMetadataCommandUnsupported(err error) bool {
+	status, _ := piv.CommandResponseStatus(err)
+	return status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported
+}
+
+func (a *Adapter) observeDefaultReason(session *adapters.Session, operation, reference string, reason piv.DefaultReason) {
+	if reason != piv.DefaultReasonNone {
+		session.Observe(adapters.LogLevelDebug, a, operation, "%s default state unavailable, reason=%d", reference, reason)
+	}
+}
+
 // ManagementKeyStatus reports unlimited management-key retries on YubiKey.
-// Older firmware can report this status without GET METADATA; algorithm,
-// default-value and policy information remain unavailable on those tokens.
+// It reads GET METADATA in the selected PIV applet without selecting an applet
+// or authenticating. If the card directly rejects GET METADATA as unsupported,
+// the factory state and algorithm are unknown.
 func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.ManagementKeyStatus, error) {
 	if err := requireSessionClient(session); err != nil {
 		return adapters.ManagementKeyStatus{}, err
 	}
-	metadata, err := readManagementKeyMetadata(session.Client)
-	if err != nil && !isMetadataUnsupported(err) {
-		return adapters.ManagementKeyStatus{}, fmt.Errorf("yubikey: read management key metadata: %w", err)
+	metadata, err := readManagementKeyMetadata(session.Client, true)
+	if err != nil {
+		if !isMetadataCommandUnsupported(err) {
+			return adapters.ManagementKeyStatus{}, fmt.Errorf("yubikey: read management key metadata: %w", err)
+		}
+		metadata.DefaultReason = piv.DefaultReasonUnsupported
 	}
-	status := adapters.ManagementKeyStatus{
-		RetriesLeft: adapters.UnlimitedRetries,
-		MaxRetries:  adapters.UnlimitedRetries,
-	}
-	if err == nil && metadata.DefaultValue {
-		session.Observe(adapters.LogLevelDebug, a, "management-key-status", "management key is default")
-	}
-	return status, nil
+	a.observeDefaultReason(session, "management-key-status", "management key", metadata.DefaultReason)
+	return adapters.ManagementKeyStatus{
+		RetriesLeft:   adapters.UnlimitedRetries,
+		MaxRetries:    adapters.UnlimitedRetries,
+		DefaultState:  metadata.DefaultState,
+		DefaultReason: metadata.DefaultReason,
+		Algorithm:     metadata.Algorithm,
+	}, nil
 }
 
 func readSlotMetadata(client *piv.Client, slot piv.Slot) (yubiKeySlotMetadata, error) {
