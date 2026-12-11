@@ -114,6 +114,13 @@ func TestSafeNetKeyDeletionInvalidatesPublicCopiesBeforePrivateKey(t *testing.T)
 			if !errors.Is(err, tc.cause) || !slices.Equal(writes, want) {
 				t.Fatalf("delete = %v, writes %X; want %v, writes %X", err, writes, tc.cause, want)
 			}
+			if tc.failAt >= 0 {
+				stage := tc.stage
+				if stage == "" {
+					stage = "clear standard slot object"
+				}
+				requireSafeNetOutcome(t, err, "delete-key", stage, piv.Unknown)
+			}
 			var partial *adapters.SlotMutationError
 			if errors.As(err, &partial) != (tc.stage != "") || partial != nil && (partial.Stage != tc.stage || partial.PrivateKeyMayHaveChanged != tc.keyChanged) {
 				t.Fatalf("incorrect partial stage: %v", err)

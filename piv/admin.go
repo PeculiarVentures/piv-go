@@ -12,6 +12,7 @@ import (
 
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/credential"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -39,7 +40,7 @@ func (c *Client) AuthenticateManagementKeyWithAlgorithm(algorithm byte, key []by
 	}
 
 	request := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, nil))
-	resp, err := c.sendCommand(managementAuthenticateCommand(algorithm, request))
+	resp, err := c.defaultOperationStep(operation.Step{Role: operation.Present}).sendCommand(managementAuthenticateCommand(algorithm, request))
 	if err != nil {
 		return fmt.Errorf("piv: management authenticate: %w", err)
 	}
@@ -59,7 +60,7 @@ func (c *Client) AuthenticateManagementKeyWithAlgorithm(algorithm byte, key []by
 	block.Encrypt(encrypted, challenge)
 
 	response := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x82, encrypted))
-	resp, initialStatus, err := c.sendCommandWithInitialStatus(managementAuthenticateCommand(algorithm, response))
+	resp, initialStatus, err := c.defaultOperationStep(operation.Step{Role: operation.Present}).sendCommandWithInitialStatus(managementAuthenticateCommand(algorithm, response))
 	if err != nil {
 		return fmt.Errorf("piv: management authenticate: %w", err)
 	}
@@ -87,20 +88,27 @@ func (c *Client) GenerateKeyPair(slot Slot, algorithm byte) (crypto.PublicKey, e
 // the slot's previous policies, producing a byte-for-byte standard GENERATE
 // ASYMMETRIC KEY PAIR command. Policy values above 0x03 are rejected as
 // unsupported.
-func (c *Client) GenerateKeyPairWithPolicies(slot Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (crypto.PublicKey, error) {
+func (c *Client) GenerateKeyPairWithPolicies(slot Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (_ crypto.PublicKey, err error) {
+	c, tracker := c.startOperation(OperationGenerateKey)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	cmd, err := generateAsymmetricKeyPairWithPoliciesCommand(slot, algorithm, pinPolicy, touchPolicy)
 	if err != nil {
 		return nil, err
 	}
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Slot: byte(slot)})
 	resp, err := c.ExecuteChecked(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("piv: generate key pair in slot %s: %w", slot, err)
 	}
 
+	tracker.SetStage("verification")
 	publicKey, err := parseGeneratedPublicKey(algorithm, resp.Data)
 	if err != nil {
 		return nil, fmt.Errorf("piv: generate key pair in slot %s: %w", slot, err)
 	}
+	tracker.Confirm()
 	return publicKey, nil
 }
 
@@ -263,7 +271,10 @@ func parseOpaquePublicKey(algorithm byte, tlvs []*iso7816.TLV, tag uint) (crypto
 // Ed25519/X25519, ML-DSA, and ML-KEM keys are supported.
 // Deprecated: this legacy convention is not a standard certificate encoding.
 // Use a device adapter to select a qualified standalone storage location.
-func (c *Client) StoreGeneratedPublicKey(slot Slot, algorithm byte, publicKey crypto.PublicKey) error {
+func (c *Client) StoreGeneratedPublicKey(slot Slot, algorithm byte, publicKey crypto.PublicKey) (err error) {
+	c, tracker := c.startOperation(OperationStoreGeneratedPublicKey)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	tag, err := ObjectIDForSlot(slot)
 	if err != nil {
 		return err
@@ -278,9 +289,12 @@ func (c *Client) StoreGeneratedPublicKey(slot Slot, algorithm byte, publicKey cr
 	data = append(data, iso7816.EncodeTLV(0x71, []byte{0x00})...)
 	data = append(data, iso7816.EncodeTLV(0xFE, nil)...)
 
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: tag, Slot: byte(slot)})
 	if err := c.PutData(tag, iso7816.EncodeTLV(0x53, data)); err != nil {
 		return fmt.Errorf("piv: store generated public key for slot %s: %w", slot, err)
 	}
+	tracker.Confirm()
 	return nil
 }
 

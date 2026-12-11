@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -76,6 +77,7 @@ type PINStatus struct {
 func (c *Client) PINStatus(pinType PINType) (PINStatus, error) {
 	status := PINStatus{Type: pinType, RetriesLeft: -1, MaxRetries: -1}
 
+	c = c.defaultOperationStep(operation.Step{Role: operation.Read})
 	resp, directStatus, err := c.sendCommandWithInitialStatus(verifyPINStatusCommand(pinType))
 	if err != nil {
 		return status, fmt.Errorf("piv: read pin status: %w", &commandExecutionError{err: err})
@@ -109,7 +111,7 @@ func (c *Client) VerifyPINWithType(pinType PINType, pin string) error {
 	if err != nil {
 		return err
 	}
-	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
+	resp, initialStatus, err := c.defaultOperationStep(operation.Step{Role: operation.Present}).sendCommandWithInitialStatus(cmd)
 	if err != nil {
 		return fmt.Errorf("piv: verify pin: %w", err)
 	}
@@ -130,22 +132,27 @@ func (c *Client) VerifyPINWithType(pinType PINType, pin string) error {
 // ChangePIN changes the cardholder PIN using CHANGE REFERENCE DATA.
 // A direct retry or blocked status for the current PIN is a CredentialRejectedError.
 func (c *Client) ChangePIN(oldPIN string, newPIN string) error {
-	return c.changeReferenceData(PINTypeCard, oldPIN, newPIN, "change pin", CredentialPIN)
+	return c.changeReferenceData(PINTypeCard, oldPIN, newPIN, OperationChangePIN, "change pin", CredentialPIN)
 }
 
 // ChangePUK changes the PUK using CHANGE REFERENCE DATA.
 // A direct retry or blocked status for the current PUK is a CredentialRejectedError.
 func (c *Client) ChangePUK(oldPUK string, newPUK string) error {
-	return c.changeReferenceData(PINTypePUK, oldPUK, newPUK, "change puk", CredentialPUK)
+	return c.changeReferenceData(PINTypePUK, oldPUK, newPUK, OperationChangePUK, "change puk", CredentialPUK)
 }
 
 // UnblockPIN resets the PIN retry counter using the PUK and installs a new PIN.
 // A direct retry or blocked status for the PUK is a CredentialRejectedError.
-func (c *Client) UnblockPIN(puk string, newPIN string) error {
+func (c *Client) UnblockPIN(puk string, newPIN string) (err error) {
+	c, tracker := c.startOperation(OperationUnblockPIN)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	cmd, err := resetRetryCounterCommand(puk, newPIN)
 	if err != nil {
 		return err
 	}
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target})
 	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
 	if err != nil {
 		return fmt.Errorf("piv: unblock pin: %w", err)
@@ -153,20 +160,27 @@ func (c *Client) UnblockPIN(puk string, newPIN string) error {
 	if err := resp.Err(); err != nil {
 		return credentialRejection(initialStatus, CredentialPUK, CredentialStepResetRetryCounter, fmt.Errorf("piv: unblock pin: %w", err))
 	}
+	tracker.Confirm()
 	return nil
 }
 
-func (c *Client) changeReferenceData(pinType PINType, currentValue string, newValue string, operation string, kind CredentialKind) error {
+func (c *Client) changeReferenceData(pinType PINType, currentValue string, newValue string, operationID string, label string, kind CredentialKind) (err error) {
+	c, tracker := c.startOperation(operationID)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	cmd, err := changeReferenceDataCommand(pinType, currentValue, newValue)
 	if err != nil {
 		return err
 	}
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target})
 	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
 	if err != nil {
-		return fmt.Errorf("piv: %s: %w", operation, err)
+		return fmt.Errorf("piv: %s: %w", label, err)
 	}
 	if err := resp.Err(); err != nil {
-		return credentialRejection(initialStatus, kind, CredentialStepChange, fmt.Errorf("piv: %s: %w", operation, err))
+		return credentialRejection(initialStatus, kind, CredentialStepChange, fmt.Errorf("piv: %s: %w", label, err))
 	}
+	tracker.Confirm()
 	return nil
 }

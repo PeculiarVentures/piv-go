@@ -23,6 +23,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -521,6 +522,10 @@ func (s *SecureChannel) Close() error {
 // protected frame for this command was sent. Inspect this error at the
 // Transmit boundary before combining it with errors from other exchanges.
 func (s *SecureChannel) Transmit(command []byte) ([]byte, error) {
+	return s.transmit(command, nil, false)
+}
+
+func (s *SecureChannel) transmit(command []byte, evidence *operation.Command, continuation bool) ([]byte, error) {
 	if !s.open {
 		return nil, ErrSecureMessagingClosed
 	}
@@ -565,7 +570,7 @@ func (s *SecureChannel) Transmit(command []byte) ([]byte, error) {
 
 	var sentFrame bool
 	transmit := func(cla byte, data []byte, le int) (*iso7816.Response, error) {
-		response, err := plainTransmitRaw(s.inner, &iso7816.Command{Cla: cla, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: data, Le: le})
+		response, err := plainTransmitObserved(s.inner, &iso7816.Command{Cla: cla, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: data, Le: le}, evidence, continuation)
 		if err != nil {
 			s.open = false
 			if sentFrame {
@@ -668,7 +673,7 @@ func (c *Client) VerifyPairingCode(code string) error {
 			return errors.New("piv: a pairing code is eight digits")
 		}
 	}
-	resp, err := c.sendCommand(&iso7816.Command{Cla: 0x00, Ins: 0x20, P1: 0x00, P2: keyRefPairingCode, Data: []byte(code), Le: -1})
+	resp, err := c.defaultOperationStep(operation.Step{Role: operation.Present}).sendCommand(&iso7816.Command{Cla: 0x00, Ins: 0x20, P1: 0x00, P2: keyRefPairingCode, Data: []byte(code), Le: -1})
 	if err != nil {
 		return fmt.Errorf("piv: verify pairing code: %w", err)
 	}
@@ -692,7 +697,11 @@ func plainTransmit(card Card, cmd *iso7816.Command) ([]byte, error) {
 }
 
 func plainTransmitRaw(card Card, cmd *iso7816.Command) (*iso7816.Response, error) {
-	raw, err := card.Transmit(cmd.Bytes())
+	return plainTransmitObserved(card, cmd, nil, false)
+}
+
+func plainTransmitObserved(card Card, cmd *iso7816.Command, evidence *operation.Command, continuation bool) (*iso7816.Response, error) {
+	raw, err := transmitProtectedFrame(card, cmd.Bytes(), evidence, continuation)
 	if err != nil {
 		if len(raw) > 0 {
 			return nil, withoutNotTransmitted(err)
@@ -708,7 +717,7 @@ func plainTransmitRaw(card Card, cmd *iso7816.Command) (*iso7816.Response, error
 		if continuations == maxResponseContinuations {
 			return nil, errTooManyResponseContinuations
 		}
-		raw, err = card.Transmit(getResponseCommand(resp).Bytes())
+		raw, err = transmitProtectedFrame(card, getResponseCommand(resp).Bytes(), evidence, true)
 		if err != nil {
 			return nil, withoutNotTransmitted(err)
 		}

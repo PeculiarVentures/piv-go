@@ -103,6 +103,28 @@ func TestReadableMirrorDoesNotHideStandardCertificateFailure(t *testing.T) {
 	}
 }
 
+func TestReadableMirrorDoesNotHideAbsenceLikeExchangeFailures(t *testing.T) {
+	const slot = piv.SlotSignature
+	missing := iso7816.StatusError(iso7816.SwFileNotFound)
+	transport := errors.New("standard transport failed")
+	mirror := publicObjectReply{data: buildCertificateObject(mustCreateSafeNetTestCertificate(t)), sw: iso7816.SwSuccess}
+	for _, tc := range []struct {
+		name          string
+		standard      publicObjectReply
+		continuations []uint16
+	}{
+		{name: "GET RESPONSE", standard: publicObjectReply{sw: 0x6101}, continuations: []uint16{iso7816.SwFileNotFound}},
+		{name: "transport", standard: publicObjectReply{err: errors.Join(transport, missing)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certificate, err := NewAdapter().ReadCertificate(publicObjectSession(t, slot, tc.standard, mirror, tc.continuations...), slot)
+			if certificate != nil || !errors.Is(err, missing) || (tc.standard.err != nil && !errors.Is(err, transport)) {
+				t.Fatalf("read returned %X, %v", certificate, err)
+			}
+		})
+	}
+}
+
 func TestDirectReadersDistinguishEmptyPublicObjects(t *testing.T) {
 	certificate := mustCreateSafeNetTestCertificate(t)
 	parsedCertificate, err := x509.ParseCertificate(certificate)
@@ -334,7 +356,7 @@ type publicObjectReply struct {
 	err  error
 }
 
-func publicObjectSession(t *testing.T, slot piv.Slot, standard, mirror publicObjectReply) *adapters.Session {
+func publicObjectSession(t *testing.T, slot piv.Slot, standard, mirror publicObjectReply, continuations ...uint16) *adapters.Session {
 	t.Helper()
 	standardTag, err := piv.ObjectIDForSlot(slot)
 	if err != nil {
@@ -345,6 +367,9 @@ func publicObjectSession(t *testing.T, slot piv.Slot, standard, mirror publicObj
 		t.Fatal(err)
 	}
 	card := emulator.NewCard()
+	for _, sw := range continuations {
+		card.EnqueueResponse(0xC0, nil, sw)
+	}
 	card.RegisterINSHandler(0xCB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
 		command, err := iso7816.ParseCommand(raw)
 		if err != nil {
@@ -358,4 +383,10 @@ func publicObjectSession(t *testing.T, slot piv.Slot, standard, mirror publicObj
 		return nil, fmt.Errorf("unexpected GET DATA: %X", command.Data)
 	})
 	return adapters.NewSession(piv.NewClient(card))
+}
+
+// isKeyNotFound inspects the status in a returned diagnostic. Decisions about
+// the original command require confirmedCertificateAbsence instead.
+func isKeyNotFound(err error) bool {
+	return iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound)
 }

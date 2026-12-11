@@ -8,6 +8,8 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -55,7 +57,8 @@ func parseSlotCertificate(data []byte) ([]byte, error) {
 // writing a standard PIV certificate object.
 func (a *Adapter) PutCertificate(session *adapters.Session, slot piv.Slot, certData []byte) error {
 	if certData == nil {
-		return fmt.Errorf("%w: certificate DER is required", adapters.ErrInvalidCertificate)
+		return operationbridge.FinishOperation(operation.New(piv.OperationPutCertificate),
+			fmt.Errorf("%w: certificate DER is required", adapters.ErrInvalidCertificate))
 	}
 	_, err := a.ApplyCertificateChange(session, slot, certData)
 	return err
@@ -70,13 +73,25 @@ func (a *Adapter) DeleteCertificate(session *adapters.Session, slot piv.Slot) er
 // CertificateChangeNeeded inspects the current slot without authenticating or
 // writing.
 func (a *Adapter) CertificateChangeNeeded(session *adapters.Session, slot piv.Slot, certData []byte) (bool, error) {
-	return a.changeCertificate(session, slot, certData, false)
+	return a.changeCertificate(session, slot, certData, nil)
 }
 
 // ApplyCertificateChange rechecks the slot and applies the change only when
-// current card state requires it.
-func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slot, certData []byte) (bool, error) {
-	return a.changeCertificate(session, slot, certData, true)
+// current card state requires it. The transaction checks the slot and certificate
+// key before writing. Completion requires successful responses to every
+// planned object write, including preserving or clearing stored public data
+// when needed. A qualified successful PUT DATA response confirms its supplied
+// object value for this operation. Successful installation does not add a
+// second certificate read. A failed replacement may perform readback and
+// recovery, recorded separately from the attempted installation.
+func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slot, certData []byte) (changed bool, err error) {
+	id := piv.OperationPutCertificate
+	if certData == nil {
+		id = piv.OperationDeleteCertificate
+	}
+	tracker := operation.New(id)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
+	return a.changeCertificate(session, slot, certData, tracker)
 }
 
 // ErrCertificateAlgorithmUnsupported reports an unsupported certificate profile.
@@ -84,7 +99,7 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 // Deprecated: use adapters.ErrCertificateKeyUnsupported.
 var ErrCertificateAlgorithmUnsupported = errors.New("YubiKey slot does not support certificate import")
 
-func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, certData []byte, apply bool) (bool, error) {
+func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, certData []byte, tracker *operation.Tracker) (bool, error) {
 	standaloneTag, err := PublicKeyObjectID(slot)
 	if err != nil {
 		return false, err
@@ -98,16 +113,29 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		certKey = key
 	}
 
+	if tracker != nil {
+		tracker.SetStage("begin")
+		session = trackSession(session, tracker)
+	}
 	var changed bool
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
+		if tracker != nil {
+			tracker.SetStage("inspect slot")
+		}
 		metadata, metaErr := readSlotMetadata(scoped.Client, slot)
 		inspection, err := a.inspectSlot(scoped, slot, metadata, metaErr)
 		if err != nil {
 			return err
 		}
 		write, err := inspection.planCertificateWrite(metadata, metaErr, certData, certKey, a.trustInstalledCertificateKey)
-		if err != nil || write == nil {
+		if err != nil {
 			return err
+		}
+		if write == nil {
+			if tracker != nil {
+				tracker.Confirm()
+			}
+			return nil
 		}
 		if inspection.replacement.kind != 0 && (write.clearStandalone || write.preserveData != nil) {
 			return fmt.Errorf("slot %s: %w", slot, ErrKeyReplacementRequiresInspection)
@@ -115,10 +143,11 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if certData != nil && write.preserveData != nil && inspection.standaloneUnavailable != nil {
 			return fmt.Errorf("%w: %w", adapters.ErrCertificateKeyStorageUnavailable, inspection.standaloneUnavailable)
 		}
-		if !apply {
+		if tracker == nil {
 			changed = true
 			return nil
 		}
+		tracker.SetStage("authenticate management key")
 		if err := scoped.AuthenticateManagementKey(a); err != nil {
 			return fmt.Errorf("authenticate management key: %w", err)
 		}
@@ -126,6 +155,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			return err
 		}
 		changed = true
+		tracker.Confirm()
 		return nil
 	})
 	return changed, err
@@ -369,9 +399,9 @@ func (w *certificateWrite) encodePreservedKey() error {
 }
 
 func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag uint, allowLegacy bool, certData []byte) (mutationErr error) {
-	operation := "remove certificate"
+	action := "remove certificate"
 	if certData != nil {
-		operation = "install certificate"
+		action = "install certificate"
 	}
 	var wrote, certificateWriteAttempted bool
 	defer func() {
@@ -381,17 +411,25 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 		}
 	}()
 	if w.preserveData != nil {
-		if err := client.PutData(standaloneTag, w.preserveData); err != nil {
+		preserve := operationbridge.WithOperationStep(client, operation.Step{
+			Role: operation.Prepare, Stage: "preserve public key",
+			Slot: byte(slot), Object: standaloneTag, Required: true,
+		})
+		if err := preserve.PutData(standaloneTag, w.preserveData); err != nil {
 			if certData != nil && (isNotFound(err) || isStandaloneUnsupported(err)) {
 				return fmt.Errorf("%w: %w", adapters.ErrCertificateKeyStorageUnavailable, err)
 			}
 			if certData != nil || !allowLegacy || !legacyStorage(client, err) {
-				return publicWriteError(slot, operation, "preserve public key", wrote, false, err)
+				return publicWriteError(slot, action, "preserve public key", wrote, false, err)
 			}
 			// On legacy applets a template replaces the shared certificate.
-			if err := w.writeLegacyTemplate(client, slot); err != nil {
-				return publicWriteError(slot, operation, "write legacy public template", wrote, false, err)
+			if err := w.writeLegacyTemplate(certificateObjectStep(client, operation.Target, "write legacy public template", slot), slot); err != nil {
+				return publicWriteError(slot, action, "write legacy public template", wrote, false, err)
 			}
+			operationbridge.ConfirmOperationFallback(preserve, func(e operation.CommandEvidence) bool {
+				return e.Header == [4]byte{0, 0xDB, 0x3F, 0xFF} && e.Step.Object == standaloneTag &&
+					(e.Status == iso7816.SwFileNotFound || e.Status == iso7816.SwWrongData)
+			})
 			return nil
 		} else {
 			wrote = true
@@ -400,8 +438,16 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	// Clear a superseded copy before changing the certificate so a failed
 	// clear cannot leave a new certificate paired with the old public key.
 	if w.clearStandalone {
-		if err := client.PutData(standaloneTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return publicWriteError(slot, operation, "clear stale standalone public key", wrote, false, err)
+		role := operation.Prepare
+		if w.keepCertificate {
+			role = operation.Target
+		}
+		clear := operationbridge.WithOperationStep(client, operation.Step{
+			Role: role, Stage: "clear stale standalone public key",
+			Slot: byte(slot), Object: standaloneTag, Required: true,
+		})
+		if err := clear.PutData(standaloneTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			return publicWriteError(slot, action, "clear stale standalone public key", wrote, false, err)
 		}
 		wrote = true
 	}
@@ -410,22 +456,28 @@ func (w certificateWrite) apply(client *piv.Client, slot piv.Slot, standaloneTag
 	}
 	if certData != nil {
 		certificateWriteAttempted = true
-		if err := client.PutCertificate(slot, certData); err != nil {
+		tag, _ := piv.ObjectIDForSlot(slot)
+		writeClient := operationbridge.WithOperationStep(client, operation.Step{
+			Role: operation.Target, Stage: adapters.StageWriteCertificate,
+			Slot: byte(slot), Object: tag, Certificate: true,
+		})
+		if err := writeClient.PutCertificate(slot, certData); err != nil {
 			if status, _ := piv.CommandResponseStatus(err); status == iso7816.SwMemoryFailure && w.previousObject != nil {
 				err = w.recoverCertificate(client, slot, err)
 			}
-			return publicWriteError(slot, operation, adapters.StageWriteCertificate, wrote, false, err)
+			return publicWriteError(slot, action, adapters.StageWriteCertificate, wrote, false, err)
 		}
 	} else if w.standardObject != nil {
 		tag, err := piv.ObjectIDForSlot(slot)
 		if err != nil {
 			return err
 		}
-		if err := client.PutData(tag, w.standardObject); err != nil {
-			return publicWriteError(slot, operation, "preserve standard public key", wrote, false, err)
+		if err := slotStep(client, operation.Target, "preserve standard public key", slot, tag).
+			PutData(tag, w.standardObject); err != nil {
+			return publicWriteError(slot, action, "preserve standard public key", wrote, false, err)
 		}
-	} else if err := client.DeleteCertificate(slot); err != nil {
-		return publicWriteError(slot, operation, "clear certificate", wrote, false, err)
+	} else if err := certificateObjectStep(client, operation.Target, "clear certificate", slot).DeleteCertificate(slot); err != nil {
+		return publicWriteError(slot, action, "clear certificate", wrote, false, err)
 	}
 	return nil
 }

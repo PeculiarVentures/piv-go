@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -35,17 +37,38 @@ func (a *Adapter) ResetDefaults() adapters.ResetDefaults {
 	}
 }
 
-// ResetToken clears SafeNet vendor objects and restores the default
-// management key so the token can be reinitialized with factory credentials.
-func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTokenParams) error {
+// ResetToken clears SafeNet vendor and PIV objects, restores the default PIN
+// and PUK, and verifies the restored management key before updating the session.
+// It selects the admin applet on channel 1 and reselects PIV on channel 0 during
+// enumeration. An interruption may leave some of the changes in effect.
+func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTokenParams) (err error) {
+	tracker := operation.New(piv.OperationReset)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
+
 	if params.PUK == "" {
 		return fmt.Errorf("safenet: PUK is required for token reset")
 	}
 	if len(params.PUK) > 8 {
 		return fmt.Errorf("safenet: PUK must be 8 bytes or fewer")
 	}
+	if session == nil || session.Client == nil {
+		// Retain the authentication error for an absent session or client.
+		return fmt.Errorf("authenticate management key: %w", session.AuthenticateManagementKey(a))
+	}
+	return withCurrentSelection(session, tracker, func(scoped *adapters.Session) error {
+		if err := a.resetToken(scoped, params); err != nil {
+			return err
+		}
+		session.ManagementAlgorithm = defaultManagementAlgorithm
+		session.ManagementKey = append([]byte(nil), defaultManagementKey...)
+		tracker.Confirm()
+		return nil
+	})
+}
+
+func (a *Adapter) resetToken(session *adapters.Session, params adapters.ResetTokenParams) error {
 	session.Observe(adapters.LogLevelInfo, a, "reset-token", "starting SafeNet token reset")
-	if err := session.AuthenticateManagementKey(a); err != nil {
+	if err := authenticateForMutation(session, a); err != nil {
 		return fmt.Errorf("authenticate management key: %w", err)
 	}
 	if err := selectAdminApplet(session.Client); err != nil {
@@ -67,7 +90,7 @@ func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTok
 
 	for _, object := range piv.KnownObjects() {
 		session.Observe(adapters.LogLevelDebug, a, "reset-token", "clearing PIV data object %06X", object.Tag)
-		if err := clearSafeNetObject(session.Client, object.Tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		if err := clearSafeNetObject(session.Client, object.Tag, iso7816.EncodeTLV(0x53, nil), "clear PIV data object"); err != nil {
 			return fmt.Errorf("reset PIV data object %X: %w", object.Tag, err)
 		}
 	}
@@ -77,17 +100,19 @@ func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTok
 	}
 
 	session.Observe(adapters.LogLevelDebug, a, "reset-token", "restoring default PIN")
-	if err := session.Client.UnblockPIN(params.PUK, defaultPIN); err != nil {
+	unblock := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "restore default PIN", Role: operation.Target})
+	if err := unblock.UnblockPIN(params.PUK, defaultPIN); err != nil {
 		return fmt.Errorf("restore default PIN with provided PUK: %w", err)
 	}
 
 	session.Observe(adapters.LogLevelDebug, a, "reset-token", "restoring default PUK")
-	if err := session.Client.ChangePUK(params.PUK, defaultPUK); err != nil {
+	change := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "restore default PUK", Role: operation.Target})
+	if err := change.ChangePUK(params.PUK, defaultPUK); err != nil {
 		return fmt.Errorf("restore default PUK: %w", err)
 	}
 
 	session.Observe(adapters.LogLevelDebug, a, "reset-token", "restoring default management key")
-	if err := a.ChangeManagementKey(session, defaultManagementAlgorithm, defaultManagementKey); err != nil {
+	if err := a.changeManagementKey(session, defaultManagementAlgorithm, defaultManagementKey); err != nil {
 		return fmt.Errorf("restore default management key: %w", err)
 	}
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -50,7 +52,8 @@ func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		version, err := client.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
+		probe := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read})
+		version, err := probe.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
 		if err != nil {
 			// A wrapped parse diagnostic may belong to a transport failure.
 			if _, malformed := err.(*iso7816.ResponseTooShortError); malformed {
@@ -102,7 +105,8 @@ func withManagementApplet(ctx context.Context, client *piv.Client, read func([]b
 		}
 		err = withPIVRestoreContext(ctx, err)
 	}()
-	selected, err := client.Execute(&iso7816.Command{
+	selection := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Select})
+	selected, err := selection.Execute(&iso7816.Command{
 		Cla: 0x00, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: managementAID, Le: 256,
 	})
 	if err == nil {
@@ -149,7 +153,8 @@ func readDeviceInformation(ctx context.Context, client *piv.Client, selected []b
 		if err := ctx.Err(); err != nil {
 			return DeviceInfo{}, err
 		}
-		res, err := client.Execute(&iso7816.Command{Cla: 0x00, Ins: insGetDeviceInformation, P1: byte(page), Le: -1})
+		read := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read})
+		res, err := read.Execute(&iso7816.Command{Cla: 0x00, Ins: insGetDeviceInformation, P1: byte(page), Le: -1})
 		if err == nil {
 			err = res.Err()
 		}

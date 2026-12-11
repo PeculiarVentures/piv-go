@@ -1,9 +1,13 @@
 package yubikey
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -60,20 +64,79 @@ func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (ada
 	return status, err
 }
 
-// ChangePIN changes the PIN using the standard PIV command.
+// ChangePIN changes the PIN using the standard PIV command. A qualifying
+// direct 63C2 refusal can trigger a read-only GET VERSION on the selected PIV
+// applet in the same transaction. No extra command is sent on success.
 func (a *Adapter) ChangePIN(session *adapters.Session, oldPIN string, newPIN string) error {
-	if err := requireSessionClient(session); err != nil {
-		return err
-	}
-	return session.Client.ChangePIN(oldPIN, newPIN)
+	return changeCredential(session, piv.OperationChangePIN, oldPIN, newPIN, [4]byte{0, 0x24, 0, 0x80}, func(client *piv.Client) error {
+		return client.ChangePIN(oldPIN, newPIN)
+	})
 }
 
-// ChangePUK changes the PUK using the standard PIV command.
+// ChangePUK changes the PUK using the standard PIV command. It uses the same
+// read-only refusal qualification as ChangePIN.
 func (a *Adapter) ChangePUK(session *adapters.Session, oldPUK string, newPUK string) error {
+	return changeCredential(session, piv.OperationChangePUK, oldPUK, newPUK, [4]byte{0, 0x24, 0, 0x81}, func(client *piv.Client) error {
+		return client.ChangePUK(oldPUK, newPUK)
+	})
+}
+
+// UnblockPIN resets the PIN retry counter and changes the PIN using the PUK.
+// It uses the same read-only refusal qualification as ChangePIN.
+func (a *Adapter) UnblockPIN(session *adapters.Session, puk string, newPIN string) error {
+	return changeCredential(session, piv.OperationUnblockPIN, puk, newPIN, [4]byte{0, 0x2C, 0, 0x80}, func(client *piv.Client) error {
+		return client.UnblockPIN(puk, newPIN)
+	})
+}
+
+func changeCredential(session *adapters.Session, id, currentValue, newValue string, header [4]byte, change func(*piv.Client) error) (err error) {
+	tracker := operation.New(id)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
-	return session.Client.ChangePUK(oldPUK, newPUK)
+	client := operationbridge.WithOperation(session.Client, tracker)
+	// Leave parameter errors to the standard PIV method, without beginning
+	// a transaction for an input that its command builder will reject.
+	if len(currentValue) == 0 || len(currentValue) > 8 || len(newValue) == 0 || len(newValue) > 8 {
+		return change(client)
+	}
+	tracker.SetStage("begin")
+	return client.WithTransaction(context.Background(), func(scoped *piv.Client) error {
+		err := change(scoped)
+		if err == nil {
+			tracker.Confirm()
+			return nil
+		}
+		if child, ok := err.(*piv.OperationError); ok {
+			tracker.SetStage(child.Stage)
+		}
+		qualifyDirectPINRefusal(scoped, tracker, header)
+		return err
+	})
+}
+
+func qualifyDirectPINRefusal(client *piv.Client, tracker *operation.Tracker, header [4]byte) {
+	// Physically checked on ordinary YubiKey 4 firmware/PIV 4.2.8 on
+	// USB CCID, channel 0, without Secure Messaging. Only these exact
+	// commands and direct 63C2 responses were checked against the old
+	// credential and target state. The retry counter may have changed.
+	tracker.QualifyRefusal(func(e operation.CommandEvidence) bool {
+		return e.Header == header && e.Step.Stage == "write" && e.Status == 0x63C2
+	})
+	if tracker.Result().Outcome == operation.Refused {
+		secure, err := client.SecureMessagingActive()
+		if err == nil && !secure {
+			// Read the version after the refusal inside the same reservation.
+			// Direct FD data identifies the applet without clearing authentication.
+			probe := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read})
+			resp, err := probe.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
+			if err == nil && resp.IsSuccess() && bytes.Equal(resp.Data, []byte{4, 2, 8}) {
+				return
+			}
+		}
+	}
+	tracker.QualifyRefusal(nil)
 }
 
 func readPINMetadata(client *piv.Client, pinType piv.PINType, recoverDefaultFlag bool) (yubiKeyPINMetadata, error) {

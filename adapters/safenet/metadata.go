@@ -1,6 +1,7 @@
 package safenet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -31,8 +34,14 @@ func validateManagementKeyChange(algorithm byte, key []byte) error {
 	return nil
 }
 
-// ChangeManagementKey writes the SafeNet admin FF840B object after mutual authentication.
-func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) error {
+// ChangeManagementKey selects the SafeNet admin applet on logical channel 1,
+// authenticates the current key, writes FF840B, and authenticates the new key.
+// The caller's session receives the verified key even if transaction cleanup fails.
+// An error before verification may leave the key on the card uncertain.
+func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) (err error) {
+	tracker := operation.New(piv.OperationChangeManagementKey)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
+
 	if err := validateManagementKeyChange(newAlgorithm, newKey); err != nil {
 		return err
 	}
@@ -42,6 +51,23 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	if err := session.ValidateManagementCredentials(); err != nil {
 		return fmt.Errorf("current management key: %w", err)
 	}
+	err = withCurrentSelection(session, tracker, func(scoped *adapters.Session) error {
+		if err := a.changeManagementKey(scoped, newAlgorithm, newKey); err != nil {
+			return err
+		}
+		session.ManagementAlgorithm = newAlgorithm
+		session.ManagementKey = append([]byte(nil), newKey...)
+		tracker.Confirm()
+		return nil
+	})
+	if end, ok := err.(*piv.TransactionEndError); ok && end.CallbackSucceeded {
+		tracker.SetStage("end")
+		return &adapters.ManagementKeyMutationError{Stage: "transaction cleanup", Verified: true, Err: err}
+	}
+	return err
+}
+
+func (a *Adapter) changeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) error {
 	if err := selectAdminApplet(session.Client); err != nil {
 		return err
 	}
@@ -53,21 +79,23 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	}
 	// Current-key inference updates its session. Publish new credentials to
 	// the caller's session only after the write has been verified.
-	if err := session.Clone().AuthenticateManagementKey(a); err != nil {
+	current := session.Clone()
+	current.Client = operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "authentication", Role: operation.Present})
+	if err := current.AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate current management key: %w", err)
 	}
-	if err := session.Client.PutData(0xFF840B, buildManagementKeyObject(newAlgorithm, newKey)); err != nil {
+	write := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "write", Role: operation.Target, Object: 0xFF840B})
+	if err := write.PutData(0xFF840B, buildManagementKeyObject(newAlgorithm, newKey)); err != nil {
 		cause := fmt.Errorf("store SafeNet management key object: %w", err)
 		if internalutil.CardWriteMayHaveChanged(err) {
 			return &adapters.ManagementKeyMutationError{Stage: "write", Err: cause}
 		}
 		return cause
 	}
-	if err := session.Client.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
+	verify := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "verification", Role: operation.Verify})
+	if err := verify.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
 		return &adapters.ManagementKeyMutationError{Stage: "verification", Err: err}
 	}
-	session.ManagementAlgorithm = newAlgorithm
-	session.ManagementKey = append([]byte(nil), newKey...)
 	return nil
 }
 
@@ -92,6 +120,7 @@ func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.Manag
 }
 
 func selectAdminApplet(client *piv.Client) error {
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "select-admin", Role: operation.Select})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x01, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: adminAID, Le: -1})
 	if err != nil {
 		return fmt.Errorf("select SafeNet admin applet: %w", err)
@@ -103,6 +132,7 @@ func selectAdminApplet(client *piv.Client) error {
 }
 
 func readVersion(client *piv.Client) error {
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-version", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08})
 	if err != nil {
 		return fmt.Errorf("read SafeNet version: %w", err)
@@ -140,24 +170,63 @@ func readResetCredentialMetadata(client *piv.Client) error {
 }
 
 func readMetadataTag(client *piv.Client, tag uint) error {
-	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256})
-	if err != nil {
-		return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-metadata", Role: operation.Read, Object: tag})
+	_, err := client.ExecuteChecked(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256})
+	if status, _ := piv.CommandResponseStatus(err); err == nil || status == iso7816.SwFileNotFound {
+		return nil
 	}
-	if err := resp.Err(); err != nil && !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
-		return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
-	}
-	return nil
+	return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
 }
 
-func clearSafeNetObject(client *piv.Client, tag uint, value []byte) error {
-	if err := client.PutData(tag, value); err != nil {
-		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) || iso7816.IsStatus(err, iso7816.SwWrongData) {
-			return nil
-		}
-		return err
+func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string) error {
+	write := operationbridge.WithOperationStep(client, operation.Step{Stage: stage, Role: operation.Target, Object: tag})
+	writeErr := write.PutData(tag, value)
+	if writeErr == nil {
+		return nil
 	}
-	return nil
+	// A missing-object reply or wrong data can prompt a readback when
+	// GET DATA reads the entire object. A generation object contains private material
+	// that this read cannot establish as absent.
+	status, direct := piv.CommandResponseStatus(writeErr)
+	if !direct || (status != iso7816.SwWrongData && !isSafeNetClearAbsence(status)) ||
+		!bytes.Equal(value, []byte{0x53, 0x00}) {
+		return writeErr
+	}
+	empty, readErr := verifySafeNetObjectCleared(client, tag, value)
+	if empty {
+		operationbridge.ConfirmOperationFallback(write, func(e operation.CommandEvidence) bool {
+			return e.Header == [4]byte{0x00, 0xDB, 0x3F, 0xFF} &&
+				e.Step.Object == tag && e.Status == status
+		})
+		return nil
+	}
+	if readErr != nil {
+		return errors.Join(writeErr, fmt.Errorf("verify cleared object %X: %w", tag, readErr))
+	}
+	return fmt.Errorf("verify cleared object %X: object is not empty: %w", tag, writeErr)
+}
+
+func verifySafeNetObjectCleared(client *piv.Client, tag uint, emptyValue []byte) (bool, error) {
+	read := func(tag uint) ([]byte, error) {
+		scoped := operationbridge.WithOperationStep(client, operation.Step{
+			Stage: "verify cleared object", Role: operation.Verify, Object: tag,
+		})
+		return scoped.GetData(tag)
+	}
+	data, err := read(tag)
+	empty := (err == nil && bytes.Equal(data, emptyValue)) || directlyAbsentPublicObject(tag, err)
+	status, _ := piv.CommandResponseStatus(err)
+	if tag != piv.ObjectCHUID || (!empty && status != iso7816.SwWrongData) {
+		return empty, err
+	}
+	// The alias can still expose a CHUID after the standard object is
+	// gone. Check it on the same selection used for the failed clear.
+	data, err = read(safeNetCHUIDAlias)
+	return (err == nil && bytes.Equal(data, emptyValue)) || directlyAbsentPublicObject(safeNetCHUIDAlias, err), err
+}
+
+func isSafeNetClearAbsence(status uint16) bool {
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound
 }
 
 // getCredentialMetadata reports a direct metadata status only if the
