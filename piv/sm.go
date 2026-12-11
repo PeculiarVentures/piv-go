@@ -514,7 +514,11 @@ func (s *SecureChannel) Close() error {
 }
 
 // Transmit protects a command, sends it and returns the card's plaintext
-// response with its status word.
+// response with its authenticated status word. A chained input block can
+// receive a local acknowledgment while its data is buffered. A returned error
+// matches iso7816.ErrNotTransmitted only for a definite rejection before any
+// protected frame for this command was sent. Inspect this error at the
+// Transmit boundary before combining it with errors from other exchanges.
 func (s *SecureChannel) Transmit(command []byte) ([]byte, error) {
 	if !s.open {
 		return nil, ErrSecureMessagingClosed
@@ -557,13 +561,27 @@ func (s *SecureChannel) Transmit(command []byte) ([]byte, error) {
 	copy(s.cMCV[:], mac)
 	increment(&s.encCtr)
 	body := concatBytes(objects, iso7816.EncodeTLV(0x8E, mac[:8]))
+
+	var sentFrame bool
+	transmit := func(cla byte, data []byte, le int) (*iso7816.Response, error) {
+		response, err := plainTransmitRaw(s.inner, &iso7816.Command{Cla: cla, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: data, Le: le})
+		if err != nil {
+			s.open = false
+			if sentFrame {
+				err = withoutNotTransmitted(err)
+			}
+			return nil, err
+		}
+		sentFrame = true
+		return response, nil
+	}
+
 	// PIV cards must support command chaining, not extended length, so a
 	// long protected command goes in blocks with CLA 1C before the last.
 	const block = 0xFF
 	for len(body) > block {
-		raw, err := plainTransmitRaw(s.inner, &iso7816.Command{Cla: 0x1C, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: body[:block], Le: -1})
+		raw, err := transmit(0x1C, body[:block], -1)
 		if err != nil {
-			s.open = false
 			return nil, err
 		}
 		if raw.StatusWord() != 0x9000 {
@@ -572,9 +590,8 @@ func (s *SecureChannel) Transmit(command []byte) ([]byte, error) {
 		}
 		body = body[block:]
 	}
-	raw, err := plainTransmitRaw(s.inner, &iso7816.Command{Cla: 0x0C, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: body, Le: 256})
+	raw, err := transmit(0x0C, body, 256)
 	if err != nil {
-		s.open = false
 		return nil, err
 	}
 	if raw.StatusWord() != 0x9000 {
@@ -676,6 +693,9 @@ func plainTransmit(card Card, cmd *iso7816.Command) ([]byte, error) {
 func plainTransmitRaw(card Card, cmd *iso7816.Command) (*iso7816.Response, error) {
 	raw, err := card.Transmit(cmd.Bytes())
 	if err != nil {
+		if len(raw) > 0 {
+			return nil, withoutNotTransmitted(err)
+		}
 		return nil, err
 	}
 	resp, err := iso7816.ParseResponse(raw)
@@ -690,7 +710,7 @@ func plainTransmitRaw(card Card, cmd *iso7816.Command) (*iso7816.Response, error
 		}
 		raw, err = card.Transmit((&iso7816.Command{Cla: 0x00, Ins: 0xC0, Le: le}).Bytes())
 		if err != nil {
-			return nil, err
+			return nil, withoutNotTransmitted(err)
 		}
 		if resp, err = iso7816.ParseResponse(raw); err != nil {
 			return nil, err

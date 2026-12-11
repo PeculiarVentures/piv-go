@@ -133,6 +133,61 @@ func TestSecureMessagingClientKeepsTransactionScope(t *testing.T) {
 	}
 }
 
+func TestSecureMessagingNotTransmittedCoversEntireCommand(t *testing.T) {
+	cause := &os.PathError{Op: "transmit", Path: "test card", Err: context.Canceled}
+	frameError := errors.Join(cause, iso7816.ErrNotTransmitted)
+	for _, tc := range []struct {
+		name       string
+		data       []byte
+		firstReply []byte
+		faultReply []byte
+		buffered   bool
+		logged     bool
+		wantMarker bool
+		wantFrames int
+	}{
+		{name: "first protected frame", wantMarker: true, wantFrames: 1},
+		{name: "first protected fragment", data: bytes.Repeat([]byte{1}, 250), wantMarker: true, wantFrames: 1},
+		{name: "locally buffered command before first protected frame", buffered: true, wantMarker: true, wantFrames: 1},
+		{name: "later protected fragment", data: bytes.Repeat([]byte{1}, 250), firstReply: []byte{0x90, 0x00}, wantFrames: 2},
+		{name: "protected response continuation", firstReply: []byte{0x61, 0x01}, wantFrames: 2},
+		{name: "conflicting response and rejection", faultReply: []byte{0x90, 0x00}, wantFrames: 1},
+		{name: "logging wrapper over conflicting response and rejection", faultReply: []byte{0x90, 0x00}, logged: true, wantFrames: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := 0
+			var card Card = &coordinatedTestCard{transmit: func([]byte) ([]byte, error) {
+				frames++
+				if frames == 1 && tc.firstReply != nil {
+					return tc.firstReply, nil
+				}
+				return tc.faultReply, frameError
+			}}
+			if tc.logged {
+				card = WithAPDULogger(card, NewWriterAPDULogger(nil, nil))
+			}
+			channel := openTestChannel(card)
+			client := NewClient(WithAPDULogger(channel, NewWriterAPDULogger(nil, nil)))
+			if tc.buffered {
+				if _, err := client.ExecuteChecked(&iso7816.Command{Cla: 0x10, Ins: 0xDB, Data: []byte{1}, Le: -1}); err != nil || frames != 0 {
+					t.Fatalf("local acknowledgment had transport activity: error = %v, frames = %d", err, frames)
+				}
+			}
+			_, err := client.ExecuteChecked(&iso7816.Command{Ins: 0xDB, Data: tc.data, Le: 256})
+			if frames != tc.wantFrames || errors.Is(err, iso7816.ErrNotTransmitted) != tc.wantMarker {
+				t.Fatalf("frames = %d, error = %v, want %d frames and marker %t", frames, err, tc.wantFrames, tc.wantMarker)
+			}
+			var pathError *os.PathError
+			if !errors.Is(err, cause) || !errors.Is(err, context.Canceled) || !errors.As(err, &pathError) || pathError != cause || err.Error() != frameError.Error() {
+				t.Fatalf("lost original cause: %v", err)
+			}
+			if _, err := client.Execute(&iso7816.Command{Ins: 0xDB, Le: 256}); !errors.Is(err, ErrSecureMessagingClosed) {
+				t.Fatalf("channel remained open after failed command: %v", err)
+			}
+		})
+	}
+}
+
 func TestTransactionSelectKeepsPreviouslyOpenedSecureMessaging(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

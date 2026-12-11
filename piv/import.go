@@ -64,6 +64,8 @@ const (
 // value 0x00 (default) omits the corresponding tag, in which case the device
 // applies its own default policy instead of preserving the slot's previous
 // policy; values above 0x03 are rejected.
+// Large payloads use command chaining. On a shared connection use the scoped
+// client from WithTransaction to keep the fragments together.
 func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
 	data, err := encodeImportKeyData(algorithm, privateKey, pinPolicy, touchPolicy)
 	if err != nil {

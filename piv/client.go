@@ -8,7 +8,9 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
-// Client provides high-level PIV operations on a smart card.
+// Client provides high-level PIV operations on a smart card. Clients sharing a
+// ConnectionCoordinator serialize individual exchanges, including GET RESPONSE.
+// Use WithTransaction to reserve that connection for a multi-command sequence.
 type Client struct {
 	card        Card
 	coordinator *ConnectionCoordinator
@@ -105,6 +107,8 @@ const (
 // message without padding, X25519 cannot sign and
 // rejects with "x25519 cannot sign: use ECDH"; ML-KEM has no sign flow and
 // gap-rejects without sending an APDU.
+// RSA-1024/2048 can use several command fragments. With a shared connection,
+// use the scoped client from WithTransaction to keep the fragments together.
 func (c *Client) Sign(alg byte, slot Slot, data []byte, hashMode RSASignHashMode) ([]byte, error) {
 	if alg == AlgX25519 {
 		return nil, x25519SignError(fmt.Sprintf("slot %s", slot))
@@ -206,6 +210,8 @@ func (c *Client) sendAuthenticate(cmd *iso7816.Command) (*iso7816.Response, erro
 }
 
 // Execute sends an arbitrary ISO 7816 command through the client transport.
+// To send a chain of commands on a shared connection, use Execute on the
+// scoped client supplied by WithTransaction.
 func (c *Client) Execute(cmd *iso7816.Command) (*iso7816.Response, error) {
 	return c.sendCommand(cmd)
 }
