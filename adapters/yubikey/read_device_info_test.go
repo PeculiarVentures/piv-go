@@ -155,6 +155,7 @@ func TestReadDeviceInfoRejectsUnqualifiedVersionsBeforeSelect(t *testing.T) {
 		{"continued version", []byte{4, 2, 8}, 0x6101},
 		{"unsupported instruction", nil, 0x6D00},
 		{"unsupported class", nil, 0x6E00},
+		{"unsupported function", nil, 0x6A81},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := newDeviceInfoTestCard(t)
@@ -165,6 +166,9 @@ func TestReadDeviceInfoRejectsUnqualifiedVersionsBeforeSelect(t *testing.T) {
 			_, err := NewAdapter().ReadDeviceInfo(t.Context(), session)
 			if !errors.Is(err, ErrDeviceInfoUnavailable) || errors.Is(err, ErrPIVRestore) {
 				t.Fatalf("want unavailable before any switch, got %v", err)
+			}
+			if tc.sw>>8 != 0x61 && tc.sw != 0x9000 && !errors.Is(err, iso7816.StatusError(tc.sw)) {
+				t.Fatalf("lost direct status %04X: %v", tc.sw, err)
 			}
 			if len(card.TransmittedCommands) != 1 || card.selected != "piv" || !card.pin || !card.management {
 				t.Fatalf("denial disturbed the PIV session: %X", card.TransmittedCommands)
@@ -181,9 +185,26 @@ func TestReadDeviceInfoRejectsUnqualifiedVersionsBeforeSelect(t *testing.T) {
 	}
 }
 
+func TestReadDeviceInfoRejectsTruncatedVersionBeforeSelect(t *testing.T) {
+	card := newDeviceInfoTestCard(t)
+	card.versionReply = func(*emulator.Card, []byte) ([]byte, error) {
+		return []byte{0x90}, nil
+	}
+	_, err := NewAdapter().ReadDeviceInfo(t.Context(), adapters.NewSession(piv.NewClient(card)))
+	var short *iso7816.ResponseTooShortError
+	if !errors.Is(err, ErrDeviceInfoUnavailable) || !errors.As(err, &short) ||
+		short.Length != 1 || short.Error() != "iso7816: response too short (1 bytes)" || errors.Is(err, ErrPIVRestore) {
+		t.Fatalf("want unavailable with the original parse error, got %v", err)
+	}
+	if len(card.TransmittedCommands) != 1 || card.selected != "piv" || !card.pin || !card.management {
+		t.Fatalf("truncated response disturbed the PIV session: %X", card.TransmittedCommands)
+	}
+}
+
 func TestReadDeviceInfoAttemptsRestoreAndPreservesErrors(t *testing.T) {
 	transmissionErr := errors.New("test transport failure")
 	endErr := errors.New("test end failure")
+	parseCause := fmt.Errorf("test transport wrapped parse cause: %w", &iso7816.ResponseTooShortError{Length: 1})
 	for _, tc := range []struct {
 		name          string
 		setup         func(*deviceInfoTestCard, context.CancelFunc)
@@ -196,6 +217,14 @@ func TestReadDeviceInfoAttemptsRestoreAndPreservesErrors(t *testing.T) {
 		{name: "version transport", setup: func(card *deviceInfoTestCard, _ context.CancelFunc) {
 			card.versionReply = func(*emulator.Card, []byte) ([]byte, error) { return nil, transmissionErr }
 		}, cause: transmissionErr, commands: []byte{0xFD}},
+		{name: "version transport with parse cause", setup: func(card *deviceInfoTestCard, _ context.CancelFunc) {
+			card.versionReply = func(*emulator.Card, []byte) ([]byte, error) { return nil, parseCause }
+		}, cause: parseCause, commands: []byte{0xFD}},
+		{name: "other version status", setup: func(card *deviceInfoTestCard, _ context.CancelFunc) {
+			card.versionReply = func(*emulator.Card, []byte) ([]byte, error) {
+				return emulator.BuildResponse(nil, iso7816.SwSecurityNotSatisfied), nil
+			}
+		}, sw: iso7816.SwSecurityNotSatisfied, commands: []byte{0xFD}},
 		{name: "version cancel", setup: func(card *deviceInfoTestCard, cancel context.CancelFunc) {
 			card.versionReply = func(*emulator.Card, []byte) ([]byte, error) {
 				cancel()

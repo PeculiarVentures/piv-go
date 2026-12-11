@@ -50,6 +50,10 @@ func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session)
 		}
 		version, err := client.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
 		if err != nil {
+			// A wrapped parse diagnostic may belong to a transport failure.
+			if _, malformed := err.(*iso7816.ResponseTooShortError); malformed {
+				return fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
+			}
 			return fmt.Errorf("read YubiKey PIV version for device information: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
@@ -59,7 +63,8 @@ func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session)
 			return fmt.Errorf("%w: PIV GET VERSION requires a continuation", ErrDeviceInfoUnavailable)
 		}
 		if err := version.Err(); err != nil {
-			if isMetadataUnsupported(err) {
+			switch version.StatusWord() {
+			case iso7816.SwInsNotSupported, iso7816.SwClaNotSupported, 0x6A81: // Function not supported.
 				return fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
 			}
 			return fmt.Errorf("read YubiKey PIV version for device information: %w", err)
