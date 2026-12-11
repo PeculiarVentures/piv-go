@@ -36,6 +36,7 @@ type Step struct {
 	Object      uint
 	Slot        byte
 	Certificate bool // The target write carries the intended certificate.
+	Required    bool // A preparatory write required by the complete postcondition.
 }
 
 // Layer separates outer protected frames from verified logical responses.
@@ -88,7 +89,7 @@ func (c *Command) Record(frame Frame) {
 // response it handled. The command remains recorded as transmitted.
 func (c *Command) ConfirmFallback(rule func(CommandEvidence) bool) {
 	direct := c.result().direct
-	if direct == nil || direct.Step.Role != Target || direct.Status == 0x9000 || rule == nil || !rule(*direct) {
+	if direct == nil || (direct.Step.Role != Target && !direct.Step.Required) || direct.Status == 0x9000 || rule == nil || !rule(*direct) {
 		return
 	}
 	c.mu.Lock()
@@ -256,13 +257,15 @@ func (t *Tracker) Result() Result {
 	var writes int
 	var direct *CommandEvidence
 	var targetSucceeded bool
-	allTargetsSucceeded := true
+	allRequiredSucceeded := true
 	certificateWrites := make(map[CertificateWrite]struct{})
 	for _, command := range commands {
 		exchange := command.result()
+		if exchange.step.Role == Target || exchange.step.Required {
+			allRequiredSucceeded = allRequiredSucceeded && (exchange.success || exchange.superseded)
+		}
 		if exchange.step.Role == Target {
 			targetSucceeded = targetSucceeded || exchange.success
-			allTargetsSucceeded = allTargetsSucceeded && (exchange.success || exchange.superseded)
 			if exchange.step.Certificate && exchange.finalSent {
 				certificateWrites[CertificateWrite{Slot: exchange.step.Slot, Object: exchange.step.Object}] = struct{}{}
 			}
@@ -287,7 +290,7 @@ func (t *Tracker) Result() Result {
 	case incomplete:
 	case writes == 0:
 		result.Outcome = NotSent
-	case confirmed && targetSucceeded && allTargetsSucceeded:
+	case confirmed && targetSucceeded && allRequiredSucceeded:
 		result.Outcome = Applied
 	case !confirmed && writes == 1 && direct != nil && direct.Step.Role == Target && direct.Status != 0x9000 &&
 		refuses != nil && refuses(*direct):

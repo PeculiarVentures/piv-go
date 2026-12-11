@@ -195,10 +195,8 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string
 		!bytes.Equal(value, []byte{0x53, 0x00}) {
 		return writeErr
 	}
-	read := operationbridge.WithOperationStep(client, operation.Step{Stage: "verify cleared object", Role: operation.Verify, Object: tag})
-	data, readErr := read.GetData(tag)
-	readStatus, directRead := piv.CommandResponseStatus(readErr)
-	if (readErr == nil && bytes.Equal(data, value)) || (directRead && isSafeNetClearAbsence(readStatus)) {
+	empty, readErr := verifySafeNetObjectCleared(client, tag, value)
+	if empty {
 		operationbridge.ConfirmOperationFallback(write, func(e operation.CommandEvidence) bool {
 			return e.Header == [4]byte{0x00, 0xDB, 0x3F, 0xFF} &&
 				e.Step.Object == tag && e.Status == status
@@ -209,6 +207,25 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string
 		return errors.Join(writeErr, fmt.Errorf("verify cleared object %X: %w", tag, readErr))
 	}
 	return fmt.Errorf("verify cleared object %X: object is not empty: %w", tag, writeErr)
+}
+
+func verifySafeNetObjectCleared(client *piv.Client, tag uint, emptyValue []byte) (bool, error) {
+	read := func(tag uint) ([]byte, error) {
+		scoped := operationbridge.WithOperationStep(client, operation.Step{
+			Stage: "verify cleared object", Role: operation.Verify, Object: tag,
+		})
+		return scoped.GetData(tag)
+	}
+	data, err := read(tag)
+	empty := (err == nil && bytes.Equal(data, emptyValue)) || directlyAbsentPublicObject(tag, err)
+	status, _ := piv.CommandResponseStatus(err)
+	if tag != piv.ObjectCHUID || (!empty && status != iso7816.SwWrongData) {
+		return empty, err
+	}
+	// The alias can still expose a CHUID after the standard object is
+	// gone. Check it on the same selection used for the failed clear.
+	data, err = read(safeNetCHUIDAlias)
+	return (err == nil && bytes.Equal(data, emptyValue)) || directlyAbsentPublicObject(safeNetCHUIDAlias, err), err
 }
 
 func isSafeNetClearAbsence(status uint16) bool {
