@@ -132,6 +132,11 @@ func TestYubiKeyCertificateReplacementMemoryFailure(t *testing.T) {
 			session := newYubiKeyPolicySession(storage.Card)
 			session.Client = piv.NewClient(card)
 			changed, err := a.ApplyCertificateChange(session, piv.SlotSignature, newDER)
+			outcome := requireYubiKeyOutcome(t, err, piv.OperationPutCertificate, "", piv.Unknown)
+			if len(outcome.CertificateWrites) != 1 ||
+				outcome.CertificateWrites[0] != (piv.CertificateWriteEvidence{Slot: piv.SlotSignature, Object: objectTag}) {
+				t.Fatalf("replacement and rollback did not preserve target evidence: %+v", outcome)
+			}
 			if card.begins != 1 || card.ends != 1 {
 				t.Fatalf("expected one managed transaction, begins=%d ends=%d", card.begins, card.ends)
 			}

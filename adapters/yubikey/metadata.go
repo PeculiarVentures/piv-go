@@ -7,6 +7,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/credential"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -103,8 +104,11 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 
 // ChangeManagementKeyWithTouch updates the active YubiKey management key,
 // requesting touch confirmation for management operations when requireTouch
-// is true.
-func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlgorithm byte, newKey []byte, requireTouch bool) error {
+// is true. It keeps PIV selected in one transaction for authentication,
+// writing, and verification with the new key.
+func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlgorithm byte, newKey []byte, requireTouch bool) (err error) {
+	tracker := operation.New(operationChangeManagementKey)
+	defer func() { err = piv.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
@@ -116,6 +120,24 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 	if err := session.ValidateManagementCredentials(); err != nil {
 		return fmt.Errorf("current management key: %w", err)
 	}
+	err = withSelectedPIV(session, tracker, func(scoped *adapters.Session) error {
+		if err := a.changeManagementKey(scoped, tracker, newAlgorithm, newKey, requireTouch); err != nil {
+			return err
+		}
+		tracker.Confirm()
+		session.ManagementAlgorithm = scoped.ManagementAlgorithm
+		session.ManagementKey = scoped.ManagementKey
+		return nil
+	})
+	if end, ok := err.(*piv.TransactionEndError); ok && end.CallbackSucceeded {
+		tracker.SetStage("end")
+		return &adapters.ManagementKeyMutationError{Stage: "transaction cleanup", Verified: true, Err: err}
+	}
+	return err
+}
+
+func (a *Adapter) changeManagementKey(session *adapters.Session, tracker *operation.Tracker, newAlgorithm byte, newKey []byte, requireTouch bool) error {
+	tracker.SetStage("preflight")
 	session.Observe(adapters.LogLevelInfo, a, "change-management-key", "starting YubiKey management key rotation")
 	if newAlgorithm == 0 {
 		session.Observe(adapters.LogLevelDebug, a, "change-management-key", "resolving management key algorithm from new key material")
@@ -133,6 +155,7 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 			return err
 		}
 	}
+	tracker.SetStage("authenticate current management key")
 	session.Observe(adapters.LogLevelDebug, a, "change-management-key", "authenticating current management key")
 	// Current-key inference updates its session. Publish new credentials to
 	// the caller's session only after the write has been verified.
@@ -149,6 +172,7 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 		}
 		return err
 	}
+	tracker.SetStage("verification")
 	session.Observe(adapters.LogLevelDebug, a, "change-management-key", "verifying the new management key")
 	if err := session.Client.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
 		if sw, direct := credential.ManagementResponseStatus(err); direct {
@@ -167,6 +191,10 @@ func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
 }
 
 func readMetadataValues(client *piv.Client, reference byte, recoverDefaultFlag bool) (map[uint][]byte, error) {
+	return readMetadataForStep(client, reference, recoverDefaultFlag, operation.Step{Role: operation.Read, Slot: reference})
+}
+
+func readMetadataForStep(client *piv.Client, reference byte, recoverDefaultFlag bool, step operation.Step) (map[uint][]byte, error) {
 	cmd := &iso7816.Command{
 		Cla: 0x00,
 		Ins: yubiKeyInsGetMetadata,
@@ -174,7 +202,7 @@ func readMetadataValues(client *piv.Client, reference byte, recoverDefaultFlag b
 		P2:  reference,
 		Le:  -1,
 	}
-	resp, err := client.ExecuteChecked(cmd)
+	resp, err := client.WithOperationStep(step).ExecuteChecked(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +248,7 @@ func readVersion(client *piv.Client) (string, error) {
 		P2:  0x00,
 		Le:  -1,
 	}
-	resp, err := client.ExecuteChecked(cmd)
+	resp, err := client.WithOperationStep(operation.Step{Role: operation.Read}).ExecuteChecked(cmd)
 	if err != nil {
 		return "", err
 	}
@@ -296,7 +324,15 @@ func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.Manag
 }
 
 func readSlotMetadata(client *piv.Client, slot piv.Slot) (yubiKeySlotMetadata, error) {
-	values, err := readMetadata(client, byte(slot))
+	return readSlotMetadataForStep(client, slot, operation.Step{Role: operation.Read, Slot: byte(slot)})
+}
+
+func verifySlotMetadata(client *piv.Client, slot piv.Slot, stage string) (yubiKeySlotMetadata, error) {
+	return readSlotMetadataForStep(client, slot, operation.Step{Role: operation.Verify, Stage: stage, Slot: byte(slot)})
+}
+
+func readSlotMetadataForStep(client *piv.Client, slot piv.Slot, step operation.Step) (yubiKeySlotMetadata, error) {
+	values, err := readMetadataForStep(client, byte(slot), false, step)
 	if err != nil {
 		return yubiKeySlotMetadata{}, err
 	}
@@ -356,7 +392,7 @@ func setManagementKey(client *piv.Client, algorithm byte, key []byte, requireTou
 		Data: data,
 		Le:   -1,
 	}
-	resp, err := client.Execute(cmd)
+	resp, err := client.WithOperationStep(operation.Step{Role: operation.Target, Stage: "write", Slot: byte(piv.SlotManagement)}).Execute(cmd)
 	if err != nil {
 		return fmt.Errorf("set YubiKey management key: %w", err)
 	}

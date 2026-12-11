@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -17,7 +18,7 @@ func (w certificateWrite) recoverCertificate(client *piv.Client, slot piv.Slot, 
 		result.RecoveryError = err
 		return result
 	}
-	data, empty, err := readCertificateObjectForRecovery(client, tag)
+	data, empty, err := readCertificateObjectForRecovery(slotStep(client, operation.Verify, "read after failed replacement", slot, tag), tag)
 	switch {
 	case err != nil:
 		result.RecoveryError = fmt.Errorf("read after failed replacement: %w", err)
@@ -26,7 +27,7 @@ func (w certificateWrite) recoverCertificate(client *piv.Client, slot piv.Slot, 
 	case empty:
 		result.Outcome = adapters.CertificateReplacementAbsent
 		if w.canRestore {
-			w.restoreCertificate(client, tag, result)
+			w.restoreCertificate(client, slot, tag, result)
 		}
 	}
 	return result
@@ -40,11 +41,11 @@ func readCertificateObjectForRecovery(client *piv.Client, tag uint) ([]byte, boo
 	return data, err == nil && bytes.Equal(data, []byte{0x53, 0x00}), err
 }
 
-func (w certificateWrite) restoreCertificate(client *piv.Client, tag uint, result *adapters.CertificateReplacementError) {
-	if err := client.PutData(tag, w.previousObject); err != nil {
+func (w certificateWrite) restoreCertificate(client *piv.Client, slot piv.Slot, tag uint, result *adapters.CertificateReplacementError) {
+	if err := slotStep(client, operation.Restore, "restore previous certificate", slot, tag).PutData(tag, w.previousObject); err != nil {
 		result.RecoveryError = fmt.Errorf("the restore command returned %w", err)
 	}
-	data, empty, err := readCertificateObjectForRecovery(client, tag)
+	data, empty, err := readCertificateObjectForRecovery(slotStep(client, operation.Verify, "verify restored certificate", slot, tag), tag)
 	switch {
 	case err != nil:
 		result.Outcome = adapters.CertificateReplacementUnknown

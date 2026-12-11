@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -62,18 +63,39 @@ func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (ada
 
 // ChangePIN changes the PIN using the standard PIV command.
 func (a *Adapter) ChangePIN(session *adapters.Session, oldPIN string, newPIN string) error {
-	if err := requireSessionClient(session); err != nil {
-		return err
-	}
-	return session.Client.ChangePIN(oldPIN, newPIN)
+	return changeCredential(session, piv.OperationChangePIN, func(client *piv.Client) error {
+		return client.ChangePIN(oldPIN, newPIN)
+	})
 }
 
 // ChangePUK changes the PUK using the standard PIV command.
 func (a *Adapter) ChangePUK(session *adapters.Session, oldPUK string, newPUK string) error {
+	return changeCredential(session, piv.OperationChangePUK, func(client *piv.Client) error {
+		return client.ChangePUK(oldPUK, newPUK)
+	})
+}
+
+// UnblockPIN resets the PIN retry counter and changes the PIN using the PUK.
+func (a *Adapter) UnblockPIN(session *adapters.Session, puk string, newPIN string) error {
+	return changeCredential(session, piv.OperationUnblockPIN, func(client *piv.Client) error {
+		return client.UnblockPIN(puk, newPIN)
+	})
+}
+
+func changeCredential(session *adapters.Session, id string, change func(*piv.Client) error) (err error) {
+	tracker := operation.New(id)
+	defer func() { err = piv.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
-	return session.Client.ChangePUK(oldPUK, newPUK)
+	err = change(session.Client.WithOperation(tracker))
+	if child, ok := err.(*piv.OperationError); ok {
+		tracker.SetStage(child.Stage)
+	}
+	if err == nil {
+		tracker.Confirm()
+	}
+	return err
 }
 
 func readPINMetadata(client *piv.Client, pinType piv.PINType, recoverDefaultFlag bool) (yubiKeyPINMetadata, error) {
