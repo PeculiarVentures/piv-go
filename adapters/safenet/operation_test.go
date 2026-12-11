@@ -18,6 +18,7 @@ type mutationFaultCard struct {
 	*emulator.Card
 	beginErr, endErr error
 	intercept        func([]byte) ([]byte, error, bool)
+	direct           func() bool
 	begins, ends     int
 }
 
@@ -35,7 +36,9 @@ func (c *mutationFaultCard) End() error {
 	return c.endErr
 }
 
-func (c *mutationFaultCard) DirectAPDUResponses(transport any) bool { return c == transport }
+func (c *mutationFaultCard) DirectAPDUResponses(transport any) bool {
+	return c == transport && (c.direct == nil || c.direct())
+}
 
 func (c *mutationFaultCard) Transmit(raw []byte) ([]byte, error) {
 	if c.intercept != nil {
@@ -99,12 +102,16 @@ func TestSafeNetRotationReservesAndPublishesVerifiedKeyDespiteEndError(t *testin
 
 func TestSafeNetGenerateInterruptionIncludesPreparationAndReadback(t *testing.T) {
 	const slot = piv.SlotAuthentication
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	endFailure := errors.New("end generation")
 	blocked := errors.Join(errors.New("frame rejected before transport"), iso7816.ErrNotTransmitted)
 	readFailure := errors.New("readback failed")
 	for _, tc := range []struct {
 		name                 string
 		firstWrite, generate bool
 		readback             bool
+		opaqueClear          uint
 		stage                string
 		outcome              piv.Outcome
 		cause                error
@@ -112,16 +119,29 @@ func TestSafeNetGenerateInterruptionIncludesPreparationAndReadback(t *testing.T)
 		{name: "before first ECC parameter", firstWrite: true, stage: "load ECC parameters", outcome: piv.NotSent, cause: blocked},
 		{name: "before generate after preparation", generate: true, stage: "generate command", outcome: piv.Unknown, cause: blocked},
 		{name: "failed generation readback", readback: true, stage: "verify generation metadata", outcome: piv.Unknown, cause: readFailure},
-		{name: "failed cleanup after verification", stage: "end", outcome: piv.Applied},
+		{name: "failed cleanup after verification", stage: "end", outcome: piv.Applied, cause: endFailure},
+		{name: "certificate clear unconfirmed", opaqueClear: standard, stage: "end", outcome: piv.Unknown, cause: endFailure},
+		{name: "mirror clear superseded", opaqueClear: mirror, stage: "end", outcome: piv.Applied, cause: endFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := NewGenerateKeyEmulatorCard(slot)
-			transport := &mutationFaultCard{Card: card}
-			if tc.outcome == piv.Applied {
-				transport.endErr = errors.New("end generation")
+			direct, opaqueClearSeen := true, false
+			transport := &mutationFaultCard{Card: card, direct: func() bool { return direct }}
+			if tc.cause == endFailure {
+				transport.endErr = endFailure
 			}
 			generated := false
 			transport.intercept = func(raw []byte) ([]byte, error, bool) {
+				direct = true
+				if tc.opaqueClear != 0 && raw[1] == 0xDB {
+					tag, value, err := decodeSafeNetPutDataCommand(raw)
+					if err != nil {
+						return nil, err, true
+					}
+					if tag == tc.opaqueClear && bytes.Equal(value, iso7816.EncodeTLV(0x53, nil)) {
+						direct, opaqueClearSeen = false, true
+					}
+				}
 				switch {
 				case tc.firstWrite && raw[1] == 0xDB, tc.generate && raw[1] == 0x47:
 					return nil, blocked, true
@@ -135,11 +155,10 @@ func TestSafeNetGenerateInterruptionIncludesPreparationAndReadback(t *testing.T)
 			session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
 			key, err := NewAdapter().GenerateKey(session, slot, piv.AlgECCP256, 0, 0)
 			requireSafeNetOutcome(t, err, piv.OperationGenerateKey, tc.stage, tc.outcome)
-			cause := tc.cause
-			if cause == nil {
-				cause = transport.endErr
+			if tc.opaqueClear != 0 && !opaqueClearSeen {
+				t.Fatalf("did not exercise unconfirmed clear of %06X", tc.opaqueClear)
 			}
-			if !errors.Is(err, cause) || (key != nil) != (tc.readback || tc.outcome == piv.Applied) {
+			if !errors.Is(err, tc.cause) || (key != nil) != (tc.readback || tc.cause == endFailure) {
 				t.Fatalf("generation lost its result or error: key=%T, err=%v", key, err)
 			}
 		})

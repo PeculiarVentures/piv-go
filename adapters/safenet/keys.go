@@ -100,7 +100,10 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 		return safeNetWriteError(slot, "generate key", "clear previous mirror", parametersLoaded, err)
 	}
 	standardTag, _ := piv.ObjectIDForSlot(slot) // generationObjectTag already validated the slot.
-	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear previous certificate", Role: operation.Prepare, Object: standardTag, Slot: byte(slot)})
+	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{
+		Stage: "clear previous certificate", Role: operation.Prepare,
+		Object: standardTag, Slot: byte(slot), Required: true,
+	})
 	if err := clearCert.DeleteCertificate(slot); err != nil {
 		return safeNetMutation(slot, "generate key", "clear previous certificate", false, err)
 	}
