@@ -211,15 +211,15 @@ func parseSafeNetManagementKeyStatus(data []byte) (adapters.ManagementKeyStatus,
 }
 
 func parseCredentialRetryCounts(data []byte, maxCounterBytes int) (maximum, remaining int, err error) {
-	tlvs, err := parseCredentialMetadata(data)
+	counters, err := parseCredentialRetryFields(data)
 	if err != nil {
 		return 0, 0, err
 	}
-	maximum, err = readCredentialRetryCount(tlvs, 0x9A, maxCounterBytes)
+	maximum, err = readCredentialRetryCount(counters[0x9A], maxCounterBytes)
 	if err != nil {
 		return 0, 0, err
 	}
-	remaining, err = readCredentialRetryCount(tlvs, 0x9B, maxCounterBytes)
+	remaining, err = readCredentialRetryCount(counters[0x9B], maxCounterBytes)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -229,43 +229,67 @@ func parseCredentialRetryCounts(data []byte, maxCounterBytes int) (maximum, rema
 	return maximum, remaining, nil
 }
 
-func readCredentialRetryCount(tlvs []*iso7816.TLV, tag uint, maxBytes int) (int, error) {
-	counter := findRecursiveTLV(tlvs, tag)
+func readCredentialRetryCount(counter *iso7816.TLV, maxBytes int) (int, error) {
 	if counter == nil {
 		return adapters.UnknownRetries, nil
 	}
 	value := counter.Value
 	if maxBytes == 1 && len(value) != 1 {
-		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1", tag, len(value))
+		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1", counter.Tag, len(value))
 	}
 	if len(value) == 0 || len(value) > maxBytes {
-		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1 to %d", tag, len(value), maxBytes)
+		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1 to %d", counter.Tag, len(value), maxBytes)
 	}
 	var count uint64
 	for _, b := range value {
 		count = count<<8 | uint64(b)
 	}
 	if count > math.MaxInt {
-		return 0, fmt.Errorf("safenet: credential retry counter %X exceeds the range of int", tag)
+		return 0, fmt.Errorf("safenet: credential retry counter %X exceeds the range of int", counter.Tag)
 	}
 	return int(count), nil
 }
 
-func parseCredentialMetadata(data []byte) ([]*iso7816.TLV, error) {
+func parseCredentialRetryFields(data []byte) (map[uint]*iso7816.TLV, error) {
 	tlvs, err := iso7816.ParseAllTLV(data)
 	if err != nil {
 		return nil, err
 	}
-	// Retry counters can be in the E2 template. Distinguish an unreadable
-	// template from valid metadata that does not report a retry counter.
+	// Counters can appear at the top level, inside E2, or in its A0 and A1
+	// templates. Other fields can hold opaque bytes.
+	fields := tlvs
 	for _, tlv := range tlvs {
-		if tlv.Tag == 0xE2 {
-			if _, err := iso7816.ParseAllTLV(tlv.Value); err != nil {
+		if tlv.Tag != 0xE2 {
+			continue
+		}
+		inner, err := iso7816.ParseAllTLV(tlv.Value)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, inner...)
+		for _, template := range inner {
+			if template.Tag != 0xA0 && template.Tag != 0xA1 {
+				continue
+			}
+			contents, err := iso7816.ParseAllTLV(template.Value)
+			if err != nil {
 				return nil, err
 			}
+			fields = append(fields, contents...)
 		}
 	}
-	return tlvs, nil
+
+	counters := make(map[uint]*iso7816.TLV, 2)
+	for _, field := range fields {
+		if field.Tag != 0x9A && field.Tag != 0x9B {
+			continue
+		}
+		if counters[field.Tag] != nil {
+			return nil, fmt.Errorf("safenet: duplicate credential retry counter %X", field.Tag)
+		}
+		counters[field.Tag] = field
+	}
+	return counters, nil
 }
 
 func findRecursiveTLV(tlvs []*iso7816.TLV, tag uint) *iso7816.TLV {

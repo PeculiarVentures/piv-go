@@ -115,3 +115,73 @@ func TestSafeNetManagementRetryCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestSafeNetCredentialRetryFieldsAreUnambiguous(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		wantError string
+	}{
+		{
+			name:      "duplicate remaining",
+			data:      []byte{0x9A, 1, 3, 0x9B, 1, 1, 0x9B, 1, 0},
+			wantError: "duplicate credential retry counter 9B",
+		},
+		{
+			name:      "duplicate maximum inside template",
+			data:      []byte{0xE2, 6, 0x9A, 1, 3, 0x9A, 1, 5},
+			wantError: "duplicate credential retry counter 9A",
+		},
+		{
+			name:      "duplicate remaining across levels",
+			data:      []byte{0x9B, 1, 1, 0xE2, 5, 0xA0, 3, 0x9B, 1, 0},
+			wantError: "duplicate credential retry counter 9B",
+		},
+		{name: "opaque top-level value", data: []byte{0x8C, 3, 0x9B, 1, 0}},
+		{name: "opaque template value", data: []byte{0xE2, 7, 0xA0, 5, 0x8C, 3, 0x9B, 1, 0}},
+	} {
+		for _, credential := range []struct {
+			name string
+			ref  piv.PINType
+		}{
+			{name: "PIN", ref: piv.PINTypeCard},
+			{name: "PUK", ref: piv.PINTypePUK},
+			{name: "management key"},
+		} {
+			t.Run(tc.name+"/"+credential.name, func(t *testing.T) {
+				card := emulator.NewCard()
+				card.SetSuccessResponse(0xA4, nil)
+				card.SetSuccessResponse(0xCB, tc.data)
+				card.SetResponse(0x20, nil, 0x63C2)
+				session := adapters.NewSession(piv.NewClient(card))
+				adapter := NewAdapter()
+				wantRetries := adapters.UnknownRetries
+				wantCommands := 2
+				var retries, maximum int
+				var blocked bool
+				var err error
+				if credential.ref == 0 {
+					status, statusErr := adapter.ManagementKeyStatus(session)
+					retries, maximum, blocked, err = status.RetriesLeft, status.MaxRetries, status.Blocked, statusErr
+				} else {
+					status, statusErr := adapter.PINStatus(session, credential.ref)
+					retries, maximum, blocked, err = status.RetriesLeft, status.MaxRetries, status.Blocked, statusErr
+					wantRetries = 2
+					if tc.wantError != "" {
+						wantCommands = 1
+					}
+				}
+				if tc.wantError != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+						t.Fatalf("status error = %v, want error containing %q", err, tc.wantError)
+					}
+				} else if err != nil || retries != wantRetries || maximum != adapters.UnknownRetries || blocked {
+					t.Fatalf("status retries = %d of %d, blocked = %t, error = %v", retries, maximum, blocked, err)
+				}
+				if len(card.TransmittedCommands) != wantCommands {
+					t.Fatalf("commands = %X, want %d APDUs", card.TransmittedCommands, wantCommands)
+				}
+			})
+		}
+	}
+}
