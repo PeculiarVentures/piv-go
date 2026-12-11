@@ -69,9 +69,10 @@ type Frame struct {
 
 // Command groups the frames of a single logical command.
 type Command struct {
-	step   Step
-	mu     sync.Mutex
-	frames []Frame
+	step     Step
+	mu       sync.Mutex
+	frames   []Frame
+	fallback *CommandEvidence
 }
 
 func NewCommand(step Step) *Command { return &Command{step: step} }
@@ -80,6 +81,19 @@ func (c *Command) Record(frame Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frames = append(c.frames, frame)
+}
+
+// ConfirmFallback records that the caller verified an alternative
+// postcondition after this rejected command. The rule qualifies the exact
+// response it handled. The command remains recorded as transmitted.
+func (c *Command) ConfirmFallback(rule func(CommandEvidence) bool) {
+	direct := c.result().direct
+	if direct == nil || direct.Step.Role != Target || direct.Status == 0x9000 || rule == nil || !rule(*direct) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fallback = direct
 }
 
 // CommandEvidence describes a direct response to a single-frame command.
@@ -91,11 +105,12 @@ type CommandEvidence struct {
 }
 
 type commandResult struct {
-	step      Step
-	sent      bool
-	finalSent bool
-	success   bool
-	direct    *CommandEvidence
+	step       Step
+	sent       bool
+	finalSent  bool
+	success    bool
+	superseded bool
+	direct     *CommandEvidence
 }
 
 func (c *Command) result() commandResult {
@@ -112,6 +127,7 @@ func (c *Command) result() commandResult {
 			result.finalSent = result.finalSent || !frame.Intermediate
 		}
 		if frame.Layer == Protected {
+			valid = valid && frame.Reply == Valid
 			if frame.Continuation {
 				continued = true
 			} else {
@@ -140,6 +156,7 @@ func (c *Command) result() commandResult {
 	result.success = complete && lastStatus == 0x9000
 	if complete && requests == 1 && lowerRequests <= 1 && !continued {
 		result.direct = &CommandEvidence{Step: c.step, Header: header, Status: lastStatus}
+		result.superseded = c.fallback != nil && *c.fallback == *result.direct
 	}
 	return result
 }
@@ -245,7 +262,7 @@ func (t *Tracker) Result() Result {
 		exchange := command.result()
 		if exchange.step.Role == Target {
 			targetSucceeded = targetSucceeded || exchange.success
-			allTargetsSucceeded = allTargetsSucceeded && exchange.success
+			allTargetsSucceeded = allTargetsSucceeded && (exchange.success || exchange.superseded)
 			if exchange.step.Certificate && exchange.finalSent {
 				certificateWrites[CertificateWrite{Slot: exchange.step.Slot, Object: exchange.step.Object}] = struct{}{}
 			}

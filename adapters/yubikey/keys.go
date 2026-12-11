@@ -592,12 +592,20 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 		return adapters.KeyDeletionResult{}, fmt.Errorf("authenticate management key: %w", err)
 	}
 	if deletion.move {
-		unsupported, err := a.moveKeyForDeletion(session, slot)
+		move := slotStep(session.Client, operation.Target, "delete command", slot, 0)
+		unsupported, err := a.moveKeyForDeletion(session, move, slot)
 		if unsupported && deletion.replacement != nil {
 			if deletion.replacement.lacksMetadataPublicKey() {
 				return adapters.KeyDeletionResult{}, fmt.Errorf("slot %s metadata omitted its public key required for replacement: %w", slot, err)
 			}
-			return applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
+			result, err := applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
+			if err == nil && result.Outcome == adapters.KeyDeletionLogical {
+				move.ConfirmOperationFallback(func(evidence operation.CommandEvidence) bool {
+					return evidence.Header == [4]byte{0x00, yubiKeyInsMoveKey, 0xFF, byte(slot)} &&
+						isMoveKeyUnsupportedStatus(evidence.Status)
+				})
+			}
+			return result, err
 		}
 		if err != nil {
 			return adapters.KeyDeletionResult{}, err
@@ -623,7 +631,7 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 	return deletion.result(), nil
 }
 
-func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (unsupported bool, err error) {
+func (a *Adapter) moveKeyForDeletion(session *adapters.Session, client *piv.Client, slot piv.Slot) (unsupported bool, err error) {
 	session.Observe(adapters.LogLevelDebug, a, "delete-key", "issuing YubiKey MOVE KEY delete command for %s", slot)
 	cmd := &iso7816.Command{
 		Cla: 0x00,
@@ -632,12 +640,12 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (
 		P2:  byte(slot),
 		Le:  -1,
 	}
-	_, err = slotStep(session.Client, operation.Target, "delete command", slot, 0).ExecuteChecked(cmd)
+	_, err = client.ExecuteChecked(cmd)
 	if err == nil {
 		return false, nil
 	}
 	status, _ := piv.CommandResponseStatus(err)
-	if status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported {
+	if isMoveKeyUnsupportedStatus(status) {
 		session.Observe(adapters.LogLevelInfo, a, "delete-key", "token rejected MOVE KEY as unsupported")
 		return true, fmt.Errorf("delete YubiKey key from slot %s: %w: %w", slot, ErrKeyDeletionUnsupported, err)
 	}
@@ -645,6 +653,10 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (
 		return false, mutationError(slot, "delete key", "delete command", true, err)
 	}
 	return false, fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
+}
+
+func isMoveKeyUnsupportedStatus(status uint16) bool {
+	return status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported
 }
 
 func keyCommandMayHaveChanged(err error) bool {

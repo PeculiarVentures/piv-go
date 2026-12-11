@@ -139,6 +139,10 @@ func (c *Card) EnqueueResponse(ins byte, data []byte, sw uint16) {
 	c.ResponseQueues[ins] = append(c.ResponseQueues[ins], BuildResponse(data, sw))
 }
 
+// DirectAPDUResponses reports that the emulator returns one simulated card
+// response per command.
+func (c *Card) DirectAPDUResponses(transport any) bool { return c == transport }
+
 // Transmit records the command, runs handlers, and returns a raw APDU response.
 func (c *Card) Transmit(command []byte) ([]byte, error) {
 	commandCopy := append([]byte(nil), command...)

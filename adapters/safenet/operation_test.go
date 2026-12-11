@@ -35,6 +35,8 @@ func (c *mutationFaultCard) End() error {
 	return c.endErr
 }
 
+func (c *mutationFaultCard) DirectAPDUResponses(transport any) bool { return c == transport }
+
 func (c *mutationFaultCard) Transmit(raw []byte) ([]byte, error) {
 	if c.intercept != nil {
 		if response, err, handled := c.intercept(raw); handled {

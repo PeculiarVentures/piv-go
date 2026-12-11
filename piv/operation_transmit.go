@@ -21,7 +21,7 @@ func transmitOperationFrame(card Card, data []byte, command *operation.Command, 
 	case *SecureChannel:
 		header := [4]byte(data)
 		raw, err := card.transmit(data, command, continuation)
-		frame := operationFrame(header, raw, err, operation.SecureResult, continuation)
+		frame := operationFrame(header, raw, err, operation.SecureResult, continuation, true)
 		if frame.Intermediate && frame.Reply == operation.Valid {
 			frame.Reply = operation.Synthetic
 		}
@@ -30,7 +30,7 @@ func transmitOperationFrame(card Card, data []byte, command *operation.Command, 
 	default:
 		header := [4]byte(data)
 		raw, err := card.Transmit(data)
-		command.Record(operationFrame(header, raw, err, operation.Plain, continuation))
+		command.Record(operationFrame(header, raw, err, operation.Plain, continuation, directAPDUResponse(card)))
 		return raw, err
 	}
 }
@@ -49,16 +49,21 @@ func transmitProtectedFrame(card Card, data []byte, command *operation.Command, 
 	}
 	header := [4]byte(data)
 	raw, err := card.Transmit(data)
-	command.Record(operationFrame(header, raw, err, operation.Protected, continuation))
+	command.Record(operationFrame(header, raw, err, operation.Protected, continuation, directAPDUResponse(card)))
 	return raw, err
 }
 
-func operationFrame(header [4]byte, response []byte, err error, layer operation.Layer, continuation bool) operation.Frame {
+func directAPDUResponse(card Card) bool {
+	direct, ok := card.(DirectAPDUCard)
+	return ok && direct.DirectAPDUResponses(card)
+}
+
+func operationFrame(header [4]byte, response []byte, err error, layer operation.Layer, continuation, direct bool) operation.Frame {
 	frame := operation.Frame{
 		Header: header, Layer: layer, Continuation: continuation, Intermediate: header[0]&0x10 != 0,
 	}
 	switch {
-	case err == nil && len(response) >= 2:
+	case direct && err == nil && len(response) >= 2:
 		frame.Reply = operation.Valid
 		frame.Status = uint16(response[len(response)-2])<<8 | uint16(response[len(response)-1])
 	case len(response) == 0 && errors.Is(err, iso7816.ErrNotTransmitted):

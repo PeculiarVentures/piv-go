@@ -32,7 +32,8 @@ func (c *transactionCard) End() error {
 	return nil
 }
 
-func (c *transactionCard) Close() error { return nil }
+func (c *transactionCard) Close() error                           { return nil }
+func (c *transactionCard) DirectAPDUResponses(transport any) bool { return c == transport }
 func (c *transactionCard) Transmit([]byte) ([]byte, error) {
 	c.commands.Add(1)
 	return []byte{0x90, 0x00}, nil

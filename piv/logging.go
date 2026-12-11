@@ -70,6 +70,12 @@ func WithAPDULogger(card Card, logger APDULogger) Card {
 	return &LoggedCard{inner: card, logger: logger}
 }
 
+// DirectAPDUResponses forwards the underlying card's direct-response
+// attestation. Logging preserves the APDU exchange.
+func (c *LoggedCard) DirectAPDUResponses(transport any) bool {
+	return c != nil && c == transport && directAPDUResponse(c.inner)
+}
+
 // Transmit sends the APDU to the wrapped card and logs the request and response.
 func (c *LoggedCard) Transmit(command []byte) ([]byte, error) {
 	return c.transmitThrough(command, func(card Card, raw []byte) ([]byte, error) {
