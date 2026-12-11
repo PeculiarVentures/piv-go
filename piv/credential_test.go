@@ -259,3 +259,11 @@ func requireNoCredentialRejection(t *testing.T, err error) {
 		t.Fatalf("unexpected credential rejection: %v", err)
 	}
 }
+
+func TestCredentialRejectedErrorWithoutCause(t *testing.T) {
+	for _, rejection := range []*CredentialRejectedError{nil, {}} {
+		if rejection.Error() != "piv: credential rejected" || rejection.Unwrap() != nil {
+			t.Fatalf("error without cause: %v", rejection)
+		}
+	}
+}
