@@ -39,6 +39,8 @@ const (
 // stores the generated public key. Default policies (0x00) omit the AA/AB tags, in
 // which case the device applies its own default policies instead of preserving
 // the slot's previous policies.
+// The outer transaction can reselect PIV. The firmware preflight can also
+// switch to OTP or Management and return to PIV before key generation.
 func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (crypto.PublicKey, error) {
 	if err := requireSessionClient(session); err != nil {
 		return nil, err
@@ -86,6 +88,8 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 // key, so without this step firmwares without GET METADATA would keep serving
 // a stale public key (or none) for the slot. Default policies (0x00) omit the
 // AA/AB tags and the device applies its own defaults.
+// The outer transaction can reselect PIV. The firmware preflight can also
+// switch to OTP or Management and return to PIV before private-key import.
 func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
 	if err := requireSessionClient(session); err != nil {
 		return err

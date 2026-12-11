@@ -32,10 +32,19 @@ func (r *Response) Err() error {
 	return StatusError(r.StatusWord())
 }
 
+// ResponseTooShortError reports a response missing its two-byte status word.
+type ResponseTooShortError struct {
+	Length int
+}
+
+func (e *ResponseTooShortError) Error() string {
+	return fmt.Sprintf("iso7816: response too short (%d bytes)", e.Length)
+}
+
 // ParseResponse parses a raw response byte slice into a Response.
 func ParseResponse(raw []byte) (*Response, error) {
 	if len(raw) < 2 {
-		return nil, fmt.Errorf("iso7816: response too short (%d bytes)", len(raw))
+		return nil, &ResponseTooShortError{Length: len(raw)}
 	}
 	resp := &Response{
 		SW1: raw[len(raw)-2],
