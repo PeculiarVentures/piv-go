@@ -6,6 +6,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/internal/credential"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -134,6 +135,9 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 	// Current-key inference updates its session. Publish new credentials to
 	// the caller's session only after the write has been verified.
 	if err := session.Clone().AuthenticateManagementKey(a); err != nil {
+		if rejection, ok := err.(*piv.CredentialRejectedError); ok {
+			rejection.Step = piv.CredentialStepCurrentManagementKey
+		}
 		return fmt.Errorf("authenticate current management key: %w", err)
 	}
 	session.Observe(adapters.LogLevelInfo, a, "change-management-key", "writing YubiKey management key metadata and value")
@@ -145,6 +149,9 @@ func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlg
 	}
 	session.Observe(adapters.LogLevelDebug, a, "change-management-key", "verifying the new management key")
 	if err := session.Client.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
+		if sw, direct := credential.ManagementResponseStatus(err); direct {
+			err = a.ClassifyManagementKeyRejection(sw, piv.CredentialStepNewManagementKey, err)
+		}
 		return &adapters.ManagementKeyMutationError{Stage: "verification", Err: err}
 	}
 	session.ManagementAlgorithm = newAlgorithm

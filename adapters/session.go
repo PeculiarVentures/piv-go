@@ -1,8 +1,10 @@
 package adapters
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/PeculiarVentures/piv-go/internal/credential"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -121,7 +123,8 @@ func (s *Session) ValidateManagementCredentials() error {
 }
 
 // AuthenticateManagementKey authenticates the session's configured management
-// credentials using the supplied adapter for algorithm resolution when needed.
+// credentials using the supplied adapter for algorithm resolution and
+// classification of a direct rejection when supported.
 func (s *Session) AuthenticateManagementKey(adapter Adapter) error {
 	if err := requireSessionClient(s); err != nil {
 		return err
@@ -139,7 +142,18 @@ func (s *Session) AuthenticateManagementKey(adapter Adapter) error {
 		s.Observe(LogLevelDebug, adapter, "authenticate-management-key", "resolved management key algorithm 0x%02X", algorithm)
 	}
 	s.Observe(LogLevelInfo, adapter, "authenticate-management-key", "authenticating management key")
-	return s.Client.AuthenticateManagementKeyWithAlgorithm(s.ManagementAlgorithm, s.ManagementKey)
+	err := s.Client.AuthenticateManagementKeyWithAlgorithm(s.ManagementAlgorithm, s.ManagementKey)
+	sw, direct := credential.ManagementResponseStatus(err)
+	classifier, supported := adapter.(ManagementKeyRejectionAdapter)
+	if direct && supported {
+		result := classifier.ClassifyManagementKeyRejection(sw, piv.CredentialStepVerify, err)
+		if rejection, ok := result.(*piv.CredentialRejectedError); ok && rejection != nil &&
+			rejection.Kind == piv.CredentialManagementKey && rejection.Step == piv.CredentialStepVerify &&
+			errors.Is(rejection, err) {
+			return rejection
+		}
+	}
+	return err
 }
 
 // AuthenticateManagementKey authenticates the runtime session with its bound adapter.
