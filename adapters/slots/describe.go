@@ -301,13 +301,14 @@ func certificatePublicKeyAndLabel(der []byte) (crypto.PublicKey, string, error) 
 	return key, CertificateSummary(cert), nil
 }
 
-// isKeyNotFound identifies 6A82/6A88 GET DATA statuses. They prove public
-// object absence, but cannot establish private-key absence.
+// isKeyNotFound accepts direct 6A82/6A88 GET DATA statuses and absence
+// statuses supplied explicitly by adapter code. They only describe the object.
 func isKeyNotFound(err error) bool {
-	if err == nil {
-		return false
+	status, direct := piv.CommandResponseStatus(err)
+	if explicit, ok := err.(interface{ StatusWord() uint16 }); !direct && ok {
+		status = explicit.StatusWord()
 	}
-	return iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound)
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound
 }
 
 func requireSessionClient(session *adapters.Session) error {

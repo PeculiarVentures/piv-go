@@ -515,12 +515,7 @@ func (s *InfoService) PINStatus(ctx context.Context, request StatusRequest) (res
 	response = Response{
 		Command: "pin-status",
 		Target:  target.Summary,
-		Result: CredentialStatus{
-			Supported:        true,
-			RetriesRemaining: status.RetriesLeft,
-			Blocked:          status.Blocked,
-			Verified:         status.Verified,
-		},
+		Result:  pinStatusView(status),
 	}
 	response.traceLines = target.TraceLines()
 	return response, nil
@@ -563,12 +558,7 @@ func (s *InfoService) PUKStatus(ctx context.Context, request StatusRequest) (res
 	response = Response{
 		Command: "puk-status",
 		Target:  target.Summary,
-		Result: CredentialStatus{
-			Supported:        true,
-			RetriesRemaining: status.RetriesLeft,
-			Blocked:          status.Blocked,
-			Verified:         status.Verified,
-		},
+		Result:  pinStatusView(status),
 	}
 	response.traceLines = target.TraceLines()
 	return response, nil
@@ -610,11 +600,7 @@ func (s *InfoService) MGMStatus(ctx context.Context, request StatusRequest) (res
 	response = Response{
 		Command: "mgm-status",
 		Target:  target.Summary,
-		Result: CredentialStatus{
-			Supported:        true,
-			RetriesRemaining: status.RetriesLeft,
-			Blocked:          status.Blocked,
-		},
+		Result:  managementKeyStatusView(status),
 	}
 	response.traceLines = target.TraceLines()
 	return response, nil
@@ -623,7 +609,7 @@ func (s *InfoService) MGMStatus(ctx context.Context, request StatusRequest) (res
 func (s *InfoService) readCredentialStatuses(runtime *adapters.Runtime, capabilityReport adapters.CapabilityReport, warnings *[]Warning) CredentialsView {
 	credentials := CredentialsView{}
 	if status, err := adaptersadmin.ReadPINStatus(runtime, piv.PINTypeCard); err == nil {
-		credentials.PIN = CredentialStatus{Supported: true, RetriesRemaining: status.RetriesLeft, Blocked: status.Blocked, Verified: status.Verified}
+		credentials.PIN = pinStatusView(status)
 	} else {
 		*warnings = append(*warnings, Warning{Code: "pin-status-failed", Message: err.Error()})
 	}
@@ -647,7 +633,7 @@ func (s *InfoService) readCredentialStatuses(runtime *adapters.Runtime, capabili
 
 	if pukSupported {
 		if status, err := adaptersadmin.ReadPINStatus(runtime, piv.PINTypePUK); err == nil {
-			credentials.PUK = CredentialStatus{Supported: true, RetriesRemaining: status.RetriesLeft, Blocked: status.Blocked, Verified: status.Verified}
+			credentials.PUK = pinStatusView(status)
 		} else {
 			*warnings = append(*warnings, Warning{Code: "puk-status-failed", Message: err.Error()})
 		}
@@ -655,13 +641,52 @@ func (s *InfoService) readCredentialStatuses(runtime *adapters.Runtime, capabili
 
 	if mgmSupported {
 		if status, err := adaptersadmin.ReadManagementKeyStatus(runtime); err == nil {
-			credentials.MGM = CredentialStatus{Supported: true, RetriesRemaining: status.RetriesLeft, Blocked: status.Blocked}
+			credentials.MGM = managementKeyStatusView(status)
 		} else {
 			*warnings = append(*warnings, Warning{Code: "mgm-status-failed", Message: err.Error()})
 		}
 	}
 
 	return credentials
+}
+
+func pinStatusView(status adapters.PINStatus) CredentialStatus {
+	view := credentialStatusView(status.RetriesLeft, status.Blocked, status.DefaultState, status.DefaultReason)
+	view.Verified = status.Verified
+	return view
+}
+
+func managementKeyStatusView(status adapters.ManagementKeyStatus) CredentialStatus {
+	view := credentialStatusView(status.RetriesLeft, status.Blocked, status.DefaultState, status.DefaultReason)
+	view.Algorithm = status.Algorithm
+	return view
+}
+
+func credentialStatusView(retries int, blocked bool, state piv.DefaultState, reason piv.DefaultReason) CredentialStatus {
+	view := CredentialStatus{Supported: true, RetriesRemaining: retries, Blocked: blocked}
+	switch state {
+	case piv.DefaultFactory:
+		view.DefaultState = "factory"
+	case piv.DefaultChanged:
+		view.DefaultState = "changed"
+	case piv.DefaultUnknown:
+		if reason != piv.DefaultReasonNone {
+			view.DefaultState = "unknown"
+		}
+	}
+	switch reason {
+	case piv.DefaultReasonUnsupported:
+		view.DefaultReason = "unsupported"
+	case piv.DefaultReasonTagMissing:
+		view.DefaultReason = "tag_missing"
+	case piv.DefaultReasonMalformed:
+		view.DefaultReason = "malformed"
+	case piv.DefaultReasonUnreliable:
+		view.DefaultReason = "unreliable"
+	case piv.DefaultReasonUnverifiable:
+		view.DefaultReason = "unverifiable"
+	}
+	return view
 }
 
 func normalizeInfoSections(sections []string) (map[string]bool, error) {

@@ -189,6 +189,9 @@ type CredentialStatus struct {
 	RetriesRemaining int    `json:"retries_remaining,omitempty"`
 	Blocked          bool   `json:"blocked,omitempty"`
 	Verified         bool   `json:"verified,omitempty"`
+	DefaultState     string `json:"default_state,omitempty"`
+	DefaultReason    string `json:"default_reason,omitempty"`
+	Algorithm        byte   `json:"algorithm,omitempty"`
 	Note             string `json:"note,omitempty"`
 }
 

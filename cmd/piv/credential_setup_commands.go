@@ -7,11 +7,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const factoryPINHelp = "Use the YubiKey factory PIN flag for automatic entry or policy only when the current connection is to a known ordinary YubiKey. Either flag value is unverified on Bio and unidentified devices."
+
 func (c *cli) newPINCommand() *cobra.Command {
 	command := &cobra.Command{Use: "pin", Short: "Manage the card PIN"}
 	status := &cobra.Command{
 		Use:   "status",
 		Short: "Show PIN retry status",
+		Long:  "Show PIN retry status and any factory observation reported by the card.\n\n" + factoryPINHelp,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {

@@ -36,7 +36,8 @@ func publicWriteError(slot piv.Slot, operation, stage string, priorMutation, key
 // legacyStorage permits the nonstandard certificate-slot convention only on
 // positively identified NEO/4 applets. Other failures must not trigger fallback.
 func legacyStorage(client *piv.Client, err error) bool {
-	if !iso7816.IsStatus(err, iso7816.SwFileNotFound) && !iso7816.IsStatus(err, iso7816.SwWrongData) {
+	status, _ := piv.CommandResponseStatus(err)
+	if status != iso7816.SwFileNotFound && status != iso7816.SwWrongData {
 		return false
 	}
 	version, versionErr := readVersion(client)
@@ -51,7 +52,8 @@ type replacementPublicStorage struct {
 }
 
 func isStandaloneUnsupported(err error) bool {
-	return iso7816.IsStatus(err, iso7816.SwWrongData) || isMetadataUnsupported(err)
+	status, _ := piv.CommandResponseStatus(err)
+	return status == iso7816.SwWrongData || status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported
 }
 
 // inspectStandaloneStorage checks ownership without writing to a tag that

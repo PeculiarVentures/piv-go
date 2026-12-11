@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/elliptic"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -611,4 +612,69 @@ func TestYubiKeyExplicitDeletionClearsConflictingLegacyPublicObject(t *testing.T
 		t.Fatalf("repeated deletion = %+v, %v", result, err)
 	}
 	requireNoKeyMutation(t, storage.Card)
+}
+
+func TestKeyGenerationStopsAtUnqualifiedReadStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ins       byte
+		sw        uint16
+		algorithm byte
+	}{
+		{name: "metadata absence", ins: 0xF7, sw: iso7816.SwReferencedDataNotFound, algorithm: piv.AlgECCP256},
+		{name: "metadata unsupported", ins: 0xF7, sw: iso7816.SwInsNotSupported, algorithm: piv.AlgECCP256},
+		{name: "standalone absence", ins: 0xCB, sw: iso7816.SwFileNotFound, algorithm: piv.AlgECCP256},
+		{name: "legacy standalone storage", ins: 0xCB, sw: iso7816.SwWrongData, algorithm: piv.AlgECCP256},
+		{name: "version unsupported", ins: 0xFD, sw: iso7816.SwClaNotSupported, algorithm: piv.AlgECCP384},
+	} {
+		for _, source := range []string{"continuation", "transport"} {
+			t.Run(tc.name+"/"+source, func(t *testing.T) {
+				card := emulator.NewCard()
+				card.SetSuccessResponse(0xFD, []byte{4, 3, 7})
+				card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+				card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+				cause := iso7816.StatusError(tc.sw)
+				if source == "continuation" {
+					card.SetResponse(tc.ins, nil, 0x6101)
+					card.SetResponse(0xC0, nil, tc.sw)
+				} else {
+					cause = fmt.Errorf("read transport: %w", cause)
+					card.RegisterINSHandler(tc.ins, func(*emulator.Card, []byte) ([]byte, error) {
+						return nil, cause
+					})
+				}
+
+				_, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(card), piv.SlotSignature, tc.algorithm, 0, 0)
+				if !errors.Is(err, cause) {
+					t.Fatalf("generate error = %v, want %v", err, cause)
+				}
+				if _, direct := piv.CommandResponseStatus(err); direct {
+					t.Fatalf("unqualified read status reported as direct: %v", err)
+				}
+				requireNoKeyMutation(t, card)
+			})
+		}
+	}
+}
+
+func TestKeyGenerationDoesNotUseLegacyStorageAfterFailedPutContinuation(t *testing.T) {
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0xFD, []byte{4, 3, 7})
+	card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+	card.SetResponse(0xDB, nil, 0x6101)
+	card.SetResponse(0xC0, nil, iso7816.SwWrongData)
+	enqueueManagementAuth(card)
+
+	_, err := NewAdapter().GenerateKey(newYubiKeyPolicySession(card), piv.SlotSignature, piv.AlgECCP256, 0, 0)
+	if !errors.Is(err, iso7816.StatusError(iso7816.SwWrongData)) {
+		t.Fatalf("generate error = %v, want continuation wrong data", err)
+	}
+	if findCommand(card, 0xFD) != nil || findCommand(card, 0x47) != nil {
+		t.Fatalf("failed PUT DATA continuation triggered a legacy probe or key generation: %X", card.TransmittedCommands)
+	}
+	for _, raw := range card.TransmittedCommands {
+		if raw[1] == 0xDB && bytes.Contains(raw, []byte{0x5F, 0xC1, 0x0A}) {
+			t.Fatalf("failed PUT DATA continuation triggered standard object cleanup: %X", raw)
+		}
+	}
 }

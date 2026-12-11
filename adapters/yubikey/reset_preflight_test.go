@@ -30,8 +30,8 @@ func TestResetRejectsBioBeforeBlockingCredentials(t *testing.T) {
 			card := emulator.NewCard()
 			card.SetSuccessResponse(0xF7, []byte{7, 1, configured, 6, 1, 3, 8, 1, 0})
 			err := admin.ResetToken(adapters.NewRuntime(newSlotDescriptionSession(card), NewAdapter()), adapters.ResetTokenParams{})
-			if err == nil {
-				t.Fatal("Bio PIV reset must be refused")
+			if !errors.Is(err, ErrBioResetUnsupported) {
+				t.Fatalf("Bio PIV reset must be refused: %v", err)
 			}
 			assertNoResetMutation(t, card)
 			if len(card.TransmittedCommands) != 1 || card.TransmittedCommands[0][3] != 0x96 {
@@ -53,9 +53,15 @@ func TestResetPreflightFailuresDoNotBlockCredentials(t *testing.T) {
 			{name: "transport", err: transportErr},
 			{name: "security", sw: iso7816.SwSecurityNotSatisfied},
 			{name: "malformed", data: []byte{1}, sw: iso7816.SwSuccess},
+			{name: "factory flag without counters", data: []byte{5, 1, 1}, sw: iso7816.SwSuccess},
+			{name: "continuation failure", sw: 0x6101},
 		} {
+			if ref == 0x96 && tc.name == "factory flag without counters" {
+				continue
+			}
 			t.Run(fmt.Sprintf("ref=%02X/%s", ref, tc.name), func(t *testing.T) {
 				card := emulator.NewCard()
+				card.SetResponse(0xC0, nil, iso7816.SwInsNotSupported)
 				card.RegisterINSHandler(0xF7, func(_ *emulator.Card, raw []byte) ([]byte, error) {
 					if raw[3] == ref {
 						return emulator.BuildResponse(tc.data, tc.sw), tc.err
