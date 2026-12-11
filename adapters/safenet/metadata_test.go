@@ -2,6 +2,7 @@ package safenet
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -183,5 +184,33 @@ func TestSafeNetCredentialRetryFieldsAreUnambiguous(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSafeNetMetadataProbeOnlyToleratesDirectAbsence(t *testing.T) {
+	missing := iso7816.StatusError(iso7816.SwFileNotFound)
+	transport := errors.New("metadata transport failed")
+	for _, tc := range []struct {
+		name    string
+		initial uint16
+		cause   error
+	}{
+		{name: "direct", initial: iso7816.SwFileNotFound},
+		{name: "continuation", initial: 0x6101, cause: missing},
+		{name: "transport", cause: errors.Join(transport, missing)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			if tc.initial == 0 {
+				card.RegisterINSHandler(0xCB, func(_ *emulator.Card, _ []byte) ([]byte, error) { return nil, tc.cause })
+			} else {
+				card.SetResponse(0xCB, nil, tc.initial)
+			}
+			card.SetResponse(0xC0, nil, iso7816.SwFileNotFound)
+			err := readMetadataTag(piv.NewClient(card), 0xFF8180)
+			if !errors.Is(err, tc.cause) {
+				t.Fatalf("metadata probe error = %v, want %v", err, tc.cause)
+			}
+		})
 	}
 }

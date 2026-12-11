@@ -171,14 +171,11 @@ func readResetCredentialMetadata(client *piv.Client) error {
 
 func readMetadataTag(client *piv.Client, tag uint) error {
 	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-metadata", Role: operation.Read, Object: tag})
-	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256})
-	if err != nil {
-		return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
+	_, err := client.ExecuteChecked(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256})
+	if status, _ := piv.CommandResponseStatus(err); err == nil || status == iso7816.SwFileNotFound {
+		return nil
 	}
-	if err := resp.Err(); err != nil && !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
-		return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
-	}
-	return nil
+	return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
 }
 
 func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string) error {

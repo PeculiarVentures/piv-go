@@ -47,12 +47,12 @@ func (a *Adapter) readCertificate(session *adapters.Session, slot piv.Slot) ([]b
 	if mirrorErr == nil {
 		certData, mirrorErr = parsePublicObjectCertificate(data)
 	}
-	if mirrorErr == nil && !isKeyNotFound(standardErr) {
+	if mirrorErr == nil && !confirmedCertificateAbsence(standardErr) {
 		return nil, standardErr
 	}
 	if mirrorErr != nil {
 		// Preserve the existing precedence for diagnostics from both copies.
-		if isKeyNotFound(mirrorErr) && !isKeyNotFound(standardErr) {
+		if confirmedCertificateAbsence(mirrorErr) && !confirmedCertificateAbsence(standardErr) {
 			mirrorErr = standardErr
 		}
 		return nil, fmt.Errorf("read SafeNet certificate for slot %s: %w", slot, mirrorErr)
@@ -588,11 +588,12 @@ func buildCertificateObject(certData []byte) []byte {
 	return iso7816.EncodeTLV(0x53, certObj)
 }
 
-// isKeyNotFound is the legacy inventory fallback for 6A82/6A88. Mutation
-// verification uses directlyAbsentPublicObject to check status provenance.
-func isKeyNotFound(err error) bool {
-	if err == nil {
-		return false
+// confirmedCertificateAbsence accepts status evidence from the original
+// read or an explicit absence created by the local object decoder.
+func confirmedCertificateAbsence(err error) bool {
+	status, direct := piv.CommandResponseStatus(err)
+	if explicit, ok := err.(interface{ StatusWord() uint16 }); !direct && ok {
+		status = explicit.StatusWord()
 	}
-	return iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound)
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound
 }
