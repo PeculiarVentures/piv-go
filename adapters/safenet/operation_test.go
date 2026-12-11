@@ -274,19 +274,26 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 	beginFailure := errors.New("begin reset")
 	endFailure := errors.New("end reset")
 	for _, tc := range []struct {
-		name         string
-		beginErr     error
-		endErr       error
-		pukStatus    uint16
-		ignoredClear uint16
-		stage        string
-		outcome      piv.Outcome
-		verified     bool
+		name        string
+		beginErr    error
+		endErr      error
+		pukStatus   uint16
+		clearStatus uint16
+		clearProbe  []byte
+		continuedSW uint16
+		stage       string
+		outcome     piv.Outcome
+		verified    bool
 	}{
 		{name: "begin failed", beginErr: beginFailure, stage: "begin", outcome: piv.NotSent},
 		{name: "PUK refused after PIN and object changes", pukStatus: 0x63C1, stage: "restore default PUK", outcome: piv.Unknown},
 		{name: "both PUK and End failed", pukStatus: 0x63C1, endErr: endFailure, stage: "restore default PUK", outcome: piv.Unknown},
-		{name: "ignored clear status leaves reset unproven", endErr: endFailure, ignoredClear: 0x6A80, stage: "end", outcome: piv.Unknown, verified: true},
+		{name: "wrong data stops reset even when End succeeds", clearStatus: 0x6A80, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "wrong data and End failure both survive", endErr: endFailure, clearStatus: 0x6A80, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "missing write target but live object on read", clearStatus: 0x6A82, clearProbe: emulator.BuildSuccessResponse([]byte{0x53, 1, 0x42}), stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "continued missing status does not prove absence", clearStatus: 0x6A82, clearProbe: emulator.BuildResponse(nil, 0x6101), continuedSW: 0x6A88, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "direct read verifies slot absence", clearStatus: 0x6A82, clearProbe: emulator.BuildResponse(nil, 0x6A88), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
+		{name: "readback verifies empty slot value after wrong data", clearStatus: 0x6A80, clearProbe: emulator.BuildSuccessResponse([]byte{0x53, 0}), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 		{name: "completed before End failed", endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +304,7 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 			if tc.pukStatus != 0 {
 				card.SetResponse(0x24, nil, tc.pukStatus)
 			}
-			if tc.ignoredClear != 0 {
+			if tc.clearStatus != 0 {
 				card.RegisterHandler(func(raw []byte) bool {
 					if !isPutDataCommand(raw) {
 						return false
@@ -305,11 +312,27 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 					tag, _, err := decodeSafeNetPutDataCommand(raw)
 					return err == nil && tag == piv.ObjectCHUID
 				}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
-					return emulator.BuildResponse(nil, tc.ignoredClear), nil
+					return emulator.BuildResponse(nil, tc.clearStatus), nil
 				})
+			}
+			if tc.clearProbe != nil {
+				card.RegisterHandler(isGetDataCommand, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+					return tc.clearProbe, nil
+				})
+			}
+			if tc.continuedSW != 0 {
+				card.SetResponse(0xC0, nil, tc.continuedSW)
 			}
 			err := NewAdapter().ResetToken(session, adapters.ResetTokenParams{PUK: defaultPUK})
 			requireSafeNetOutcome(t, err, piv.OperationReset, tc.stage, tc.outcome)
+			if tc.clearStatus != 0 && !tc.verified {
+				if !errors.Is(err, iso7816.StatusError(tc.clearStatus)) || hasCommandPrefix(card.TransmittedCommands, []byte{0x00, 0x2C}) {
+					t.Fatalf("unverified clear = %v, continued with credential restoration", err)
+				}
+			}
+			if tc.continuedSW != 0 && !errors.Is(err, iso7816.StatusError(tc.continuedSW)) {
+				t.Fatalf("missing readback failure: %v", err)
+			}
 			wantKey := oldKey
 			if tc.verified {
 				wantKey = defaultManagementKey
@@ -351,5 +374,33 @@ func TestSafeNetApplyPlannedDeletionKeepsResultOnFailedEnd(t *testing.T) {
 	var end *piv.TransactionEndError
 	if !errors.Is(err, endFailure) || !errors.As(err, &end) || !end.CallbackSucceeded || result.Outcome != adapters.KeyDeletionPhysical {
 		t.Fatalf("planned deletion result = %+v, %v", result, err)
+	}
+}
+
+func TestSafeNetResetAuthenticationCanSpendAttemptBeforeWrite(t *testing.T) {
+	card, session := newResetTokenTestSession()
+	remaining := 3
+	authFrames := 0
+	transport := &mutationFaultCard{Card: card}
+	transport.intercept = func(raw []byte) ([]byte, error, bool) {
+		if len(raw) >= 4 && raw[1] == 0x87 && raw[3] == 0x9B {
+			authFrames++
+			if authFrames == 2 {
+				remaining--
+				return emulator.BuildResponse(nil, iso7816.SwSecurityNotSatisfied), nil, true
+			}
+		}
+		return nil, nil, false
+	}
+	session.Client = piv.NewClient(transport)
+	err := NewAdapter().ResetToken(session, adapters.ResetTokenParams{PUK: defaultPUK})
+	requireSafeNetOutcome(t, err, piv.OperationReset, "authentication", piv.NotSent)
+	if !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) || remaining != 2 {
+		t.Fatalf("reset authentication = %v, remaining attempts = %d", err, remaining)
+	}
+	for _, raw := range card.TransmittedCommands {
+		if isPutDataCommand(raw) {
+			t.Fatalf("unexpected write after refused authentication: %X", raw[:4])
+		}
 	}
 }
