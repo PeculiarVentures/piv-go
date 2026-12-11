@@ -3,12 +3,14 @@ package admin_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
 	"github.com/PeculiarVentures/piv-go/emulator"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -66,5 +68,35 @@ func TestNativeObservationJSON(t *testing.T) {
 		if err != nil || !bytes.Contains(encoded, []byte(fixture.want)) {
 			t.Fatalf("%T JSON = %s, %v; missing %s", fixture.value, encoded, err, fixture.want)
 		}
+	}
+}
+
+func TestStandardMutationFallbackPreservesOutcomeAndStatus(t *testing.T) {
+	for _, tc := range []struct {
+		id     string
+		header []byte
+		run    func(*adapters.Runtime) error
+	}{
+		{piv.OperationChangePIN, []byte{0, 0x24, 0, 0x80}, func(runtime *adapters.Runtime) error { return admin.ChangePIN(runtime, "123456", "654321") }},
+		{piv.OperationChangePUK, []byte{0, 0x24, 0, 0x81}, func(runtime *adapters.Runtime) error { return admin.ChangePUK(runtime, "12345678", "87654321") }},
+		{piv.OperationUnblockPIN, []byte{0, 0x2C, 0, 0x80}, func(runtime *adapters.Runtime) error { return admin.UnblockPIN(runtime, "12345678", "654321") }},
+		{piv.OperationReset, []byte{0, 0xFB, 0, 0}, func(runtime *adapters.Runtime) error { return admin.ResetToken(runtime, adapters.ResetTokenParams{}) }},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			err := tc.run(nil)
+			var mutation *piv.OperationError
+			if !errors.As(err, &mutation) || mutation.Operation != tc.id || mutation.Stage != "validation" || mutation.Outcome != piv.NotSent || err.Error() != "adapters: session is required" {
+				t.Fatalf("local validation = %#v, want named NotSent error", err)
+			}
+			card := emulator.NewCard()
+			card.SetResponse(tc.header[1], nil, 0x63C2)
+			err = tc.run(adapters.NewRuntime(adapters.NewSession(piv.NewClient(card)), nil))
+			if !errors.As(err, &mutation) || mutation.Operation != tc.id || mutation.Stage != "write" || mutation.Outcome != piv.Unknown || !errors.Is(err, iso7816.StatusError(0x63C2)) {
+				t.Fatalf("standard fallback = %#v, want named Unknown error with original status", err)
+			}
+			if len(card.TransmittedCommands) != 1 || !bytes.HasPrefix(card.TransmittedCommands[0], tc.header) {
+				t.Fatalf("fallback commands = %X, want one with header %X", card.TransmittedCommands, tc.header)
+			}
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -31,8 +32,14 @@ func validateManagementKeyChange(algorithm byte, key []byte) error {
 	return nil
 }
 
-// ChangeManagementKey writes the SafeNet admin FF840B object after mutual authentication.
-func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) error {
+// ChangeManagementKey selects the SafeNet admin applet on logical channel 1,
+// authenticates the current key, writes FF840B, and authenticates the new key.
+// The caller's session receives the verified key even if transaction cleanup fails.
+// An error before verification may leave the key on the card uncertain.
+func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) (err error) {
+	tracker := operation.New("change-management-key")
+	defer func() { err = piv.FinishOperation(tracker, err) }()
+
 	if err := validateManagementKeyChange(newAlgorithm, newKey); err != nil {
 		return err
 	}
@@ -42,6 +49,23 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	if err := session.ValidateManagementCredentials(); err != nil {
 		return fmt.Errorf("current management key: %w", err)
 	}
+	err = withCurrentSelection(session, tracker, func(scoped *adapters.Session) error {
+		if err := a.changeManagementKey(scoped, newAlgorithm, newKey); err != nil {
+			return err
+		}
+		session.ManagementAlgorithm = newAlgorithm
+		session.ManagementKey = append([]byte(nil), newKey...)
+		tracker.Confirm()
+		return nil
+	})
+	if end, ok := err.(*piv.TransactionEndError); ok && end.CallbackSucceeded {
+		tracker.SetStage("end")
+		return &adapters.ManagementKeyMutationError{Stage: "transaction cleanup", Verified: true, Err: err}
+	}
+	return err
+}
+
+func (a *Adapter) changeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) error {
 	if err := selectAdminApplet(session.Client); err != nil {
 		return err
 	}
@@ -53,21 +77,23 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	}
 	// Current-key inference updates its session. Publish new credentials to
 	// the caller's session only after the write has been verified.
-	if err := session.Clone().AuthenticateManagementKey(a); err != nil {
+	current := session.Clone()
+	current.Client = session.Client.WithOperationStep(operation.Step{Stage: "authentication", Role: operation.Present})
+	if err := current.AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate current management key: %w", err)
 	}
-	if err := session.Client.PutData(0xFF840B, buildManagementKeyObject(newAlgorithm, newKey)); err != nil {
+	write := session.Client.WithOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: 0xFF840B})
+	if err := write.PutData(0xFF840B, buildManagementKeyObject(newAlgorithm, newKey)); err != nil {
 		cause := fmt.Errorf("store SafeNet management key object: %w", err)
 		if internalutil.CardWriteMayHaveChanged(err) {
 			return &adapters.ManagementKeyMutationError{Stage: "write", Err: cause}
 		}
 		return cause
 	}
-	if err := session.Client.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
+	verify := session.Client.WithOperationStep(operation.Step{Stage: "verification", Role: operation.Verify})
+	if err := verify.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
 		return &adapters.ManagementKeyMutationError{Stage: "verification", Err: err}
 	}
-	session.ManagementAlgorithm = newAlgorithm
-	session.ManagementKey = append([]byte(nil), newKey...)
 	return nil
 }
 
@@ -92,6 +118,7 @@ func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.Manag
 }
 
 func selectAdminApplet(client *piv.Client) error {
+	client = client.WithOperationStep(operation.Step{Stage: "select-admin", Role: operation.Select})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x01, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: adminAID, Le: -1})
 	if err != nil {
 		return fmt.Errorf("select SafeNet admin applet: %w", err)
@@ -103,6 +130,7 @@ func selectAdminApplet(client *piv.Client) error {
 }
 
 func readVersion(client *piv.Client) error {
+	client = client.WithOperationStep(operation.Step{Stage: "read-version", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08})
 	if err != nil {
 		return fmt.Errorf("read SafeNet version: %w", err)
@@ -140,6 +168,7 @@ func readResetCredentialMetadata(client *piv.Client) error {
 }
 
 func readMetadataTag(client *piv.Client, tag uint) error {
+	client = client.WithOperationStep(operation.Step{Stage: "read-metadata", Role: operation.Read, Object: tag})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256})
 	if err != nil {
 		return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
@@ -150,8 +179,11 @@ func readMetadataTag(client *piv.Client, tag uint) error {
 	return nil
 }
 
-func clearSafeNetObject(client *piv.Client, tag uint, value []byte) error {
+func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string) error {
+	client = client.WithOperationStep(operation.Step{Stage: stage, Role: operation.Target, Object: tag})
 	if err := client.PutData(tag, value); err != nil {
+		// Preserve the legacy success for these statuses. The operation cannot
+		// use the rejected write as proof that the object was cleared.
 		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) || iso7816.IsStatus(err, iso7816.SwWrongData) {
 			return nil
 		}
