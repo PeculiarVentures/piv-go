@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -57,7 +58,7 @@ func (a *Adapter) InitializeToken(session *adapters.Session, params adapters.Ini
 	flowSession.Observe(adapters.LogLevelInfo, a, "initialize-token", "starting SafeNet initialization")
 
 	if err := a.runInitialization(flowSession, params, result); err != nil {
-		return nil, err
+		return nil, untrackedMutationError("initialize-token", err)
 	}
 	flowSession.Observe(adapters.LogLevelInfo, a, "initialize-token", "completed SafeNet initialization")
 	if trace := flowSession.TraceLog(); len(trace) != 0 {
@@ -128,7 +129,8 @@ func (a *Adapter) determineTokenStructure(session *adapters.Session) (safeNetTok
 		return safeNetTokenStructure{}, err
 	}
 	session.Observe(adapters.LogLevelDebug, a, "determine-structure", "re-selecting PIV application after admin metadata reads")
-	if err := session.Client.Select(); err != nil {
+	selectPIV := session.Client.WithOperationStep(operation.Step{Stage: "select-piv", Role: operation.Select})
+	if err := selectPIV.Select(); err != nil {
 		return safeNetTokenStructure{}, fmt.Errorf("safenet: re-select piv applet: %w", err)
 	}
 
@@ -195,7 +197,7 @@ func (a *Adapter) clearContainersInternal(session *adapters.Session, structure s
 			continue
 		}
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing mirror object %06X/53", tag)
-		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x53, nil), "clear mirror object"); err != nil {
 			return fmt.Errorf("safenet: clear mirror object %X: %w", tag, err)
 		}
 		if record != nil {
@@ -208,14 +210,14 @@ func (a *Adapter) clearContainersInternal(session *adapters.Session, structure s
 			continue
 		}
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing generation object %06X/7F48", tag)
-		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
+		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x7F48, nil), "clear private key"); err != nil {
 			return fmt.Errorf("safenet: clear generation object %X 7F48: %w", tag, err)
 		}
 		if record != nil {
 			record(tag, 0x7F48)
 		}
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing generation object %06X/7F49", tag)
-		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
+		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x7F49, nil), "clear generation public object"); err != nil {
 			return fmt.Errorf("safenet: clear generation object %X 7F49: %w", tag, err)
 		}
 		if record != nil {
@@ -283,6 +285,7 @@ func readInitializationCredentialMetadata(client *piv.Client) error {
 }
 
 func readStatus(client *piv.Client) error {
+	client = client.WithOperationStep(operation.Step{Stage: "read-status", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x39, Le: 0x04})
 	if err != nil {
 		return fmt.Errorf("read SafeNet status: %w", err)
@@ -294,6 +297,7 @@ func readStatus(client *piv.Client) error {
 }
 
 func readTagList(client *piv.Client, selector byte) ([]uint, error) {
+	client = client.WithOperationStep(operation.Step{Stage: "read-tag-list", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: selector, Le: 256})
 	if err != nil {
 		return nil, fmt.Errorf("read SafeNet tag list DF%02X: %w", selector, err)
