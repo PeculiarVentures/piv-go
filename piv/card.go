@@ -27,6 +27,25 @@ func withoutNotTransmitted(err error) error {
 	return err
 }
 
+func (c *Client) commandChainError(err error, earlierFragment bool) error {
+	if err == nil || !earlierFragment {
+		return err
+	}
+	card := c.card
+	for {
+		switch transport := card.(type) {
+		case *SecureChannel:
+			// Secure messaging acknowledges input fragments locally. Its
+			// final exchange reports whether any protected frame was sent.
+			return err
+		case *LoggedCard:
+			card = transport.inner
+		default:
+			return withoutNotTransmitted(err)
+		}
+	}
+}
+
 // partialTransmitError forwards inspection explicitly because unwrapping
 // would expose the frame-local marker at the enclosing exchange boundary.
 type partialTransmitError struct{ cause error }

@@ -703,12 +703,11 @@ func plainTransmitRaw(card Card, cmd *iso7816.Command) (*iso7816.Response, error
 		return nil, err
 	}
 	data := resp.Data
-	for resp.HasMoreData() {
-		le := int(resp.SW2)
-		if le == 0 {
-			le = 256
+	for continuations := 0; resp.HasMoreData(); continuations++ {
+		if continuations == maxResponseContinuations {
+			return nil, errTooManyResponseContinuations
 		}
-		raw, err = card.Transmit((&iso7816.Command{Cla: 0x00, Ins: 0xC0, Le: le}).Bytes())
+		raw, err = card.Transmit(getResponseCommand(resp).Bytes())
 		if err != nil {
 			return nil, withoutNotTransmitted(err)
 		}

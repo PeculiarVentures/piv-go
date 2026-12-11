@@ -364,13 +364,14 @@ func (c *Client) PutData(tag uint, value []byte) error {
 	}
 
 	const maxChunkSize = 216
-	for len(data) > maxChunkSize {
-		if err := c.putDataChunk(0x10, data[:maxChunkSize], false); err != nil {
-			return err
+	offset := 0
+	for len(data)-offset > maxChunkSize {
+		if err := c.putDataChunk(0x10, data[offset:offset+maxChunkSize], false); err != nil {
+			return c.commandChainError(err, offset != 0)
 		}
-		data = data[maxChunkSize:]
+		offset += maxChunkSize
 	}
-	return c.putDataChunk(0x00, data, true)
+	return c.commandChainError(c.putDataChunk(0x00, data[offset:], true), true)
 }
 
 func (c *Client) putDataChunk(cla byte, data []byte, final bool) error {

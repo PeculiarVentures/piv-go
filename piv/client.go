@@ -179,37 +179,40 @@ func (c *Client) sendAuthenticate(cmd *iso7816.Command) (*iso7816.Response, erro
 		return c.sendCommand(cmd)
 	}
 	const maxChunkSize = 216
-	data := cmd.Data
-	for len(data) > maxChunkSize {
+	offset := 0
+	for len(cmd.Data)-offset > maxChunkSize {
 		chunk := &iso7816.Command{
 			Cla:  0x10,
 			Ins:  cmd.Ins,
 			P1:   cmd.P1,
 			P2:   cmd.P2,
-			Data: data[:maxChunkSize],
+			Data: cmd.Data[offset : offset+maxChunkSize],
 			Le:   -1,
 		}
 		resp, err := c.sendCommand(chunk)
 		if err != nil {
-			return nil, err
+			return nil, c.commandChainError(err, offset != 0)
 		}
 		if err := resp.Err(); err != nil {
 			return nil, err
 		}
-		data = data[maxChunkSize:]
+		offset += maxChunkSize
 	}
 	final := &iso7816.Command{
 		Cla:  cmd.Cla,
 		Ins:  cmd.Ins,
 		P1:   cmd.P1,
 		P2:   cmd.P2,
-		Data: data,
+		Data: cmd.Data[offset:],
 		Le:   cmd.Le,
 	}
-	return c.sendCommand(final)
+	resp, err := c.sendCommand(final)
+	return resp, c.commandChainError(err, true)
 }
 
 // Execute sends an arbitrary ISO 7816 command through the client transport.
+// An error matches iso7816.ErrNotTransmitted only when the first exchange
+// was rejected before transmission.
 // To send a chain of commands on a shared connection, use Execute on the
 // scoped client supplied by WithTransaction.
 func (c *Client) Execute(cmd *iso7816.Command) (*iso7816.Response, error) {
@@ -425,6 +428,20 @@ func (c *Client) sendCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
 	return resp, err
 }
 
+// Allow responses split into many small chunks while bounding a repeated
+// continuation status from a faulty card.
+const maxResponseContinuations = 1024
+
+var errTooManyResponseContinuations = errors.New("piv: too many GET RESPONSE continuations")
+
+func getResponseCommand(resp *iso7816.Response) *iso7816.Command {
+	le := int(resp.SW2)
+	if le == 0 {
+		le = 256
+	}
+	return &iso7816.Command{Ins: 0xC0, Le: le}
+}
+
 func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Response, uint16, error) {
 	release, err := c.acquireExchange()
 	if err != nil {
@@ -433,6 +450,9 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 	defer release()
 	raw, err := c.card.Transmit(cmd.Bytes())
 	if err != nil {
+		if len(raw) > 0 {
+			err = withoutNotTransmitted(err)
+		}
 		return nil, 0, err
 	}
 	resp, err := iso7816.ParseResponse(raw)
@@ -444,21 +464,13 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 	// Handle response chaining: SW1=0x61 means more data is available.
 	// Send GET RESPONSE (INS=0xC0) to retrieve remaining chunks.
 	data := resp.Data
-	for resp.HasMoreData() {
-		le := int(resp.SW2)
-		if le == 0 {
-			le = 256
+	for continuations := 0; resp.HasMoreData(); continuations++ {
+		if continuations == maxResponseContinuations {
+			return nil, initialStatus, errTooManyResponseContinuations
 		}
-		getResp := &iso7816.Command{
-			Cla: 0x00,
-			Ins: 0xC0, // GET RESPONSE
-			P1:  0x00,
-			P2:  0x00,
-			Le:  le,
-		}
-		raw, err = c.card.Transmit(getResp.Bytes())
+		raw, err = c.card.Transmit(getResponseCommand(resp).Bytes())
 		if err != nil {
-			return nil, initialStatus, err
+			return nil, initialStatus, withoutNotTransmitted(err)
 		}
 		resp, err = iso7816.ParseResponse(raw)
 		if err != nil {
