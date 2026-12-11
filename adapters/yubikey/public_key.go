@@ -9,6 +9,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -119,14 +120,26 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	// Invalidate old public evidence before normal key replacement. Any
 	// retained replacement marker is cleared after the new key is confirmed.
 	if standaloneData != nil {
-		if err := slotStep(session.Client, operation.Prepare, "qualify and clear public storage", slot, storage.tag).PutData(storage.tag, standaloneData); err != nil {
+		// With no native metadata, the final public key write replaces an
+		// owned standalone record. Otherwise the clear may be its last write.
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
+			Role: operation.Prepare, Stage: "qualify and clear public storage",
+			Slot: byte(slot), Object: storage.tag, Required: owned && storage.checkMetadata,
+		})
+		if err := clear.PutData(storage.tag, standaloneData); err != nil {
 			if owned || !legacyStorage(session.Client, err) {
 				return storage, mutationError(slot, action, "qualify and clear public storage", false, err)
 			}
 			storage.tag = 0
 		}
 	}
-	if err := certificateObjectStep(session.Client, operation.Prepare, "clear previous certificate", slot).DeleteCertificate(slot); err != nil {
+	certTag, _ := piv.ObjectIDForSlot(slot) // The caller has already validated the slot.
+	// Unconditional legacy storage writes the new public key to this tag.
+	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{
+		Role: operation.Prepare, Stage: "clear previous certificate",
+		Slot: byte(slot), Object: certTag, Required: storage.tag != 0 || storage.checkMetadata,
+	})
+	if err := clearCert.DeleteCertificate(slot); err != nil {
 		return storage, mutationError(slot, action, "clear previous certificate", false, err)
 	}
 	return storage, nil
@@ -169,7 +182,11 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 		if tag == 0 {
 			tag, _ = piv.ObjectIDForSlot(slot)
 		}
-		return storePublicKey(slotStep(client, operation.Prepare, "persist public key", slot, tag), s.tag, slot, algorithm, key)
+		write := operationbridge.WithOperationStep(client, operation.Step{
+			Role: operation.Prepare, Stage: "persist public key",
+			Slot: byte(slot), Object: tag, Required: true,
+		})
+		return storePublicKey(write, s.tag, slot, algorithm, key)
 	}
 	data, err := piv.EncodePublicKeyObject(algorithm, key)
 	if err != nil {

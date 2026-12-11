@@ -181,11 +181,20 @@ func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algor
 	// even if the new metadata is unavailable or does not match.
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "clearing previous public records for %s", slot)
 	if owned || marked {
-		if err := slotStep(session.Client, operation.Prepare, "clear previous public key", slot, tag).PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
+			Role: operation.Prepare, Stage: "clear previous public key",
+			Slot: byte(slot), Object: tag, Required: true,
+		})
+		if err := clear.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 			return mutationError(slot, action, "clear previous public key", true, err)
 		}
 	}
-	if err := certificateObjectStep(session.Client, operation.Prepare, "clear previous certificate", slot).DeleteCertificate(slot); err != nil {
+	certTag, _ := piv.ObjectIDForSlot(slot) // The caller has already validated the slot.
+	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{
+		Role: operation.Prepare, Stage: "clear previous certificate",
+		Slot: byte(slot), Object: certTag, Required: true,
+	})
+	if err := clearCert.DeleteCertificate(slot); err != nil {
 		return mutationError(slot, action, "clear previous certificate", true, err)
 	}
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "verifying imported ML-DSA public key for %s", slot)

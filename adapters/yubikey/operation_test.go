@@ -3,6 +3,7 @@ package yubikey
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -344,6 +345,76 @@ func TestYubiKeyCertificateOutcomeRequiresCompanionWriteProof(t *testing.T) {
 		if !errors.Is(err, endFailure) || !changed || len(outcome.CertificateWrites) != 1 ||
 			len(storage.writes) != 2 || storage.TransmittedCommands[len(storage.TransmittedCommands)-1][1] != 0xDB {
 			t.Fatalf("outcome=%+v, changed=%t, writes=%X", outcome, changed, storage.writes)
+		}
+	}
+}
+
+func TestYubiKeyKeyOutcomeRequiresCompanionWriteProof(t *testing.T) {
+	const slot = piv.SlotSignature
+	standardTag, _ := piv.ObjectIDForSlot(slot)
+	standaloneTag, _ := PublicKeyObjectID(slot)
+	der := mustCreateYubiKeyTestCertificate(t)
+	previousCert := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, der))
+	standalone, err := piv.EncodeRecoveredPublicKeyObject(piv.AlgECCP256, &fixedScalarP256Key().PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endFailure := errors.New("test End failed")
+	for _, operationID := range []string{piv.OperationGenerateKey, piv.OperationImportKey} {
+		for _, tc := range []struct {
+			name        string
+			legacy      bool
+			opaqueWrite int
+			want        piv.Outcome
+		}{
+			{name: "all writes confirmed", want: piv.Applied},
+			{name: "standalone clear unconfirmed", opaqueWrite: 1, want: piv.Unknown},
+			{name: "certificate clear unconfirmed", opaqueWrite: 2, want: piv.Unknown},
+			{name: "legacy certificate clear superseded", legacy: true, opaqueWrite: 1, want: piv.Applied},
+			{name: "legacy public key write unconfirmed", legacy: true, opaqueWrite: 2, want: piv.Unknown},
+		} {
+			t.Run(operationID+"/"+tc.name, func(t *testing.T) {
+				generate := operationID == piv.OperationGenerateKey
+				point := yubiKeyTestPoint(t)
+				storage := newCertificateStorage(t, previousCert, standalone)
+				wantWrites := []uint{standaloneTag, standardTag}
+				if tc.legacy {
+					storage.readError[standaloneTag] = iso7816.SwWrongData
+					storage.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+					storage.SetSuccessResponse(0xFD, []byte{4, 3, 7})
+					wantWrites = []uint{standardTag, standardTag}
+				} else {
+					storage.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, generate, point))
+				}
+				storage.SetSuccessResponse(0x47, iso7816.EncodeTLV(0x7F49, iso7816.EncodeTLV(0x86, point)))
+				storage.SetSuccessResponse(InsImportKey, nil)
+				enqueueManagementAuth(storage.Card)
+
+				direct := true
+				card := &outcomeTestCard{
+					Card: storage.Card, endErr: endFailure, direct: func() bool { return direct },
+					transmitBefore: func(command []byte) error {
+						direct = command[1] != 0xDB || len(storage.writes)+1 != tc.opaqueWrite
+						return nil
+					},
+				}
+				session := newYubiKeyPolicySession(storage.Card)
+				session.Client = piv.NewClient(card)
+				adapter := NewAdapter()
+				var err error
+				if generate {
+					_, err = adapter.GenerateKey(session, slot, piv.AlgECCP256, 0, 0)
+				} else {
+					err = adapter.ImportKey(session, slot, piv.AlgECCP256, fixedScalarP256Key(), 0, 0)
+				}
+
+				requireYubiKeyOutcome(t, err, operationID, "end", tc.want)
+				var end *piv.TransactionEndError
+				if !errors.Is(err, endFailure) || !errors.As(err, &end) || !end.CallbackSucceeded ||
+					!slices.Equal(storage.writes, wantWrites) {
+					t.Fatalf("writes=%X, want %X after successful callback, err=%v", storage.writes, wantWrites, err)
+				}
+			})
 		}
 	}
 }
