@@ -106,6 +106,7 @@ func TestDeviceInfoModelAndSigningSources(t *testing.T) {
 		{"4 FIPS", "YubiKey FIPS (4 Series)", []byte{5, 3, 4, 4, 5}, 0x81, false, false},
 		{"5A", "YubiKey 5A", []byte{5, 3, 5, 7, 0}, 1, false, false},
 		{"5C NFC FIPS", "YubiKey 5C NFC FIPS", []byte{5, 3, 5, 7, 4}, 0x83, true, true},
+		{"unknown firmware family", "", []byte{5, 3, 7, 0, 0}, 3, true, true},
 		{"unknown form", "", []byte{5, 3, 5, 7, 4}, 7, false, false},
 		{"security key", "", []byte{5, 3, 5, 7, 4}, 0x43, true, false},
 		{"preview", "YubiKey 5C NFC - Enhanced PIN", []byte{0x19, 12, 1, 3, 6, 0, 0, 2, 1, 0, 3, 2, 0, 8}, 3, true, true},
@@ -222,5 +223,13 @@ func TestPIVFIPSMaskUsesLowByteAndPreservesUnknownIdentity(t *testing.T) {
 				t.Fatalf("FIPS identity=%t error=%v, want %t unknown=%t", fips, err, tc.wantFIPS, tc.unknown)
 			}
 		})
+	}
+}
+
+func TestDeviceInfoReportsNFCTransportWithEmptyCapabilityMask(t *testing.T) {
+	page := []byte{1, 1, 0x10, 4, 1, 3, 5, 3, 5, 7, 4, 0x0D, 1, 0}
+	info, err := ParseDeviceInfo([][]byte{page}, nil)
+	if err != nil || !info.HasNFCSupported || info.NFCSupported != 0 || info.Model() != "YubiKey 5C NFC" {
+		t.Fatalf("info = %+v, err = %v", info, err)
 	}
 }

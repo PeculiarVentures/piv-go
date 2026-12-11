@@ -81,10 +81,11 @@ func (c *Client) SelectForTransaction() error {
 	return c.Select()
 }
 
-// SecureMessagingActive reports whether this client uses an open secure
-// channel, including one opened through another client in the same scoped
-// transaction. Query it while holding the transaction when deciding whether
-// to switch applets.
+// SecureMessagingActive reports whether a secure channel is active on this
+// client or within its transaction scope. Query it within the transaction
+// before switching applets. A client on the original transport continues
+// to send plain APDUs even if this method reports an active channel. Send
+// protected commands through the client returned by OpenSecureMessaging.
 func (c *Client) SecureMessagingActive() (bool, error) {
 	release, err := c.acquireExchange()
 	if err != nil {

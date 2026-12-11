@@ -39,9 +39,11 @@ func (d DeviceInfo) modelName() string {
 			return "YubiKey FIPS (4 Series)"
 		}
 		return "YubiKey 4"
-	case major < 5 || major == 5 && (minor == 0 || minor == 2 && patch < 3 || minor == 5 && patch < 2):
+	case major < 5 || major > 6 || major == 5 && (minor == 0 || minor == 2 && patch < 3 || minor == 5 && patch < 2):
 		return ""
 	}
+	// Yubikit identifies the NFC transport by presence of the supported
+	// capabilities tag, independently of the application's capability mask.
 	shape := d.FormFactor & 0x0F
 	var name string
 	switch shape {

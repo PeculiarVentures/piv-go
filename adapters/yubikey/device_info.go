@@ -21,10 +21,12 @@ var ErrDeviceInfoUnavailable = errors.New("yubikey: device information unavailab
 
 // ReadDeviceInfo reads Management device information from a live connection
 // with PIV already selected. It reserves the connection for the entire read
-// and restore. The qualified path is ordinary YubiKey 4 firmware/PIV 4.2.8
-// over USB CCID on basic channel 0, with a direct GET VERSION response of
+// and restore. The switch requires a direct PIV GET VERSION response of
 // 04 02 08 and status 9000. Open Secure Messaging and other versions return
-// ErrDeviceInfoUnavailable before any applet selection.
+// ErrDeviceInfoUnavailable before any applet selection. This gate was
+// tested on an ordinary YubiKey 4 with physical firmware and PIV version
+// 4.2.8 over USB CCID on basic channel 0. The gate observes the applet
+// response alone. DeviceInfo reports hardware facts from Management.
 //
 // A Management SELECT attempt is followed by a PIV SELECT before End. The
 // switch can clear existing PIN and management-key authentication, even on
