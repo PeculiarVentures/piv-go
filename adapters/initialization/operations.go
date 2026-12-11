@@ -1,9 +1,11 @@
 package initialization
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 // DescribeInitialization resolves the adapter for the session and returns its
@@ -72,7 +74,14 @@ func InitializeTokenWithRuntime(runtime *adapters.Runtime, params adapters.Initi
 	}
 
 	runtime.Session.Observe(adapters.LogLevelInfo, runtime.Adapter, "initialize-token", "starting adapter initialization flow")
-	return initAdapter.InitializeToken(runtime.Session, params)
+	result, err := initAdapter.InitializeToken(runtime.Session, params)
+	// Initialization has no complete mutation contract. A child primitive's
+	// outcome cannot describe the earlier initialization steps.
+	var outcome *piv.OperationError
+	if errors.As(err, &outcome) && (outcome == nil || outcome.Operation != "initialize-token" || outcome.Outcome != piv.Unknown) {
+		err = &piv.OperationError{Operation: "initialize-token", Stage: "adapter", Outcome: piv.Unknown, Err: err}
+	}
+	return result, err
 }
 
 func requireRuntime(runtime *adapters.Runtime) error {
