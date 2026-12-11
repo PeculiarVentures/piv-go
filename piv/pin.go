@@ -72,34 +72,33 @@ type PINStatus struct {
 
 // PINStatus sends an empty VERIFY in the current applet to read the state of
 // the specified reference without presenting a value. It supplies no factory
-// observation.
+// observation. CommandResponseStatus identifies a direct VERIFY failure.
 func (c *Client) PINStatus(pinType PINType) (PINStatus, error) {
 	status := PINStatus{Type: pinType, RetriesLeft: -1, MaxRetries: -1}
 
-	resp, err := c.sendCommand(verifyPINStatusCommand(pinType))
+	resp, directStatus, err := c.sendCommandWithInitialStatus(verifyPINStatusCommand(pinType))
 	if err != nil {
-		return status, fmt.Errorf("piv: read pin status: %w", err)
+		return status, fmt.Errorf("piv: read pin status: %w", &commandExecutionError{err: err})
 	}
 
-	sw := resp.StatusWord()
-	if sw == iso7816.SwSuccess {
+	if resp.IsSuccess() {
 		status.Verified = true
 		return status, nil
 	}
-	if retries, ok := iso7816.IsPINRetryStatus(sw); ok {
+	if directStatus>>8 == 0x61 {
+		directStatus = 0
+	}
+	if retries, ok := iso7816.IsPINRetryStatus(directStatus); ok {
 		status.RetriesLeft = retries
 		status.Blocked = retries == 0
 		return status, nil
 	}
-	if sw == iso7816.SwAuthBlocked {
+	if directStatus == iso7816.SwAuthBlocked {
 		status.Blocked = true
 		status.RetriesLeft = 0
 		return status, nil
 	}
-	if err := resp.Err(); err != nil {
-		return status, fmt.Errorf("piv: read pin status: %w", err)
-	}
-	return status, nil
+	return status, fmt.Errorf("piv: read pin status: %w", &commandExecutionError{status: directStatus, err: resp.Err()})
 }
 
 // VerifyPINWithType verifies a PIN of the specified type.

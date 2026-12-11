@@ -2,6 +2,7 @@ package safenet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -71,14 +72,14 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 
 // ManagementKeyStatus selects PIV on channel 0 and reads the SafeNet management
 // key retry counter from the proprietary admin object on channel 1. Reselecting
-// PIV may clear existing PIV authentication. A 6881 response triggers selection
+// PIV may clear existing PIV authentication. A direct 6881 triggers selection
 // of the admin applet on channel 1 and a retry. These selections can persist
 // if a subsequent read fails. The method supplies no factory or algorithm observation.
 func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.ManagementKeyStatus, error) {
 	if err := session.Client.Select(); err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: select PIV application: %w", err)
 	}
-	data, err := getCredentialMetadata(session.Client, 0xFF840B)
+	data, _, err := getCredentialMetadata(session.Client, 0xFF840B)
 	if err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: read management key status: %w", err)
 	}
@@ -158,22 +159,29 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte) error {
 	return nil
 }
 
-func getCredentialMetadata(client *piv.Client, tag uint) ([]byte, error) {
+// getCredentialMetadata reports a direct metadata status only if the
+// transaction reached the read and finished without an End error.
+func getCredentialMetadata(client *piv.Client, tag uint) ([]byte, uint16, error) {
 	var data []byte
+	var status uint16
 	// Keep the selection and retry together so another PC/SC client cannot change the applet between them.
 	err := client.WithTransaction(context.Background(), func(scoped *piv.Client) error {
 		var err error
 		data, err = getMetadata(scoped, tag)
-		if !iso7816.IsStatus(err, iso7816.SwLogicalChannelNotSupported) {
-			return err
+		if sw, ok := piv.CommandResponseStatus(err); ok && sw == iso7816.SwLogicalChannelNotSupported {
+			if err := selectAdminApplet(scoped); err != nil {
+				return err
+			}
+			data, err = getMetadata(scoped, tag)
 		}
-		if err := selectAdminApplet(scoped); err != nil {
-			return err
-		}
-		data, err = getMetadata(scoped, tag)
+		status, _ = piv.CommandResponseStatus(err)
 		return err
 	})
-	return data, err
+	var end *piv.TransactionEndError
+	if errors.As(err, &end) {
+		status = 0
+	}
+	return data, status, err
 }
 
 func getMetadata(client *piv.Client, tag uint) ([]byte, error) {
@@ -185,18 +193,15 @@ func getMetadata(client *piv.Client, tag uint) ([]byte, error) {
 		Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)),
 		Le:   256,
 	}
-	resp, err := client.Execute(cmd)
+	resp, err := client.ExecuteChecked(cmd)
 	if err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
 		return nil, err
 	}
 	return resp.Data, nil
 }
 
 func parseSafeNetManagementKeyStatus(data []byte) (adapters.ManagementKeyStatus, error) {
-	tlvs, err := iso7816.ParseAllTLV(data)
+	tlvs, err := parseCredentialMetadata(data)
 	if err != nil {
 		return adapters.ManagementKeyStatus{}, err
 	}
@@ -209,6 +214,23 @@ func parseSafeNetManagementKeyStatus(data []byte) (adapters.ManagementKeyStatus,
 		status.Blocked = status.RetriesLeft == 0
 	}
 	return status, nil
+}
+
+func parseCredentialMetadata(data []byte) ([]*iso7816.TLV, error) {
+	tlvs, err := iso7816.ParseAllTLV(data)
+	if err != nil {
+		return nil, err
+	}
+	// Retry counters can be in the E2 template. Distinguish an unreadable
+	// template from valid metadata that does not report a retry counter.
+	for _, tlv := range tlvs {
+		if tlv.Tag == 0xE2 {
+			if _, err := iso7816.ParseAllTLV(tlv.Value); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return tlvs, nil
 }
 
 func bytesToInt(value []byte) uint64 {

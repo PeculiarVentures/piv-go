@@ -226,7 +226,7 @@ func (e *commandExecutionError) Error() string { return e.err.Error() }
 func (e *commandExecutionError) Unwrap() error { return e.err }
 
 // CommandResponseStatus returns the status that directly rejected a command
-// executed through ExecuteChecked, including when the error is wrapped.
+// executed through ExecuteChecked or PINStatus, including when the error is wrapped.
 func CommandResponseStatus(err error) (uint16, bool) {
 	var commandErr *commandExecutionError
 	if errors.As(err, &commandErr) && commandErr.status != 0 {

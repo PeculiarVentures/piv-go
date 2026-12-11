@@ -25,6 +25,7 @@ func (c *cli) newInfoCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "info",
 		Short: "Show a summary of the selected token",
+		Long:  "Show a summary of the selected token. The credentials section can include a factory PIN observation.\n\n" + factoryPINHelp,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {

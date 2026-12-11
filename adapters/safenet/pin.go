@@ -1,7 +1,7 @@
 package safenet
 
 import (
-	"errors"
+	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -10,21 +10,18 @@ import (
 
 // PINStatus reads PIN/PUK retry status from the SafeNet credential metadata
 // objects FF8180/FF8181. Tag 9A is the configured limit and 9B is the remaining count.
-// A 6881 response triggers selection of the admin applet on logical channel 1
-// and a retry. The fallback empty VERIFY uses the current PIV selection on
-// channel 0. The method presents no credential and supplies no factory observation.
+// A direct 6881 triggers selection of the admin applet on logical channel 1
+// and a retry. If metadata is unavailable or omits the remaining counter,
+// an empty VERIFY uses the current PIV selection on channel 0. The method
+// presents no credential and supplies no factory observation.
 func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (adapters.PINStatus, error) {
 	if err := requireSessionClient(session); err != nil {
 		return adapters.PINStatus{}, err
 	}
 
 	status, ok, err := a.safeNetPINStatus(session, pinType)
-	if err == nil && ok {
-		return status, nil
-	}
-	var endError *piv.TransactionEndError
-	if errors.As(err, &endError) {
-		return adapters.PINStatus{}, err
+	if err != nil || ok {
+		return status, err
 	}
 	return session.Client.PINStatus(pinType)
 }
@@ -43,19 +40,26 @@ func (a *Adapter) safeNetPINStatus(session *adapters.Session, pinType piv.PINTyp
 	default:
 		return adapters.PINStatus{}, false, nil
 	}
-	data, err := getCredentialMetadata(session.Client, tag)
+	data, sw, err := getCredentialMetadata(session.Client, tag)
 	if err != nil {
+		switch sw {
+		case iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound, iso7816.SwInsNotSupported, iso7816.SwClaNotSupported:
+			return adapters.PINStatus{}, false, nil
+		}
 		return adapters.PINStatus{}, false, err
 	}
 
-	tlvs, err := iso7816.ParseAllTLV(data)
+	tlvs, err := parseCredentialMetadata(data)
 	if err != nil {
 		return adapters.PINStatus{}, false, err
 	}
 
 	remaining := findRecursiveTLV(tlvs, 0x9B)
-	if remaining == nil || len(remaining.Value) != 1 {
+	if remaining == nil {
 		return adapters.PINStatus{}, false, nil
+	}
+	if len(remaining.Value) != 1 {
+		return adapters.PINStatus{}, false, fmt.Errorf("safenet: credential retry counter 9B has length %d, want 1", len(remaining.Value))
 	}
 	maximum := adapters.UnknownRetries
 	if limit := findRecursiveTLV(tlvs, 0x9A); limit != nil && len(limit.Value) == 1 {

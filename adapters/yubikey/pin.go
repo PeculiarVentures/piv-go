@@ -11,7 +11,8 @@ import (
 // PINStatus reads retry counters and the factory flag with one GET METADATA in
 // the selected PIV applet. It neither selects an applet nor presents a secret.
 // If the card directly rejects GET METADATA as unsupported, an empty VERIFY
-// reads the reference status. For PUK, 6A80 and 6A88 report unknown retries.
+// reads the reference status. For PUK, a direct VERIFY status of 6A80 or 6A88
+// reports unknown retries.
 //
 // DefaultState reflects the value reported by the card in tag 05, where a
 // single byte 00 means changed and 01 means factory. Using the PIN flag for
@@ -46,7 +47,7 @@ func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (ada
 	session.Observe(adapters.LogLevelDebug, a, "read-pin-status", "falling back to standard PIV PIN status for %v", pinType)
 	status, err := session.Client.PINStatus(pinType)
 	if err != nil && pinType == piv.PINTypePUK {
-		if iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) || iso7816.IsStatus(err, iso7816.SwWrongData) {
+		if sw, direct := piv.CommandResponseStatus(err); direct && (sw == iso7816.SwReferencedDataNotFound || sw == iso7816.SwWrongData) {
 			session.Observe(adapters.LogLevelInfo, a, "read-pin-status", "PUK metadata unavailable, reporting unknown retry count")
 			// The standard read already initialized both counters as unknown.
 			err = nil

@@ -2,7 +2,10 @@ package safenet
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -59,7 +62,9 @@ func TestSafeNetAdapterPINStatusFallsBackToVerify(t *testing.T) {
 		sw   uint16
 	}{
 		{name: "metadata unavailable", sw: uint16(iso7816.SwFileNotFound)},
-		{name: "malformed metadata", data: []byte{0x9B, 0x01}, sw: uint16(iso7816.SwSuccess)},
+		{name: "metadata reference unavailable", sw: iso7816.SwReferencedDataNotFound},
+		{name: "metadata instruction unsupported", sw: iso7816.SwInsNotSupported},
+		{name: "metadata class unsupported", sw: iso7816.SwClaNotSupported},
 		{name: "missing remaining counter", data: []byte{0x9A, 0x01, 0x05}, sw: uint16(iso7816.SwSuccess)},
 	}
 	for _, pinType := range []piv.PINType{piv.PINTypeCard, piv.PINTypePUK} {
@@ -89,6 +94,55 @@ func TestSafeNetAdapterPINStatusFallsBackToVerify(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSafeNetCredentialStatusPreservesReadFailures(t *testing.T) {
+	transport := errors.New("metadata transport unavailable")
+	transportWithStatus := fmt.Errorf("metadata transport: %w", iso7816.StatusError(iso7816.SwLogicalChannelNotSupported))
+	for _, tc := range []struct {
+		name       string
+		metadata   []byte
+		followup   []byte
+		failure    error
+		wantError  string
+		wantStatus uint16
+	}{
+		{name: "transport with channel status", failure: transportWithStatus},
+		{name: "transport", failure: transport},
+		{name: "canceled", failure: context.Canceled},
+		{name: "short response", metadata: []byte{0x90}, wantError: "iso7816: response too short (1 bytes)"},
+		{name: "malformed metadata", metadata: []byte{0x9B, 0x01, 0x90, 0x00}, wantError: "iso7816: TLV value exceeds data (need 1, have 0)"},
+		{name: "malformed metadata template", metadata: []byte{0xE2, 0x02, 0x9B, 0x01, 0x90, 0x00}, wantError: "iso7816: TLV value exceeds data (need 1, have 0)"},
+		{name: "invalid counter", metadata: []byte{0x9B, 0x00, 0x90, 0x00}, wantError: "safenet: credential retry counter 9B has length 0, want 1"},
+		{name: "unrecognized status", metadata: []byte{0x6F, 0x00}, wantStatus: 0x6F00},
+		{name: "continued channel status", metadata: []byte{0x61, 0x01}, followup: []byte{0x68, 0x81}, wantStatus: 0x6881},
+		{name: "continued unavailable", metadata: []byte{0x61, 0x01}, followup: []byte{0x6A, 0x82}, wantStatus: 0x6A82},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.RegisterINSHandler(0xCB, func(*emulator.Card, []byte) ([]byte, error) { return tc.metadata, tc.failure })
+			card.RegisterINSHandler(0xC0, func(*emulator.Card, []byte) ([]byte, error) { return tc.followup, nil })
+			card.SetResponse(0x20, nil, 0x63C2)
+			card.SetSuccessResponse(0xA4, nil)
+
+			session := adapters.NewSession(piv.NewClient(card))
+			_, err := adapteradmin.ReadPINStatus(adapters.NewRuntime(session, NewAdapter()), piv.PINTypeCard)
+			if err == nil || tc.failure != nil && !errors.Is(err, tc.failure) || tc.wantError != "" && err.Error() != tc.wantError || tc.wantStatus != 0 && !iso7816.IsStatus(err, tc.wantStatus) {
+				t.Fatalf("PINStatus error = %v, want %v %q %04X", err, tc.failure, tc.wantError, tc.wantStatus)
+			}
+			want := []byte{0xCB}
+			if tc.followup != nil {
+				want = append(want, 0xC0)
+			}
+			var instructions []byte
+			for _, command := range card.TransmittedCommands {
+				instructions = append(instructions, command[1])
+			}
+			if !slices.Equal(instructions, want) {
+				t.Fatalf("instructions = %X, want %X", instructions, want)
+			}
+		})
 	}
 }
 
