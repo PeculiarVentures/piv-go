@@ -231,3 +231,84 @@ func TestYubiKeyKeyDeletionNoOpWithEndFailure(t *testing.T) {
 	}
 	requireNoKeyMutation(t, mock)
 }
+
+func TestYubiKeyCredentialRefusalRequiresExactVersionAndDirectStatus(t *testing.T) {
+	for _, method := range []struct {
+		id     string
+		header [4]byte
+		change func(*adapters.Runtime, string, string) error
+	}{
+		{piv.OperationChangePIN, [4]byte{0, 0x24, 0, 0x80}, admin.ChangePIN},
+		{piv.OperationChangePUK, [4]byte{0, 0x24, 0, 0x81}, admin.ChangePUK},
+		{piv.OperationUnblockPIN, [4]byte{0, 0x2C, 0, 0x80}, admin.UnblockPIN},
+	} {
+		for _, tc := range []struct {
+			name       string
+			writeSW    uint16
+			version    []byte
+			versionSW  uint16
+			want       piv.Outcome
+			ins        []byte
+			credential bool
+		}{
+			{name: "qualified", writeSW: 0x63C2, version: []byte{4, 2, 8}, versionSW: 0x9000, want: piv.Refused, ins: []byte{method.header[1], 0xFD}, credential: true},
+			{name: "same reader other version", writeSW: 0x63C2, version: []byte{5, 4, 3}, versionSW: 0x9000, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
+			{name: "extra version byte", writeSW: 0x63C2, version: []byte{4, 2, 8, 0}, versionSW: 0x9000, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
+			{name: "version continuation", writeSW: 0x63C2, version: []byte{4, 2, 8}, versionSW: 0x6101, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
+			{name: "status continuation", writeSW: 0x6101, version: []byte{4, 2, 8}, versionSW: 0x9000, want: piv.Unknown, ins: []byte{method.header[1], 0xC0}},
+			{name: "other retry count", writeSW: 0x63C1, want: piv.Unknown, ins: []byte{method.header[1]}, credential: true},
+			{name: "blocked", writeSW: 0x6983, want: piv.Unknown, ins: []byte{method.header[1]}, credential: true},
+			{name: "success", writeSW: 0x9000, ins: []byte{method.header[1]}},
+		} {
+			t.Run(method.id+"/"+tc.name, func(t *testing.T) {
+				mock := emulator.NewCard()
+				mock.SetResponse(method.header[1], nil, tc.writeSW)
+				mock.SetResponse(0xFD, tc.version, tc.versionSW)
+				mock.SetResponse(0xC0, nil, 0x63C2)
+				session := newYubiKeyPolicySession(mock)
+				session.ReaderName = "YubiKey 4 (4.2.8)"
+				session.Client = piv.NewClient(&outcomeTestCard{Card: mock, transmitBefore: func(cmd []byte) error {
+					if !mock.InTransaction || cmd[1] == 0xA4 {
+						t.Fatalf("qualification must use the already selected PIV transaction: %X", cmd[:4])
+					}
+					if cmd[1] == method.header[1] && !bytes.Equal(cmd[:4], method.header[:]) {
+						t.Fatalf("unexpected credential header: %X", cmd[:4])
+					}
+					return nil
+				}})
+				err := method.change(adapters.NewRuntime(session, NewAdapter()), "11223344", "55667788")
+				if tc.writeSW == 0x9000 {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					requireYubiKeyOutcome(t, err, method.id, "write", tc.want)
+				}
+				var credential *piv.CredentialRejectedError
+				if errors.As(err, &credential) != tc.credential {
+					t.Fatalf("credential classification changed: %v", err)
+				}
+				var ins []byte
+				for _, cmd := range mock.TransmittedCommands {
+					ins = append(ins, cmd[1])
+				}
+				if !bytes.Equal(ins, tc.ins) || mock.InTransaction {
+					t.Fatalf("APDUs %X, want %X and completed transaction", ins, tc.ins)
+				}
+			})
+		}
+	}
+}
+
+func TestYubiKeyCredentialTransportStatusDoesNotTriggerQualification(t *testing.T) {
+	mock := emulator.NewCard()
+	mock.RegisterINSHandler(0x24, func(*emulator.Card, []byte) ([]byte, error) {
+		return nil, iso7816.StatusError(0x63C2)
+	})
+	mock.SetSuccessResponse(0xFD, []byte{4, 2, 8})
+	err := NewAdapter().ChangePIN(newYubiKeyPolicySession(mock), "112233", "445566")
+	requireYubiKeyOutcome(t, err, piv.OperationChangePIN, "write", piv.Unknown)
+	if !errors.Is(err, iso7816.StatusError(0x63C2)) || findCommand(mock, 0xFD) != nil {
+		t.Fatalf("transport failure was used as refusal evidence: %v", err)
+	}
+}
