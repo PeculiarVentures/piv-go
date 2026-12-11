@@ -52,8 +52,9 @@ type cardHandle interface {
 	Disconnect(scard.Disposition) error
 }
 
-// Transmit sends the given APDU command to the card and returns the native
-// result. ErrCardRetired means the command was rejected before it was sent.
+// Transmit sends an APDU command to the card and returns the native result.
+// An error matching iso7816.ErrNotTransmitted reports a rejection before the
+// native Transmit call and also matches the original rejection cause.
 func (c *Card) Transmit(command []byte) ([]byte, error) {
 	state := c.state
 	if logger := apduLogger.Load(); logger != nil {
@@ -61,12 +62,12 @@ func (c *Card) Transmit(command []byte) ([]byte, error) {
 		retired := state.retired
 		state.context.mu.Unlock()
 		if retired {
-			return nil, ErrCardRetired
+			return nil, notTransmittedError{ErrCardRetired}
 		}
 		(*logger)("->", command)
 	}
 	if err := state.startOperation(nil, false); err != nil {
-		return nil, err
+		return nil, notTransmittedError{err}
 	}
 	response, err := state.transmitNative(command)
 	if err != nil {

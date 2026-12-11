@@ -231,11 +231,18 @@ func (c *Client) OpenSecureMessaging(opts SecureMessagingOptions) (*Client, erro
 	if !c.InTransaction() {
 		return nil, errors.New("piv: opening a scoped secure channel requires an active transaction")
 	}
+	release, err := c.acquireExchange()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	channel, err := OpenSecureMessaging(c.card, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{card: channel, transaction: c.transaction}, nil
+	secure := *c
+	secure.card = channel
+	return &secure, nil
 }
 
 // OpenSecureMessaging establishes secure messaging with the card, whose PIV

@@ -105,7 +105,8 @@ func TestSecureMessagingClientKeepsTransactionScope(t *testing.T) {
 	tr := loadTranscript(t)
 	card := &replayCard{t: t, tr: tr}
 	ctx := context.Background()
-	client := NewClient(card)
+	var coordinator ConnectionCoordinator
+	client := NewClientWithCoordinator(card, &coordinator)
 	var secure *Client
 	if err := client.WithTransaction(ctx, func(scoped *Client) error {
 		if err := scoped.Select(); err != nil {
@@ -140,20 +141,24 @@ func TestTransactionSelectKeepsPreviouslyOpenedSecureMessaging(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := loadTranscript(t)
 			card := &replayCard{t: t, tr: tr}
-			if err := NewClient(card).Select(); err != nil {
+			ctx := context.Background()
+			var coordinator ConnectionCoordinator
+			if err := NewClientWithCoordinator(card, &coordinator).Select(); err != nil {
 				t.Fatal(err)
 			}
-			channel, err := OpenSecureMessaging(card, tr.options(t))
-			if err != nil {
+			var channel *SecureChannel
+			if err := coordinator.WithExclusive(ctx, func() (err error) {
+				channel, err = OpenSecureMessaging(card, tr.options(t))
+				return err
+			}); err != nil {
 				t.Fatal(err)
 			}
 			var transport Card = channel
 			if tc.logged {
 				transport = WithAPDULogger(transport, NewWriterAPDULogger(nil, nil))
 			}
-			client := NewClient(transport)
-			ctx := context.Background()
-			err = client.WithTransaction(ctx, func(scoped *Client) error {
+			client := NewClientWithCoordinator(transport, &coordinator)
+			err := client.WithTransaction(ctx, func(scoped *Client) error {
 				if err := scoped.SelectForTransaction(); err != nil {
 					return err
 				}
@@ -165,7 +170,7 @@ func TestTransactionSelectKeepsPreviouslyOpenedSecureMessaging(t *testing.T) {
 			if err := client.Select(); err == nil || !strings.Contains(err.Error(), "SELECT ends secure messaging") {
 				t.Fatalf("explicit SELECT behavior changed: %v", err)
 			}
-			if err := channel.Close(); err != nil {
+			if err := coordinator.WithExclusive(ctx, channel.Close); err != nil {
 				t.Fatal(err)
 			}
 			err = client.WithTransaction(ctx, (*Client).SelectForTransaction)

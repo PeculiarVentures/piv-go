@@ -1,23 +1,33 @@
 package piv
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
 // Client provides high-level PIV operations on a smart card.
 type Client struct {
-	card            Card
-	transactionGate chan struct{}
-	transaction     *atomic.Bool
+	card        Card
+	coordinator *ConnectionCoordinator
+	transaction *transactionScope
 }
 
 // NewClient creates a new PIV Client using the provided card transport.
 func NewClient(card Card) *Client {
-	return &Client{card: card, transactionGate: make(chan struct{}, 1)}
+	return NewClientWithCoordinator(card, nil)
+}
+
+// NewClientWithCoordinator creates a client that coordinates access to the
+// card connection with other clients using coordinator. A nil coordinator
+// gives the client its own coordinator, as NewClient does.
+func NewClientWithCoordinator(card Card, coordinator *ConnectionCoordinator) *Client {
+	if coordinator == nil {
+		coordinator = new(ConnectionCoordinator)
+	}
+	return &Client{card: card, coordinator: coordinator}
 }
 
 // Select sends the SELECT command to activate the PIV application on the card.
@@ -410,15 +420,11 @@ func (c *Client) sendCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
 }
 
 func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Response, uint16, error) {
-	if c == nil || c.card == nil {
-		return nil, 0, fmt.Errorf("piv: card transport is required")
+	release, err := c.acquireExchange()
+	if err != nil {
+		return nil, 0, err
 	}
-	if c.transaction == nil {
-		c.transactionGate <- struct{}{}
-		defer func() { <-c.transactionGate }()
-	} else if !c.InTransaction() {
-		return nil, 0, errTransactionEnded
-	}
+	defer release()
 	raw, err := c.card.Transmit(cmd.Bytes())
 	if err != nil {
 		return nil, 0, err
@@ -457,4 +463,22 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 	resp.Data = data
 
 	return resp, initialStatus, nil
+}
+
+// acquireExchange protects one command and its response continuation. A
+// scoped client already owns the connection for the whole transaction.
+func (c *Client) acquireExchange() (func(), error) {
+	if c == nil || c.card == nil {
+		return nil, fmt.Errorf("piv: card transport is required")
+	}
+	if scope := c.transaction; scope != nil {
+		if err := scope.acquireExchange(); err != nil {
+			return nil, err
+		}
+		return scope.exchange.Unlock, nil
+	}
+	if err := c.coordinator.acquire(context.Background()); err != nil {
+		return nil, err
+	}
+	return c.coordinator.release, nil
 }
