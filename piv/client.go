@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -12,9 +13,11 @@ import (
 // ConnectionCoordinator serialize individual exchanges, including GET RESPONSE.
 // Use WithTransaction to reserve that connection for a multi-command sequence.
 type Client struct {
-	card        Card
-	coordinator *ConnectionCoordinator
-	transaction *transactionScope
+	card             Card
+	coordinator      *ConnectionCoordinator
+	transaction      *transactionScope
+	operationTracker *operation.Tracker
+	operationCommand *operation.Command
 }
 
 // NewClient creates a new PIV Client using the provided card transport.
@@ -34,7 +37,7 @@ func NewClientWithCoordinator(card Card, coordinator *ConnectionCoordinator) *Cl
 
 // Select sends the SELECT command to activate the PIV application on the card.
 func (c *Client) Select() error {
-	resp, err := c.sendCommand(selectCommand())
+	resp, err := c.defaultOperationStep(operation.Step{Role: operation.Select}).sendCommand(selectCommand())
 	if err != nil {
 		return fmt.Errorf("piv: select: %w", err)
 	}
@@ -46,7 +49,7 @@ func (c *Client) Select() error {
 
 // GetData retrieves a data object identified by the given tag from the card.
 func (c *Client) GetData(tag uint) ([]byte, error) {
-	resp, err := c.ExecuteChecked(getDataCommand(tag))
+	resp, err := c.defaultOperationStep(operation.Step{Role: operation.Read, Object: tag}).ExecuteChecked(getDataCommand(tag))
 	if err != nil {
 		return nil, fmt.Errorf("piv: get data %X: %w", tag, err)
 	}
@@ -123,6 +126,7 @@ func (c *Client) Sign(alg byte, slot Slot, data []byte, hashMode RSASignHashMode
 		}
 		data = padded
 	}
+	c = c.defaultOperationStep(operation.Step{Role: operation.Present, Slot: byte(slot)})
 	authCmd := generalAuthenticateCommand(alg, slot, data)
 	var (
 		resp *iso7816.Response
@@ -227,14 +231,17 @@ func (c *Client) ExecuteSingle(cmd *iso7816.Command) (*iso7816.Response, error) 
 		return nil, err
 	}
 	defer release()
-	return c.transmitCommand(cmd)
+	return c.transmitCommand(cmd, c.observeOperationCommand(), false)
 }
 
 // ExecuteChecked executes a command and checks the returned status. On
 // failure, CommandResponseStatus identifies a status returned by the command
 // itself, independently of transport errors and failed response continuation.
 func (c *Client) ExecuteChecked(cmd *iso7816.Command) (*iso7816.Response, error) {
-	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
+	return checkedCommandResponse(c.sendCommandWithInitialStatus(cmd))
+}
+
+func checkedCommandResponse(resp *iso7816.Response, initialStatus uint16, err error) (*iso7816.Response, error) {
 	if err != nil {
 		return nil, &commandExecutionError{err: err}
 	}
@@ -351,7 +358,7 @@ func (c *Client) CalculateSecret(slot Slot, peerPublicKey []byte) ([]byte, error
 		Data: iso7816.EncodeTLV(0x7C, inner),
 		Le:   256,
 	}
-	resp, err := c.sendCommand(cmd)
+	resp, err := c.defaultOperationStep(operation.Step{Role: operation.Present, Slot: byte(slot)}).sendCommand(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("piv: ECDH with slot %s: %w", slot, err)
 	}
@@ -405,7 +412,7 @@ func (c *Client) Decapsulate(algorithm byte, slot Slot, ciphertext []byte) ([]by
 		Data: iso7816.EncodeTLV(0x7C, inner),
 		Le:   256,
 	}
-	resp, err := c.sendCommand(cmd)
+	resp, err := c.defaultOperationStep(operation.Step{Role: operation.Present, Slot: byte(slot)}).sendCommand(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("piv: decapsulate with slot %s: %w", slot, err)
 	}
@@ -459,7 +466,14 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 		return nil, 0, err
 	}
 	defer release()
-	resp, err := c.transmitCommand(cmd)
+	return c.exchangeWithInitialStatus(cmd)
+}
+
+// exchangeWithInitialStatus sends one command and its response continuation
+// under the caller's connection reservation.
+func (c *Client) exchangeWithInitialStatus(cmd *iso7816.Command) (*iso7816.Response, uint16, error) {
+	command := c.observeOperationCommand()
+	resp, err := c.transmitCommand(cmd, command, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -472,7 +486,7 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 		if continuations == maxResponseContinuations {
 			return nil, initialStatus, errTooManyResponseContinuations
 		}
-		resp, err = c.transmitCommand(getResponseCommand(resp))
+		resp, err = c.transmitCommand(getResponseCommand(resp), command, true)
 		if err != nil {
 			return nil, initialStatus, withoutNotTransmitted(err)
 		}
@@ -483,8 +497,20 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 	return resp, initialStatus, nil
 }
 
-func (c *Client) transmitCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
-	raw, err := c.card.Transmit(cmd.Bytes())
+func (c *Client) observeOperationCommand() *operation.Command {
+	if c.operationTracker == nil {
+		return nil
+	}
+	command := c.operationCommand
+	if command == nil {
+		command = operation.NewCommand(operation.Step{})
+	}
+	c.operationTracker.Observe(command)
+	return command
+}
+
+func (c *Client) transmitCommand(cmd *iso7816.Command, command *operation.Command, continuation bool) (*iso7816.Response, error) {
+	raw, err := transmitOperationFrame(c.card, cmd.Bytes(), command, continuation)
 	if err != nil {
 		if len(raw) > 0 {
 			err = withoutNotTransmitted(err)

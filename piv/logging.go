@@ -72,11 +72,17 @@ func WithAPDULogger(card Card, logger APDULogger) Card {
 
 // Transmit sends the APDU to the wrapped card and logs the request and response.
 func (c *LoggedCard) Transmit(command []byte) ([]byte, error) {
+	return c.transmitThrough(command, func(card Card, raw []byte) ([]byte, error) {
+		return card.Transmit(raw)
+	})
+}
+
+func (c *LoggedCard) transmitThrough(command []byte, send func(Card, []byte) ([]byte, error)) ([]byte, error) {
 	if c == nil || c.inner == nil {
 		return nil, fmt.Errorf("piv: logged card transport is required")
 	}
 	c.logger.LogAPDU(APDUEvent{Direction: "->", Payload: append([]byte(nil), command...)})
-	response, err := c.inner.Transmit(command)
+	response, err := send(c.inner, command)
 	if err != nil {
 		if len(response) > 0 {
 			return nil, withoutNotTransmitted(err)
