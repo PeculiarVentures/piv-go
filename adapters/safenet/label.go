@@ -71,7 +71,7 @@ func (a *Adapter) Identity(session *adapters.Session) (adapters.TokenIdentity, e
 
 func readSafeNetTokenLabel(client *piv.Client) (string, error) {
 	client = client.WithOperationStep(operation.Step{Stage: "read-label", Role: operation.Read, Object: 0x5FFF12})
-	resp, err := client.Execute(&iso7816.Command{
+	resp, err := client.ExecuteChecked(&iso7816.Command{
 		Cla:  0x00,
 		Ins:  0xCB,
 		P1:   0x3F,
@@ -80,9 +80,6 @@ func readSafeNetTokenLabel(client *piv.Client) (string, error) {
 		Le:   0x05,
 	})
 	if err != nil {
-		return "", err
-	}
-	if err := resp.Err(); err != nil {
 		return "", err
 	}
 	return parseSafeNetTokenLabel(resp.Data), nil

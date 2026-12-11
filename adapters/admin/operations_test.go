@@ -9,6 +9,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
+	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -96,6 +97,52 @@ func TestStandardMutationFallbackPreservesOutcomeAndStatus(t *testing.T) {
 			}
 			if len(card.TransmittedCommands) != 1 || !bytes.HasPrefix(card.TransmittedCommands[0], tc.header) {
 				t.Fatalf("fallback commands = %X, want one with header %X", card.TransmittedCommands, tc.header)
+			}
+		})
+	}
+}
+
+type legacyCompositeCredentialAdapter struct {
+	*safenet.Adapter
+}
+
+func (*legacyCompositeCredentialAdapter) ChangePIN(session *adapters.Session, oldPIN, newPIN string) error {
+	if err := session.Client.PutData(piv.ObjectCHUID, []byte{0x53, 0x00}); err != nil {
+		return err
+	}
+	return session.Client.ChangePIN(oldPIN, newPIN)
+}
+
+func TestAdminUsesWholeAdapterMutationOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		adapter adapters.Adapter
+		want    piv.Outcome
+		stage   string
+		writes  int
+	}{
+		{"legacy adapter embedding built-in", &legacyCompositeCredentialAdapter{safenet.NewAdapter()}, piv.Unknown, "adapter", 1},
+		{"built-in", safenet.NewAdapter(), piv.NotSent, "write", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xDB, nil)
+			blocked := errors.Join(errors.New("transport rejected frame"), iso7816.ErrNotTransmitted)
+			card.RegisterINSHandler(0x24, func(*emulator.Card, []byte) ([]byte, error) { return nil, blocked })
+			runtime := adapters.NewRuntime(adapters.NewSession(piv.NewClient(card)), tc.adapter)
+			err := admin.ChangePIN(runtime, "123456", "654321")
+			outcome, ok := err.(*piv.OperationError)
+			if !ok || outcome.Operation != piv.OperationChangePIN || outcome.Outcome != tc.want || outcome.Stage != tc.stage || !errors.Is(err, blocked) {
+				t.Fatalf("change PIN = %#v, want %v at %s with the original cause", err, tc.want, tc.stage)
+			}
+			if tc.writes != 0 {
+				child, ok := outcome.Err.(*piv.OperationError)
+				if !ok || child.Outcome != piv.NotSent || child.Error() != err.Error() {
+					t.Fatalf("legacy child and error text were lost: %v", err)
+				}
+			}
+			if len(card.TransmittedCommands) != tc.writes+1 || tc.writes != 0 && card.TransmittedCommands[0][1] != 0xDB {
+				t.Fatalf("unexpected APDUs: %X", card.TransmittedCommands)
 			}
 		})
 	}

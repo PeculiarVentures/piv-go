@@ -76,28 +76,35 @@ func (a *Adapter) ReadPublicKey(session *adapters.Session, slot piv.Slot) (crypt
 // objects used when the standard PIV slot object is incomplete.
 func (a *Adapter) DescribeSlot(session *adapters.Session, slot piv.Slot) (adapters.SlotDescription, error) {
 	return adapterslots.ReadWithTransaction(session, func(scoped *adapters.Session) (adapters.SlotDescription, error) {
-		inspection, err := a.inspectSlot(scoped, slot)
+		inspection, err := a.inspectSlot(scoped, slot, false)
 		return inspection.describe(), err
 	})
 }
 
 type slotInspection struct {
-	standardTag, mirrorTag   uint
-	standardData, mirrorData []byte
-	standard, mirror         adapters.SlotDescription
+	standardTag, mirrorTag         uint
+	standardData, mirrorData       []byte
+	standardReadErr, mirrorReadErr error
+	standard, mirror               adapters.SlotDescription
 }
 
-func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot) (slotInspection, error) {
+func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, mutationProof bool) (slotInspection, error) {
 	var inspection slotInspection
 	session.Observe(adapters.LogLevelDebug, a, "describe-slot", "inspecting SafeNet slot %s", slot)
+	read := func(tag uint) ([]byte, adapters.SlotDescription, error) {
+		if mutationProof {
+			data, err := session.Client.GetData(tag)
+			return data, describePublicObjectForProof(tag, data, err), err
+		}
+		data, err := readPublicObject(session.Client, tag)
+		return data, adapterslots.DescribeDataObject(data, err), err
+	}
 	standardTag, err := piv.ObjectIDForSlot(slot)
 	if err != nil {
 		return inspection, err
 	}
 	inspection.standardTag = standardTag
-	standardData, standardErr := readPublicObject(session.Client, standardTag)
-	inspection.standardData = standardData
-	inspection.standard = adapterslots.DescribeDataObject(standardData, standardErr)
+	inspection.standardData, inspection.standard, inspection.standardReadErr = read(standardTag)
 	inspection.standard.Slot = slot
 	mirrorTag, err := mirrorObjectTag(slot)
 	if err != nil {
@@ -105,9 +112,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot) (slotIns
 		return inspection, nil
 	}
 	inspection.mirrorTag = mirrorTag
-	mirrorData, mirrorErr := readPublicObject(session.Client, mirrorTag)
-	inspection.mirrorData = mirrorData
-	inspection.mirror = adapterslots.DescribeDataObject(mirrorData, mirrorErr)
+	inspection.mirrorData, inspection.mirror, inspection.mirrorReadErr = read(mirrorTag)
 	inspection.mirror.Slot = slot
 	if inspection.mirror.CertSource == adapters.CertificateSourceStandard {
 		inspection.mirror.CertSource = adapters.CertificateSourceMirror
@@ -186,7 +191,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if tracker != nil {
 			tracker.SetStage("inspect slot")
 		}
-		inspection, err := a.inspectSlot(scoped, slot)
+		inspection, err := a.inspectSlot(scoped, slot, true)
 		if err != nil {
 			return err
 		}
@@ -264,7 +269,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		}
 		verify := func(tag uint, stage string) ([]byte, error) {
 			client := scoped.Client.WithOperationStep(operation.Step{Stage: stage, Role: operation.Verify, Object: tag, Slot: byte(slot)})
-			return readPublicObject(client, tag)
+			return client.GetData(tag)
 		}
 		// Install the certificate before clearing any certificate-derived copy.
 		// Move standard templates to the mirror before replacing them.
@@ -276,19 +281,19 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		}
 		if writeMirror && standardFirst && writeStandard && bytes.Equal(mirrorObject, iso7816.EncodeTLV(0x53, nil)) {
 			standardData, err := verify(inspection.standardTag, "verify standard certificate before mirror cleanup")
-			currentStandard := adapterslots.DescribeDataObject(standardData, err)
+			currentStandard := describePublicObjectForProof(inspection.standardTag, standardData, err)
 			if currentStandard.CertState != adapters.SlotStatePresent || currentStandard.PublicKeyError != nil ||
 				!bytes.Equal(currentStandard.CertDER, certData) {
 				return safeNetMutation(slot, label, "verify standard certificate before mirror cleanup", false,
 					errors.Join(err, fmt.Errorf("standard certificate does not match the requested DER")))
 			}
 			observed, err := verify(inspection.mirrorTag, "inspect mirror after certificate write")
-			if err != nil && !isKeyNotFound(err) {
+			if err != nil && !directlyAbsentPublicObject(inspection.mirrorTag, err) {
 				return safeNetWriteError(slot, label, "inspect mirror after certificate write", wrote, err)
 			}
-			current := adapterslots.DescribeDataObject(observed, err)
+			current := describePublicObjectForProof(inspection.mirrorTag, observed, err)
 			switch {
-			case isKeyNotFound(err), current.CertState == adapters.SlotStateAbsent && current.PublicKey == nil && current.PublicKeyError == nil:
+			case current.CertState == adapters.SlotStateAbsent && current.PublicKey == nil && current.PublicKeyError == nil:
 				writeMirror = false
 			case current.CertState == adapters.SlotStatePresent && current.PublicKeyError == nil && bytes.Equal(current.CertDER, certData):
 				writeMirror = false
@@ -309,7 +314,7 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		if writeStandard && !standardFirst && certData == nil && writeMirror {
 			preserved := adapterslots.DescribeDataObject(mirrorObject, nil)
 			mirrorData, err := verify(inspection.mirrorTag, "verify preserved mirror public key")
-			currentMirror := adapterslots.DescribeDataObject(mirrorData, err)
+			currentMirror := describePublicObjectForProof(inspection.mirrorTag, mirrorData, err)
 			if currentMirror.CertState != adapters.SlotStateAbsent || currentMirror.PublicKeyError != nil ||
 				currentMirror.PublicKeySource != preserved.PublicKeySource || currentMirror.PublicKeyRecovered != preserved.PublicKeyRecovered ||
 				!piv.PublicKeysEqual(currentMirror.PublicKey, preserved.PublicKey) {
@@ -361,8 +366,9 @@ func (s slotInspection) hasSharedCertificate(client *piv.Client) (bool, error) {
 	}
 	label, err := readSafeNetTokenLabel(client)
 	if err != nil {
-		if isKeyNotFound(err) || iso7816.IsStatus(err, iso7816.SwWrongData) ||
-			iso7816.IsStatus(err, iso7816.SwInsNotSupported) || iso7816.IsStatus(err, iso7816.SwClaNotSupported) {
+		status, _ := piv.CommandResponseStatus(err)
+		switch status {
+		case iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound, iso7816.SwWrongData, iso7816.SwInsNotSupported, iso7816.SwClaNotSupported:
 			return false, nil
 		}
 		return false, fmt.Errorf("safenet: identify shared certificate storage: %w", err)
@@ -396,12 +402,12 @@ func (s slotInspection) sharedCertificateObjects(slot piv.Slot, der []byte, key 
 }
 
 func (a *Adapter) verifySharedCertificateChange(session *adapters.Session, slot piv.Slot, standardObject, mirrorObject []byte) error {
-	observed, err := a.inspectSlot(session, slot)
+	observed, err := a.inspectSlot(session, slot, true)
 	if err != nil {
 		return err
 	}
 	if err := observed.describe().ValidateCertificateMutation(slot); err != nil {
-		return err
+		return joinReadbackErrors(err, observed)
 	}
 	if standardObject != nil {
 		expected := adapterslots.DescribeDataObject(standardObject, nil)
@@ -416,7 +422,16 @@ func (a *Adapter) verifySharedCertificateChange(session *adapters.Session, slot 
 			return nil
 		}
 	}
-	return fmt.Errorf("slot %s: readback does not match the expected shared object", slot)
+	return joinReadbackErrors(fmt.Errorf("slot %s: readback does not match the expected shared object", slot), observed)
+}
+
+func joinReadbackErrors(err error, observed slotInspection) error {
+	for _, cause := range []error{observed.standardReadErr, observed.mirrorReadErr} {
+		if cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(err, cause)
+		}
+	}
+	return err
 }
 
 func (s slotInspection) certificateInstallationObjects(slot piv.Slot, der []byte, key crypto.PublicKey) (standardObject, mirrorObject []byte, err error) {
@@ -572,9 +587,8 @@ func buildCertificateObject(certData []byte) []byte {
 	return iso7816.EncodeTLV(0x53, certObj)
 }
 
-// isKeyNotFound reports whether a public-key read failure definitively means
-// the key is absent: only a 6A82/6A88 status (unwrapped through the SafeNet
-// reader). Object structure errors leave the state unknown.
+// isKeyNotFound is the legacy inventory fallback for 6A82/6A88. Mutation
+// verification uses directlyAbsentPublicObject to check status provenance.
 func isKeyNotFound(err error) bool {
 	if err == nil {
 		return false

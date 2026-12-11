@@ -92,7 +92,7 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, la
 		if tracker != nil {
 			tracker.SetStage("inspect slot")
 		}
-		inspection, err := a.inspectSlot(scoped, slot)
+		inspection, err := a.inspectSlot(scoped, slot, true)
 		if err != nil {
 			return err
 		}
