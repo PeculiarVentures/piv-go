@@ -64,6 +64,8 @@ const (
 // value 0x00 (default) omits the corresponding tag, in which case the device
 // applies its own default policy instead of preserving the slot's previous
 // policy; values above 0x03 are rejected.
+// Large payloads use command chaining. On a shared connection use the scoped
+// client from WithTransaction to keep the fragments together.
 func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
 	data, err := encodeImportKeyData(algorithm, privateKey, pinPolicy, touchPolicy)
 	if err != nil {
@@ -101,13 +103,14 @@ func (c *Client) sendImportKey(slot Slot, algorithm byte, data []byte) error {
 		return c.importKeyChunk(0x00, slot, algorithm, data)
 	}
 	const maxChunkSize = 216
-	for len(data) > maxChunkSize {
-		if err := c.importKeyChunk(0x10, slot, algorithm, data[:maxChunkSize]); err != nil {
-			return err
+	offset := 0
+	for len(data)-offset > maxChunkSize {
+		if err := c.importKeyChunk(0x10, slot, algorithm, data[offset:offset+maxChunkSize]); err != nil {
+			return c.commandChainError(err, offset != 0)
 		}
-		data = data[maxChunkSize:]
+		offset += maxChunkSize
 	}
-	return c.importKeyChunk(0x00, slot, algorithm, data)
+	return c.commandChainError(c.importKeyChunk(0x00, slot, algorithm, data[offset:]), true)
 }
 
 func (c *Client) importKeyChunk(cla byte, slot Slot, algorithm byte, chunk []byte) error {

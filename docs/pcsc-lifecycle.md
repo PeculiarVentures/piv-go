@@ -12,6 +12,16 @@ that connection must coordinate the entire sequence from Begin through End
 to keep their APDUs from interleaving. Use the same coordination for calls to
 `pcsc.Transaction` and for copies of a `Card`.
 
+PIV callers can share one `piv.ConnectionCoordinator` per connection by
+passing it to `piv.NewClientWithCoordinator` for each client. Use the scoped
+client from `Client.WithTransaction` for a multi-command sequence or a nested
+transaction. Keep management-key authentication and any commands that rely on
+it in the same transaction. An empty transaction callback checks liveness
+without selecting an applet. Use the same coordinator's `WithExclusive` for
+direct lifecycle calls such as closing the card and releasing a context owned by
+the connection.
+Acquire the coordinator before any locks shared with the card transport.
+
 `SetAPDULogger` can invoke its callback concurrently, including for calls on
 different cards. The callback must synchronize shared state and tolerate
 interleaved request and response events. It runs outside the card's native
@@ -44,15 +54,22 @@ cleanup calls.
 
 When native calls or transactions are outstanding, `Close` and `Release`
 retire the affected handles and can return before native cleanup. Any Begin
-or Transmit queued behind another operation returns `ErrCardRetired` when the
-card retires. A Transmit already sent returns its native response or transport
-error. An active transaction's owner can still call End. The last operation
-or transaction on a retiring card schedules any deferred Disconnect and can
-return while cleanup continues.
+or Transmit queued behind another operation matches `ErrCardRetired` when the
+card retires. A Transmit rejected before the native call also matches
+`iso7816.ErrNotTransmitted` through `errors.Is`. A Transmit already sent returns
+its native response or transport error. Check the marker on the error for the
+individual frame. An active transaction's owner can still call End. The last
+operation or transaction on a retiring card schedules any deferred Disconnect
+and can return while cleanup continues.
 Native context release follows the outstanding reader listing and connection
 calls and the card Disconnect attempts. If a connection arrives after Release
 was requested, its Disconnect must finish first. If it fails, both the Connect
 result and the context cleanup result include that error.
+
+For `Client.Execute` and operations that automatically split one command into
+fragments, the marker means the first frame was rejected before transmission.
+When a later fragment or GET RESPONSE is rejected, use `errors.Is` and
+`errors.As` to inspect the underlying transport error.
 
 A deferred return acknowledges the cleanup request. Use
 `card.WaitClosed(ctx)` for the current card cleanup attempt and
@@ -78,10 +95,10 @@ calls to Release or WaitReleased return the original cleanup result.
 ## Lifecycle errors
 
 Use `errors.Is` to check lifecycle errors, including errors joined with a
-native error. `ErrCardRetired` signals that new card operations require a new
-connection. `ErrContextReleased` signals that reader listing and connecting
-require a new context. `ErrNoTransaction` signals an unmatched End on a live
-card.
+native error or marked as rejected before transmission. `ErrCardRetired`
+signals that new card operations require a new connection. `ErrContextReleased`
+signals that reader listing and connecting require a new context.
+`ErrNoTransaction` signals an unmatched End on a live card.
 
 ```go
 if err := card.BeginContext(ctx); errors.Is(err, pcsc.ErrCardRetired) {

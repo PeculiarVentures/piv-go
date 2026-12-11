@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/ebfe/scard"
 )
 
@@ -115,6 +116,7 @@ func TestCloseAndReleaseDeferCleanupDuringTransmit(t *testing.T) {
 		{name: "outside transaction"},
 		{name: "in transaction", inTransaction: true},
 		{name: "native failure", transmitErr: scard.ErrCommError},
+		{name: "native failure with retirement cause", transmitErr: ErrCardRetired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := make(chan string, 10)
@@ -145,13 +147,19 @@ func TestCloseAndReleaseDeferCleanupDuringTransmit(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireNoEvents(t, events)
-			if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) {
+			if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) || !errors.Is(err, iso7816.ErrNotTransmitted) || err.Error() != ErrCardRetired.Error() {
 				t.Fatalf("retired card accepted another Transmit: %v", err)
 			}
 			close(handle.finishTransmit)
 			result := waitFor(t, transmitted)
-			if !errors.Is(result.err, tc.transmitErr) || errors.Is(result.err, ErrCardRetired) {
+			if !errors.Is(result.err, tc.transmitErr) || errors.Is(result.err, iso7816.ErrNotTransmitted) {
 				t.Fatalf("in-flight Transmit after retirement = %v, want native error %v", result.err, tc.transmitErr)
+			}
+			if tc.transmitErr != nil {
+				var nativeErr *Error
+				if !errors.As(result.err, &nativeErr) || nativeErr.Op != "transmit" || nativeErr.Err != tc.transmitErr {
+					t.Fatalf("native transmit error lost: %v", result.err)
+				}
 			}
 			if tc.transmitErr == nil && !bytes.Equal(result.response, []byte{0x90, 0x00}) {
 				t.Fatalf("in-flight Transmit response = %x, want 9000", result.response)
@@ -643,8 +651,11 @@ func TestAPDULoggerCanCloseBeforeTransmit(t *testing.T) {
 		}
 	})
 
-	if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) {
+	if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) || !errors.Is(err, iso7816.ErrNotTransmitted) {
 		t.Fatalf("Transmit after Close in the request logger = %v, want retired card", err)
+	}
+	if _, err := card.Transmit(nil); !errors.Is(err, ErrCardRetired) || !errors.Is(err, iso7816.ErrNotTransmitted) {
+		t.Fatalf("Transmit on a retired card with a logger = %v, want a pre-transmit rejection", err)
 	}
 	if closeErr != nil {
 		t.Fatalf("Close in the request logger: %v", closeErr)

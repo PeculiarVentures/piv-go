@@ -3,6 +3,8 @@ package pcsc
 import (
 	"errors"
 	"fmt"
+
+	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
 var (
@@ -31,3 +33,9 @@ func (e *Error) Unwrap() error {
 func wrapError(op string, err error) error {
 	return &Error{Op: op, Err: err}
 }
+
+type notTransmittedError struct{ cause error }
+
+func (e notTransmittedError) Error() string        { return e.cause.Error() }
+func (e notTransmittedError) Unwrap() error        { return e.cause }
+func (e notTransmittedError) Is(target error) bool { return target == iso7816.ErrNotTransmitted }
