@@ -8,6 +8,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -82,7 +83,7 @@ func inspectStandaloneStorage(client *piv.Client, slot piv.Slot, tag uint) (owne
 	return true, false, nil, nil
 }
 
-func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot, operation string) (replacementPublicStorage, error) {
+func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot, action string) (replacementPublicStorage, error) {
 	var storage replacementPublicStorage
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
@@ -90,12 +91,12 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	}
 	owned, marked, unavailable, err := inspectStandaloneStorage(session.Client, slot, tag)
 	if err != nil {
-		return storage, fmt.Errorf("%s slot %s: inspect standalone public key storage: %w", operation, slot, err)
+		return storage, fmt.Errorf("%s slot %s: inspect standalone public key storage: %w", action, slot, err)
 	}
 	metadata, metaErr := readSlotMetadata(session.Client, slot)
 	empty := isNotFound(metaErr)
 	if metaErr != nil && !empty && !isMetadataUnsupported(metaErr) {
-		return storage, fmt.Errorf("%s slot %s: read slot metadata: %w", operation, slot, metaErr)
+		return storage, fmt.Errorf("%s slot %s: read slot metadata: %w", action, slot, metaErr)
 	}
 	checkMetadata := metaErr == nil || empty
 	// When the old key lacks public metadata, qualify backup storage before
@@ -103,7 +104,7 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	qualifyFallback := metadata.PublicKey == nil && !empty
 	if qualifyFallback && unavailable != nil {
 		if !legacyStorage(session.Client, unavailable) {
-			return storage, fmt.Errorf("%s slot %s: standalone public key storage unavailable: %w", operation, slot, unavailable)
+			return storage, fmt.Errorf("%s slot %s: standalone public key storage unavailable: %w", action, slot, unavailable)
 		}
 		tag, unavailable = 0, nil
 	}
@@ -118,22 +119,22 @@ func (a *Adapter) prepareKeyReplacement(session *adapters.Session, slot piv.Slot
 	// Invalidate old public evidence before normal key replacement. Any
 	// retained replacement marker is cleared after the new key is confirmed.
 	if standaloneData != nil {
-		if err := session.Client.PutData(storage.tag, standaloneData); err != nil {
+		if err := slotStep(session.Client, operation.Prepare, "qualify and clear public storage", slot, storage.tag).PutData(storage.tag, standaloneData); err != nil {
 			if owned || !legacyStorage(session.Client, err) {
-				return storage, mutationError(slot, operation, "qualify and clear public storage", false, err)
+				return storage, mutationError(slot, action, "qualify and clear public storage", false, err)
 			}
 			storage.tag = 0
 		}
 	}
-	if err := session.Client.DeleteCertificate(slot); err != nil {
-		return storage, mutationError(slot, operation, "clear previous certificate", false, err)
+	if err := certificateObjectStep(session.Client, operation.Prepare, "clear previous certificate", slot).DeleteCertificate(slot); err != nil {
+		return storage, mutationError(slot, action, "clear previous certificate", false, err)
 	}
 	return storage, nil
 }
 
 func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {
 	if s.checkMetadata {
-		metadata, err := readSlotMetadata(client, slot)
+		metadata, err := verifySlotMetadata(client, slot, "persist public key")
 		if err != nil {
 			return err
 		}
@@ -148,10 +149,10 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 				return nil
 			}
 			empty := iso7816.EncodeTLV(0x53, nil)
-			if err := client.PutData(s.tag, empty); err != nil {
+			if err := slotStep(client, operation.Prepare, "persist public key", slot, s.tag).PutData(s.tag, empty); err != nil {
 				return err
 			}
-			err := verifyReplacementStorage(client, s.tag, empty)
+			err := verifyReplacementStorage(slotStep(client, operation.Verify, "persist public key", slot, s.tag), s.tag, empty)
 			if isNotFound(err) {
 				return nil
 			}
@@ -164,16 +165,20 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 		}
 	}
 	if !s.retainedMarker {
-		return storePublicKey(client, s.tag, slot, algorithm, key)
+		tag := s.tag
+		if tag == 0 {
+			tag, _ = piv.ObjectIDForSlot(slot)
+		}
+		return storePublicKey(slotStep(client, operation.Prepare, "persist public key", slot, tag), s.tag, slot, algorithm, key)
 	}
 	data, err := piv.EncodePublicKeyObject(algorithm, key)
 	if err != nil {
 		return err
 	}
-	if err := client.PutData(s.tag, data); err != nil {
+	if err := slotStep(client, operation.Prepare, "persist public key", slot, s.tag).PutData(s.tag, data); err != nil {
 		return err
 	}
-	return verifyReplacementStorage(client, s.tag, data)
+	return verifyReplacementStorage(slotStep(client, operation.Verify, "persist public key", slot, s.tag), s.tag, data)
 }
 
 func storePublicKey(client *piv.Client, tag uint, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {

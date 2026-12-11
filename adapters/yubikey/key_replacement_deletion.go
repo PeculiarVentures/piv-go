@@ -9,6 +9,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -168,7 +169,7 @@ func applyReplacementDeletion(client *piv.Client, slot piv.Slot, tag uint, delet
 			return adapters.KeyDeletionResult{}, fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, deletion.standaloneUnavailable)
 		}
 		const generateStage = "generate replacement key"
-		key, err := client.GenerateKeyPair(slot, piv.AlgECCP256)
+		key, err := slotStep(client, operation.Target, generateStage, slot, 0).GenerateKeyPair(slot, piv.AlgECCP256)
 		if err != nil {
 			if keyCommandMayHaveChanged(err) {
 				return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, generateStage, true, err)
@@ -182,10 +183,11 @@ func applyReplacementDeletion(client *piv.Client, slot piv.Slot, tag uint, delet
 		}
 	}
 	if deletion.clearStandard {
-		if err := client.DeleteCertificate(slot); err != nil {
+		if err := certificateObjectStep(client, operation.Target, "clear previous certificate", slot).DeleteCertificate(slot); err != nil {
 			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "clear previous certificate", true, err)
 		}
-		empty, err := inspectReplacementStandard(client, slot)
+		empty, err := inspectReplacementStandard(
+			certificateObjectStep(client, operation.Verify, "verify previous certificate and public data were cleared", slot), slot)
 		if err == nil && !empty {
 			err = errors.New("standard slot object still contains public data")
 		}
@@ -194,10 +196,11 @@ func applyReplacementDeletion(client *piv.Client, slot piv.Slot, tag uint, delet
 		}
 	}
 	if deletion.clearStandalone && !deletion.metadataSupported {
-		if err := client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		if err := slotStep(client, operation.Target, "clear standalone public object", slot, tag).
+			PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "clear standalone public object", true, err)
 		}
-		if err := verifyClearedStandalone(client, tag); err != nil {
+		if err := verifyClearedStandalone(slotStep(client, operation.Verify, "verify standalone public object was cleared", slot, tag), tag); err != nil {
 			return adapters.KeyDeletionResult{}, mutationError(slot, keyReplacementOperation, "verify standalone public object was cleared", true, err)
 		}
 	}
@@ -209,7 +212,7 @@ func persistReplacementMarker(client *piv.Client, slot piv.Slot, tag uint, key c
 	if err != nil {
 		return mutationError(slot, keyReplacementOperation, "fingerprint replacement key", true, err)
 	}
-	metadata, err := readSlotMetadata(client, slot)
+	metadata, err := verifySlotMetadata(client, slot, "verify replacement key metadata")
 	if err != nil {
 		return mutationError(slot, keyReplacementOperation, "verify replacement key metadata", true, err)
 	}
@@ -218,13 +221,13 @@ func persistReplacementMarker(client *piv.Client, slot piv.Slot, tag uint, key c
 		return mutationError(slot, keyReplacementOperation, "verify replacement key metadata", true, piv.ErrPublicKeyConflict)
 	}
 	data := marker.encode(slot)
-	if err := client.PutData(tag, data); err != nil {
+	if err := slotStep(client, operation.Prepare, "persist replacement marker", slot, tag).PutData(tag, data); err != nil {
 		if isNotFound(err) || isStandaloneUnsupported(err) {
 			err = fmt.Errorf("%w: %w", ErrKeyReplacementStorageUnavailable, err)
 		}
 		return mutationError(slot, keyReplacementOperation, "persist replacement marker", true, err)
 	}
-	if err := verifyReplacementStorage(client, tag, data); err != nil {
+	if err := verifyReplacementStorage(slotStep(client, operation.Verify, "verify replacement marker", slot, tag), tag, data); err != nil {
 		return mutationError(slot, keyReplacementOperation, "verify replacement marker", true, err)
 	}
 	return nil
