@@ -81,6 +81,13 @@ func TestChangeManagementKeyReportsWriteOutcome(t *testing.T) {
 				mutation != nil && (mutation.Stage != tc.stage || mutation.Verified) {
 				t.Fatalf("rotation error = %v, want %v at stage %q", err, tc.want, tc.stage)
 			}
+			if tc.stage == "verification" {
+				var rejection *piv.CredentialRejectedError
+				var status interface{ StatusWord() uint16 }
+				if errors.As(err, &rejection) || !errors.As(err, &status) || status.StatusWord() != tc.verifySW {
+					t.Fatalf("SafeNet verification error = %v, want unclassified status %04X", err, tc.verifySW)
+				}
+			}
 			var auth, writes int
 			for _, command := range card.TransmittedCommands {
 				switch command[1] {
