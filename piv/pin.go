@@ -145,7 +145,7 @@ func (c *Client) ChangePUK(oldPUK string, newPUK string) error {
 // A direct retry or blocked status for the PUK is a CredentialRejectedError.
 func (c *Client) UnblockPIN(puk string, newPIN string) (err error) {
 	c, tracker := c.startOperation(OperationUnblockPIN)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	cmd, err := resetRetryCounterCommand(puk, newPIN)
 	if err != nil {
@@ -166,7 +166,7 @@ func (c *Client) UnblockPIN(puk string, newPIN string) (err error) {
 
 func (c *Client) changeReferenceData(pinType PINType, currentValue string, newValue string, operationID string, label string, kind CredentialKind) (err error) {
 	c, tracker := c.startOperation(operationID)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	cmd, err := changeReferenceDataCommand(pinType, currentValue, newValue)
 	if err != nil {

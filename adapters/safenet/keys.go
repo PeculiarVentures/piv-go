@@ -11,6 +11,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -20,7 +21,7 @@ import (
 // transaction. An interruption during preparation may leave changes in place.
 func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte) (_ crypto.PublicKey, err error) {
 	tracker := operation.New(piv.OperationGenerateKey)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 
 	if pinPolicy != 0 || touchPolicy != 0 {
 		return nil, fmt.Errorf("SafeNet does not support PIN/touch policies")
@@ -42,7 +43,7 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 	if err := a.prepareGenerateKey(session, slot, algorithm); err != nil {
 		return nil, err
 	}
-	generate := session.Client.WithOperationStep(operation.Step{Stage: "generate command", Role: operation.Target, Slot: byte(slot)})
+	generate := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "generate command", Role: operation.Target, Slot: byte(slot)})
 	key, err := generate.GenerateKeyPair(slot, algorithm)
 	if err != nil {
 		return nil, safeNetMutation(slot, "generate key", "generate command", internalutil.CardWriteMayHaveChanged(err), err)
@@ -56,7 +57,7 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 // PrepareGenerateKey runs the SafeNet-specific pre-generation sequence. Hold
 // the same Session.WithTransaction scope through generation and finalization.
 func (a *Adapter) PrepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
-	return untrackedMutationError("prepare-generate-key", a.prepareGenerateKey(session, slot, algorithm))
+	return untrackedMutationError(piv.OperationPrepareGenerateKey, a.prepareGenerateKey(session, slot, algorithm))
 }
 
 func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
@@ -94,12 +95,12 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 			return err
 		}
 	}
-	clearMirror := session.Client.WithOperationStep(operation.Step{Stage: "clear previous mirror", Role: operation.Prepare, Object: mirrorTag, Slot: byte(slot)})
+	clearMirror := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear previous mirror", Role: operation.Prepare, Object: mirrorTag, Slot: byte(slot)})
 	if err := clearMirror.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 		return safeNetWriteError(slot, "generate key", "clear previous mirror", parametersLoaded, err)
 	}
 	standardTag, _ := piv.ObjectIDForSlot(slot) // generationObjectTag already validated the slot.
-	clearCert := session.Client.WithOperationStep(operation.Step{Stage: "clear previous certificate", Role: operation.Prepare, Object: standardTag, Slot: byte(slot)})
+	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear previous certificate", Role: operation.Prepare, Object: standardTag, Slot: byte(slot)})
 	if err := clearCert.DeleteCertificate(slot); err != nil {
 		return safeNetMutation(slot, "generate key", "clear previous certificate", false, err)
 	}
@@ -109,7 +110,7 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 // FinalizeGenerateKey stores and verifies the new mirror after generation. Use
 // the transaction-scoped session that performed preparation and generation.
 func (a *Adapter) FinalizeGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, publicKey crypto.PublicKey) error {
-	return untrackedMutationError("finalize-generate-key", a.finalizeGenerateKey(session, slot, algorithm, publicKey))
+	return untrackedMutationError(piv.OperationFinalizeGenerateKey, a.finalizeGenerateKey(session, slot, algorithm, publicKey))
 }
 
 func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, publicKey crypto.PublicKey) (finalErr error) {
@@ -131,7 +132,7 @@ func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 		return fmt.Errorf("encode public object: %w", err)
 	}
 
-	store := session.Client.WithOperationStep(operation.Step{Stage: "store generated public key", Role: operation.Target, Object: privateTag, Slot: byte(slot)})
+	store := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "store generated public key", Role: operation.Target, Object: privateTag, Slot: byte(slot)})
 	if err := store.PutData(privateTag, obj); err != nil {
 		return fmt.Errorf("store SafeNet mirror object for slot %s: %w", slot, err)
 	}
@@ -141,7 +142,7 @@ func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 		return err
 	}
 
-	verifyMetadata := session.Client.WithOperationStep(operation.Step{Stage: "verify generation metadata", Role: operation.Verify, Object: genTag, Slot: byte(slot)})
+	verifyMetadata := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "verify generation metadata", Role: operation.Verify, Object: genTag, Slot: byte(slot)})
 	metadata, err := getMetadata(verifyMetadata, genTag)
 	if err != nil {
 		return fmt.Errorf("verify SafeNet generation metadata for slot %s: %w", slot, err)
@@ -150,7 +151,7 @@ func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 		return fmt.Errorf("verify SafeNet generation metadata for slot %s: %w", slot, err)
 	}
 
-	verifyMirror := session.Client.WithOperationStep(operation.Step{Stage: "verify generated public key", Role: operation.Verify, Object: privateTag, Slot: byte(slot)})
+	verifyMirror := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "verify generated public key", Role: operation.Verify, Object: privateTag, Slot: byte(slot)})
 	stored, err := verifyMirror.GetData(privateTag)
 	if err != nil {
 		return fmt.Errorf("verify SafeNet mirror object for slot %s: %w", slot, err)
@@ -199,7 +200,7 @@ func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorith
 	for index, parameter := range eccP256Parameters {
 		inner := iso7816.EncodeTLV(0x80, []byte{algorithm})
 		inner = append(inner, iso7816.EncodeTLV(parameter.tag, parameter.value)...)
-		write := client.WithOperationStep(operation.Step{Stage: "load ECC parameters", Role: operation.Prepare, Object: tag, Slot: byte(slot)})
+		write := operationbridge.WithOperationStep(client, operation.Step{Stage: "load ECC parameters", Role: operation.Prepare, Object: tag, Slot: byte(slot)})
 		if err := write.PutData(tag, iso7816.EncodeTLV(0x7F49, inner)); err != nil {
 			return safeNetWriteError(slot, "generate key", "load ECC parameters", index > 0, err)
 		}
@@ -212,11 +213,11 @@ func (a *Adapter) resetSlot(client *piv.Client, slot piv.Slot) error {
 	if err != nil {
 		return err
 	}
-	clearPrivate := client.WithOperationStep(operation.Step{Stage: "clear private key", Role: operation.Target, Object: vendorTag, Slot: byte(slot)})
+	clearPrivate := operationbridge.WithOperationStep(client, operation.Step{Stage: "clear private key", Role: operation.Target, Object: vendorTag, Slot: byte(slot)})
 	if err := clearPrivate.PutData(vendorTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
 		return fmt.Errorf("reset slot %s 7F48: %w", slot, err)
 	}
-	clearPublic := client.WithOperationStep(operation.Step{Stage: "clear generation public object", Role: operation.Target, Object: vendorTag, Slot: byte(slot)})
+	clearPublic := operationbridge.WithOperationStep(client, operation.Step{Stage: "clear generation public object", Role: operation.Target, Object: vendorTag, Slot: byte(slot)})
 	if err := clearPublic.PutData(vendorTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
 		return fmt.Errorf("reset slot %s 7F49: %w", slot, err)
 	}
@@ -225,7 +226,7 @@ func (a *Adapter) resetSlot(client *piv.Client, slot piv.Slot) error {
 	if err != nil {
 		return err
 	}
-	clearMirror := client.WithOperationStep(operation.Step{Stage: "clear mirror public object", Role: operation.Target, Object: mirrorTag, Slot: byte(slot)})
+	clearMirror := operationbridge.WithOperationStep(client, operation.Step{Stage: "clear mirror public object", Role: operation.Target, Object: mirrorTag, Slot: byte(slot)})
 	if err := clearMirror.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 		return fmt.Errorf("reset slot %s mirror public object: %w", slot, err)
 	}

@@ -50,8 +50,8 @@ func TestSecureMutationEvidenceUsesAuthenticatedFinalResponse(t *testing.T) {
 			if tc.long {
 				data = make([]byte, 300)
 			}
-			err := client.WithOperation(tracker).PutCertificate(SlotAuthentication, data)
-			op := requireOperationError(t, FinishOperation(tracker, err), "secure-install", "write", tc.outcome)
+			err := client.withOperation(tracker).PutCertificate(SlotAuthentication, data)
+			op := requireOperationError(t, finishOperation(tracker, err), "secure-install", "write", tc.outcome)
 			if (len(op.CertificateWrites) == 1) != tc.certificate {
 				t.Fatalf("certificate evidence = %v, want present %t", op.CertificateWrites, tc.certificate)
 			}

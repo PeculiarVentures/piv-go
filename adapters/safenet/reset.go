@@ -5,6 +5,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -42,7 +43,7 @@ func (a *Adapter) ResetDefaults() adapters.ResetDefaults {
 // enumeration. An interruption may leave some of the changes in effect.
 func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTokenParams) (err error) {
 	tracker := operation.New(piv.OperationReset)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 
 	if params.PUK == "" {
 		return fmt.Errorf("safenet: PUK is required for token reset")
@@ -99,13 +100,13 @@ func (a *Adapter) resetToken(session *adapters.Session, params adapters.ResetTok
 	}
 
 	session.Observe(adapters.LogLevelDebug, a, "reset-token", "restoring default PIN")
-	unblock := session.Client.WithOperationStep(operation.Step{Stage: "restore default PIN", Role: operation.Target})
+	unblock := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "restore default PIN", Role: operation.Target})
 	if err := unblock.UnblockPIN(params.PUK, defaultPIN); err != nil {
 		return fmt.Errorf("restore default PIN with provided PUK: %w", err)
 	}
 
 	session.Observe(adapters.LogLevelDebug, a, "reset-token", "restoring default PUK")
-	change := session.Client.WithOperationStep(operation.Step{Stage: "restore default PUK", Role: operation.Target})
+	change := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "restore default PUK", Role: operation.Target})
 	if err := change.ChangePUK(params.PUK, defaultPUK); err != nil {
 		return fmt.Errorf("restore default PUK: %w", err)
 	}

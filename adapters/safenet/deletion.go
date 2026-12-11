@@ -7,6 +7,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -50,22 +51,22 @@ func (a *Adapter) PlanKeyDeletion(session *adapters.Session, slot piv.Slot) (ada
 
 // DeleteKeyWithResult deletes one SafeNet slot with the vendor reset sequence.
 func (a *Adapter) DeleteKeyWithResult(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionResult, error) {
-	return a.applyKeyDeletion(session, slot, "delete-key", "delete key", nil)
+	return a.applyKeyDeletion(session, slot, piv.OperationDeleteKey, "delete key", nil)
 }
 
 // ApplyPlannedKeyDeletion revalidates and applies a SafeNet reset plan.
 func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Slot, plan adapters.KeyDeletionPlan) (adapters.KeyDeletionResult, error) {
-	return a.applyKeyDeletion(session, slot, "delete-key", "delete key", &plan)
+	return a.applyKeyDeletion(session, slot, piv.OperationDeleteKey, "delete key", &plan)
 }
 
 // ResetSlotWithResult uses the same vendor deletion sequence as DeleteKey.
 func (a *Adapter) ResetSlotWithResult(session *adapters.Session, slot piv.Slot) (adapters.KeyDeletionResult, error) {
-	return a.applyKeyDeletion(session, slot, "reset-slot", "reset slot", nil)
+	return a.applyKeyDeletion(session, slot, piv.OperationResetSlot, "reset slot", nil)
 }
 
 func (a *Adapter) applyKeyDeletion(session *adapters.Session, slot piv.Slot, id, label string, plan *adapters.KeyDeletionPlan) (_ adapters.KeyDeletionResult, err error) {
 	tracker := operation.New(id)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if plan != nil {
 		if plan.Slot != slot {
 			return adapters.KeyDeletionResult{}, fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
@@ -136,27 +137,27 @@ func (a *Adapter) clearSlotForDeletion(session *adapters.Session, slot piv.Slot,
 	var wrote bool
 	empty := iso7816.EncodeTLV(0x53, nil)
 	if i.standard.CertState != adapters.SlotStateAbsent || i.standard.PublicKey != nil {
-		clear := session.Client.WithOperationStep(operation.Step{Stage: "clear standard slot object", Role: operation.Prepare, Object: i.standardTag, Slot: byte(slot)})
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear standard slot object", Role: operation.Prepare, Object: i.standardTag, Slot: byte(slot)})
 		if err := clear.DeleteCertificate(slot); err != nil {
 			return safeNetWriteError(slot, label, "clear standard slot object", wrote, err)
 		}
 		wrote = true
 	}
 	if i.mirror.CertState != adapters.SlotStateAbsent || i.mirror.PublicKey != nil {
-		clear := session.Client.WithOperationStep(operation.Step{Stage: "clear mirror public object", Role: operation.Prepare, Object: i.mirrorTag, Slot: byte(slot)})
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear mirror public object", Role: operation.Prepare, Object: i.mirrorTag, Slot: byte(slot)})
 		if err := clear.PutData(i.mirrorTag, empty); err != nil {
 			return safeNetWriteError(slot, label, "clear mirror public object", wrote, err)
 		}
 		wrote = true
 	}
-	clearPrivate := session.Client.WithOperationStep(operation.Step{Stage: "clear private key", Role: operation.Target, Object: generationTag, Slot: byte(slot)})
+	clearPrivate := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear private key", Role: operation.Target, Object: generationTag, Slot: byte(slot)})
 	if err := clearPrivate.PutData(generationTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
 		if internalutil.CardWriteMayHaveChanged(err) {
 			return safeNetMutation(slot, label, "clear private key", true, err)
 		}
 		return safeNetWriteError(slot, label, "clear private key", wrote, err)
 	}
-	clearPublic := session.Client.WithOperationStep(operation.Step{Stage: "clear generation public object", Role: operation.Target, Object: generationTag, Slot: byte(slot)})
+	clearPublic := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear generation public object", Role: operation.Target, Object: generationTag, Slot: byte(slot)})
 	if err := clearPublic.PutData(generationTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
 		return safeNetMutation(slot, label, "clear generation public object", true, err)
 	}

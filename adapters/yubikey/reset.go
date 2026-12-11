@@ -7,6 +7,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -38,7 +39,7 @@ func (a *Adapter) ResetDefaults() adapters.ResetDefaults {
 // before issuing RESET. An error can leave either credential blocked.
 func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTokenParams) (err error) {
 	tracker := operation.New(piv.OperationReset)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
@@ -76,7 +77,7 @@ func (a *Adapter) resetToken(session *adapters.Session) error {
 		return err
 	}
 	session.Observe(adapters.LogLevelDebug, a, "reset-token", "issuing standard PIV reset")
-	if err := session.Client.WithOperationStep(operation.Step{Role: operation.Target, Stage: "reset"}).Reset(); err != nil {
+	if err := operationbridge.WithOperationStep(session.Client, operation.Step{Role: operation.Target, Stage: "reset"}).Reset(); err != nil {
 		return err
 	}
 	session.Observe(adapters.LogLevelInfo, a, "reset-token", "completed YubiKey token reset")
@@ -148,7 +149,7 @@ func blockResetCredential(retries int, credential string, submit func() (int, er
 
 func submitInvalidPIN(client *piv.Client) (int, error) {
 	cmd := &iso7816.Command{Cla: 0, Ins: 0x20, P1: 0, P2: byte(piv.PINTypeCard), Data: bytes.Repeat([]byte{0xff}, 8), Le: -1}
-	resp, err := client.WithOperationStep(operation.Step{Role: operation.Prepare, Stage: "block PIN"}).Execute(cmd)
+	resp, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Prepare, Stage: "block PIN"}).Execute(cmd)
 	if err != nil {
 		return 0, fmt.Errorf("yubikey: block PIN step: %w", err)
 	}
@@ -157,7 +158,7 @@ func submitInvalidPIN(client *piv.Client) (int, error) {
 
 func submitInvalidPUKReset(client *piv.Client) (int, error) {
 	cmd := &iso7816.Command{Cla: 0, Ins: 0x2c, P1: 0, P2: byte(piv.PINTypeCard), Data: bytes.Repeat([]byte{0xff}, 16), Le: -1}
-	resp, err := client.WithOperationStep(operation.Step{Role: operation.Prepare, Stage: "block PUK"}).Execute(cmd)
+	resp, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Prepare, Stage: "block PUK"}).Execute(cmd)
 	if err != nil {
 		return 0, fmt.Errorf("yubikey: block PUK step: %w", err)
 	}

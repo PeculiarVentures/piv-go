@@ -10,7 +10,7 @@ import (
 // Cards typically require both PIN and PUK to be blocked before accepting it.
 func (c *Client) Reset() (err error) {
 	c, tracker := c.startOperation(OperationReset)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	tracker.SetStage("write")
 	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target})

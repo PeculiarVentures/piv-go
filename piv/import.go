@@ -68,7 +68,7 @@ const (
 // across all fragments of the import.
 func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) (err error) {
 	c, tracker := c.startOperation(OperationImportKey)
-	defer func() { err = FinishOperation(tracker, err) }()
+	defer func() { err = finishOperation(tracker, err) }()
 
 	data, err := encodeImportKeyData(algorithm, privateKey, pinPolicy, touchPolicy)
 	if err != nil {

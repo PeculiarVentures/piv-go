@@ -10,6 +10,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -38,8 +39,8 @@ func validateManagementKeyChange(algorithm byte, key []byte) error {
 // The caller's session receives the verified key even if transaction cleanup fails.
 // An error before verification may leave the key on the card uncertain.
 func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm byte, newKey []byte) (err error) {
-	tracker := operation.New("change-management-key")
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	tracker := operation.New(piv.OperationChangeManagementKey)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 
 	if err := validateManagementKeyChange(newAlgorithm, newKey); err != nil {
 		return err
@@ -79,11 +80,11 @@ func (a *Adapter) changeManagementKey(session *adapters.Session, newAlgorithm by
 	// Current-key inference updates its session. Publish new credentials to
 	// the caller's session only after the write has been verified.
 	current := session.Clone()
-	current.Client = session.Client.WithOperationStep(operation.Step{Stage: "authentication", Role: operation.Present})
+	current.Client = operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "authentication", Role: operation.Present})
 	if err := current.AuthenticateManagementKey(a); err != nil {
 		return fmt.Errorf("authenticate current management key: %w", err)
 	}
-	write := session.Client.WithOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: 0xFF840B})
+	write := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "write", Role: operation.Target, Object: 0xFF840B})
 	if err := write.PutData(0xFF840B, buildManagementKeyObject(newAlgorithm, newKey)); err != nil {
 		cause := fmt.Errorf("store SafeNet management key object: %w", err)
 		if internalutil.CardWriteMayHaveChanged(err) {
@@ -91,7 +92,7 @@ func (a *Adapter) changeManagementKey(session *adapters.Session, newAlgorithm by
 		}
 		return cause
 	}
-	verify := session.Client.WithOperationStep(operation.Step{Stage: "verification", Role: operation.Verify})
+	verify := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "verification", Role: operation.Verify})
 	if err := verify.AuthenticateManagementKeyWithAlgorithm(newAlgorithm, newKey); err != nil {
 		return &adapters.ManagementKeyMutationError{Stage: "verification", Err: err}
 	}
@@ -119,7 +120,7 @@ func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.Manag
 }
 
 func selectAdminApplet(client *piv.Client) error {
-	client = client.WithOperationStep(operation.Step{Stage: "select-admin", Role: operation.Select})
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "select-admin", Role: operation.Select})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x01, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: adminAID, Le: -1})
 	if err != nil {
 		return fmt.Errorf("select SafeNet admin applet: %w", err)
@@ -131,7 +132,7 @@ func selectAdminApplet(client *piv.Client) error {
 }
 
 func readVersion(client *piv.Client) error {
-	client = client.WithOperationStep(operation.Step{Stage: "read-version", Role: operation.Read})
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-version", Role: operation.Read})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08})
 	if err != nil {
 		return fmt.Errorf("read SafeNet version: %w", err)
@@ -169,7 +170,7 @@ func readResetCredentialMetadata(client *piv.Client) error {
 }
 
 func readMetadataTag(client *piv.Client, tag uint) error {
-	client = client.WithOperationStep(operation.Step{Stage: "read-metadata", Role: operation.Read, Object: tag})
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-metadata", Role: operation.Read, Object: tag})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256})
 	if err != nil {
 		return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
@@ -181,7 +182,7 @@ func readMetadataTag(client *piv.Client, tag uint) error {
 }
 
 func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string) error {
-	write := client.WithOperationStep(operation.Step{Stage: stage, Role: operation.Target, Object: tag})
+	write := operationbridge.WithOperationStep(client, operation.Step{Stage: stage, Role: operation.Target, Object: tag})
 	writeErr := write.PutData(tag, value)
 	if writeErr == nil {
 		return nil
@@ -194,11 +195,11 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string
 		!bytes.Equal(value, []byte{0x53, 0x00}) {
 		return writeErr
 	}
-	read := client.WithOperationStep(operation.Step{Stage: "verify cleared object", Role: operation.Verify, Object: tag})
+	read := operationbridge.WithOperationStep(client, operation.Step{Stage: "verify cleared object", Role: operation.Verify, Object: tag})
 	data, readErr := read.GetData(tag)
 	readStatus, directRead := piv.CommandResponseStatus(readErr)
 	if (readErr == nil && bytes.Equal(data, value)) || (directRead && isSafeNetClearAbsence(readStatus)) {
-		write.ConfirmOperationFallback(func(e operation.CommandEvidence) bool {
+		operationbridge.ConfirmOperationFallback(write, func(e operation.CommandEvidence) bool {
 			return e.Header == [4]byte{0x00, 0xDB, 0x3F, 0xFF} &&
 				e.Step.Object == tag && e.Status == status
 		})

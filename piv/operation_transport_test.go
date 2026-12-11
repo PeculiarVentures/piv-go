@@ -66,9 +66,9 @@ func TestOpaqueDecoratorCannotProveDirectRefusal(t *testing.T) {
 			if tc.long {
 				value = bytes.Repeat([]byte{1}, 243)
 			}
-			client := NewClient(WithAPDULogger(tc.card(lower), &recordingLogger{})).WithOperation(tracker)
+			client := NewClient(WithAPDULogger(tc.card(lower), &recordingLogger{})).withOperation(tracker)
 			err := client.PutData(0x5FC105, value)
-			requireOperationError(t, FinishOperation(tracker, err), "test-named-write", "validation", tc.outcome)
+			requireOperationError(t, finishOperation(tracker, err), "test-named-write", "validation", tc.outcome)
 			if !errors.Is(err, iso7816.StatusError(0x6982)) {
 				t.Fatalf("authenticated status missing: %v", err)
 			}
@@ -101,14 +101,14 @@ func TestOpaqueTransportRequiresAttestationForApplied(t *testing.T) {
 			}
 			tracker := operation.New("test-named-write")
 			tracker.SetStage("write")
-			err := NewClient(card).WithOperation(tracker).WithTransaction(context.Background(), func(c *Client) error {
+			err := NewClient(card).withOperation(tracker).WithTransaction(context.Background(), func(c *Client) error {
 				if err := c.PutData(0x5FC105, nil); err != nil {
 					return err
 				}
 				tracker.Confirm()
 				return nil
 			})
-			requireOperationError(t, FinishOperation(tracker, err), "test-named-write", tc.stage, tc.outcome)
+			requireOperationError(t, finishOperation(tracker, err), "test-named-write", tc.stage, tc.outcome)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error = %v, want %v", err, tc.wantErr)
 			}

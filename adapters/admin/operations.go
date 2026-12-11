@@ -7,6 +7,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -152,7 +153,7 @@ func ChangeManagementKeyWithTouch(runtime *adapters.Runtime, newAlgorithm byte, 
 }
 
 func changeManagementKey(runtime *adapters.Runtime, newAlgorithm byte, newKey []byte, requireTouch, allowTouchAdapter bool) error {
-	const id = "change-management-key"
+	const id = piv.OperationChangeManagementKey
 	if err := requireRuntime(runtime); err != nil {
 		return mutationValidationError(id, err)
 	}
@@ -221,22 +222,22 @@ func unblockPIN(session *adapters.Session, adapter adapters.Adapter, puk string,
 
 func ResetSlot(runtime *adapters.Runtime, slot piv.Slot) error {
 	if err := requireRuntime(runtime); err != nil {
-		return mutationValidationError("reset-slot", err)
+		return mutationValidationError(piv.OperationResetSlot, err)
 	}
 	return resetSlot(runtime.Session, runtime.Adapter, slot)
 }
 
 func resetSlot(session *adapters.Session, adapter adapters.Adapter, slot piv.Slot) error {
 	if err := requireSessionClient(session); err != nil {
-		return mutationValidationError("reset-slot", err)
+		return mutationValidationError(piv.OperationResetSlot, err)
 	}
 	resetAdapter, ok := adapter.(adapters.SlotResetAdapter)
 	if !ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "reset-slot", "adapter does not implement slot reset")
-		return mutationValidationError("reset-slot", fmt.Errorf("adapters: slot reset is not supported"))
+		return mutationValidationError(piv.OperationResetSlot, fmt.Errorf("adapters: slot reset is not supported"))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "reset-slot", "delegating slot reset to adapter for %s", slot)
-	return delegatedMutationError(adapter, "reset-slot", resetAdapter.ResetSlot(session, slot))
+	return delegatedMutationError(adapter, piv.OperationResetSlot, resetAdapter.ResetSlot(session, slot))
 }
 
 // DescribeReset returns reset policy requirements for an already resolved runtime.
@@ -292,7 +293,7 @@ func delegatedMutationError(adapter adapters.Adapter, id string, err error) erro
 }
 
 func mutationValidationError(id string, err error) error {
-	return piv.FinishOperation(operation.New(id), err)
+	return operationbridge.FinishOperation(operation.New(id), err)
 }
 
 func requireRuntime(runtime *adapters.Runtime) error {

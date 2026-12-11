@@ -9,7 +9,7 @@ import (
 // this adapter's operation trackers.
 func (a *Adapter) ReportsOperationOutcome(selected adapters.Adapter, operation string) bool {
 	switch operation {
-	case piv.OperationChangePIN, piv.OperationChangePUK, piv.OperationUnblockPIN, piv.OperationReset, "change-management-key":
+	case piv.OperationChangePIN, piv.OperationChangePUK, piv.OperationUnblockPIN, piv.OperationReset, piv.OperationChangeManagementKey:
 		return a == selected
 	default:
 		return false

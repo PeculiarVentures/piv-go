@@ -8,6 +8,7 @@ import (
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/credential"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -107,8 +108,8 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 // is true. It keeps PIV selected in one transaction for authentication,
 // writing, and verification with the new key.
 func (a *Adapter) ChangeManagementKeyWithTouch(session *adapters.Session, newAlgorithm byte, newKey []byte, requireTouch bool) (err error) {
-	tracker := operation.New(operationChangeManagementKey)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	tracker := operation.New(piv.OperationChangeManagementKey)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
@@ -202,7 +203,7 @@ func readMetadataForStep(client *piv.Client, reference byte, recoverDefaultFlag 
 		P2:  reference,
 		Le:  -1,
 	}
-	resp, err := client.WithOperationStep(step).ExecuteChecked(cmd)
+	resp, err := operationbridge.WithOperationStep(client, step).ExecuteChecked(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +249,7 @@ func readVersion(client *piv.Client) (string, error) {
 		P2:  0x00,
 		Le:  -1,
 	}
-	resp, err := client.WithOperationStep(operation.Step{Role: operation.Read}).ExecuteChecked(cmd)
+	resp, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read}).ExecuteChecked(cmd)
 	if err != nil {
 		return "", err
 	}
@@ -392,7 +393,7 @@ func setManagementKey(client *piv.Client, algorithm byte, key []byte, requireTou
 		Data: data,
 		Le:   -1,
 	}
-	resp, err := client.WithOperationStep(operation.Step{Role: operation.Target, Stage: "write", Slot: byte(piv.SlotManagement)}).Execute(cmd)
+	resp, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Target, Stage: "write", Slot: byte(piv.SlotManagement)}).Execute(cmd)
 	if err != nil {
 		return fmt.Errorf("set YubiKey management key: %w", err)
 	}

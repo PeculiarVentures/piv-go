@@ -13,6 +13,7 @@ import (
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -44,7 +45,7 @@ const (
 // switch to OTP or Management and return to PIV before key generation.
 func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (publicKey crypto.PublicKey, err error) {
 	tracker := operation.New(piv.OperationGenerateKey)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return nil, err
 	}
@@ -99,7 +100,7 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 // switch to OTP or Management and return to PIV before private-key import.
 func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) (err error) {
 	tracker := operation.New(piv.OperationImportKey)
-	defer func() { err = piv.FinishOperation(tracker, err) }()
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
@@ -464,8 +465,8 @@ func validateKeyDeletionPlan(slot piv.Slot, plan adapters.KeyDeletionPlan) error
 func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode, expected *adapters.KeyDeletionPlan) (plan adapters.KeyDeletionPlan, result adapters.KeyDeletionResult, err error) {
 	var tracker *operation.Tracker
 	if mode != previewKeyDeletion && mode != previewKeyReplacementDeletion {
-		tracker = operation.New(operationDeleteKey)
-		defer func() { err = piv.FinishOperation(tracker, err) }()
+		tracker = operation.New(piv.OperationDeleteKey)
+		defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 		if expected != nil {
 			if err := validateKeyDeletionPlan(slot, *expected); err != nil {
 				return plan, result, err
@@ -600,7 +601,7 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 			}
 			result, err := applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
 			if err == nil && result.Outcome == adapters.KeyDeletionLogical {
-				move.ConfirmOperationFallback(func(evidence operation.CommandEvidence) bool {
+				operationbridge.ConfirmOperationFallback(move, func(evidence operation.CommandEvidence) bool {
 					return evidence.Header == [4]byte{0x00, yubiKeyInsMoveKey, 0xFF, byte(slot)} &&
 						isMoveKeyUnsupportedStatus(evidence.Status)
 				})

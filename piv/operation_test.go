@@ -14,6 +14,17 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
+func TestOperationErrorWithoutCause(t *testing.T) {
+	for _, err := range []*OperationError{nil, {}} {
+		if err.Error() == "" {
+			t.Fatal("operation error without a cause has an empty message")
+		}
+		if errors.Unwrap(err) != nil {
+			t.Fatal("operation error without a cause unwraps to an error")
+		}
+	}
+}
+
 func TestDirectMutationReportsNamedOperation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -193,7 +204,7 @@ func TestNamedOperationUsesOwnPostconditionAfterEnd(t *testing.T) {
 		{"only preparation, mirror and rollback", func(c *Client, tracker *operation.Tracker) error {
 			for _, role := range []operation.Role{operation.Prepare, operation.Restore} {
 				step := operation.Step{Role: role, Slot: byte(SlotAuthentication), Object: 0x5FC105, Certificate: true}
-				if err := c.WithOperationStep(step).PutData(0x5FC105, []byte{0x53, 0x00}); err != nil {
+				if err := c.withOperationStep(step).PutData(0x5FC105, []byte{0x53, 0x00}); err != nil {
 					return err
 				}
 			}
@@ -204,11 +215,11 @@ func TestNamedOperationUsesOwnPostconditionAfterEnd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			card := &transactionCard{end: func() error { return end }}
 			tracker := operation.New("test-install")
-			client := NewClient(card).WithOperation(tracker)
+			client := NewClient(card).withOperation(tracker)
 			err := client.WithTransaction(context.Background(), func(scoped *Client) error {
 				return tc.body(scoped, tracker)
 			})
-			err = FinishOperation(tracker, err)
+			err = finishOperation(tracker, err)
 			op := requireOperationError(t, err, "test-install", "end", tc.outcome)
 			var endError *TransactionEndError
 			if !errors.As(err, &endError) || !endError.CallbackSucceeded || !errors.Is(err, end) || card.commands.Load() != tc.calls {
@@ -267,16 +278,16 @@ func TestMutationRefusalUsesEvidenceFromSoleDirectWrite(t *testing.T) {
 			tracker.QualifyRefusal(func(reply operation.CommandEvidence) bool {
 				return reply.Header == [4]byte{0x00, 0x24, 0x00, 0x80} && reply.Step.Stage == "write" && reply.Status == 0x63C2
 			})
-			err := NewClient(card).WithOperation(tracker).WithTransaction(context.Background(), func(c *Client) error {
+			err := NewClient(card).withOperation(tracker).WithTransaction(context.Background(), func(c *Client) error {
 				if tc.prepare {
 					step := operation.Step{Role: operation.Prepare}
-					if err := c.WithOperationStep(step).PutData(0x5FC105, nil); err != nil {
+					if err := c.withOperationStep(step).PutData(0x5FC105, nil); err != nil {
 						return err
 					}
 				}
 				return c.ChangePIN("123456", "654321")
 			})
-			err = FinishOperation(tracker, err)
+			err = finishOperation(tracker, err)
 			requireOperationError(t, err, "qualified-change", "write", tc.want)
 			var endError *TransactionEndError
 			if !errors.As(err, &endError) || endError.CallbackSucceeded || !errors.Is(err, end) ||
@@ -298,8 +309,8 @@ func TestNamedWriteHonorsBeginFailureAndCancellation(t *testing.T) {
 	call := func(*Client) error { t.Fatal("transaction callback ran"); return nil }
 	tracker := operation.New("write-before-begin")
 	tracker.SetStage("begin")
-	err := client.WithOperation(tracker).WithTransaction(context.Background(), call)
-	requireOperationError(t, FinishOperation(tracker, err), "write-before-begin", "begin", NotSent)
+	err := client.withOperation(tracker).WithTransaction(context.Background(), call)
+	requireOperationError(t, finishOperation(tracker, err), "write-before-begin", "begin", NotSent)
 	if !errors.Is(err, begin) {
 		t.Fatalf("Begin error = %v", err)
 	}
@@ -307,8 +318,8 @@ func TestNamedWriteHonorsBeginFailureAndCancellation(t *testing.T) {
 	tracker.SetStage("begin")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = client.WithOperation(tracker).WithTransaction(ctx, call)
-	requireOperationError(t, FinishOperation(tracker, err), "canceled-write", "begin", NotSent)
+	err = client.withOperation(tracker).WithTransaction(ctx, call)
+	requireOperationError(t, finishOperation(tracker, err), "canceled-write", "begin", NotSent)
 	if !errors.Is(err, context.Canceled) || card.begun.Load() != 1 || card.commands.Load() != 0 {
 		t.Fatalf("canceled Begin error = %v, begins = %d, commands = %d", err, card.begun.Load(), card.commands.Load())
 	}
