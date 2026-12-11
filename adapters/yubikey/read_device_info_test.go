@@ -58,7 +58,7 @@ func newDeviceInfoTestCard(t *testing.T) *deviceInfoTestCard {
 			if card.selectReply != nil {
 				return card.selectReply(card.Card, cmd)
 			}
-			return emulator.BuildSuccessResponse([]byte("4.2.8")), nil
+			return emulator.BuildSuccessResponse([]byte(sanitizedManagementSelect)), nil
 		case bytes.Equal(cmd, wantPIVRestore):
 			if card.restoreReply != nil {
 				return card.restoreReply(card.Card, cmd)

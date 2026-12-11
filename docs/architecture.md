@@ -72,9 +72,13 @@ connection and caller supply the transport conditions.
 
 The 4.2.8 exchange uses Management SELECT with short Le `00` and READ
 CONFIG without Le. The observed page contained one-byte USB supported and
-enabled masks and a four-byte serial. The form factor and FIPS masks were
-absent. The model stays unknown when Management provides insufficient facts.
-PIV GET VERSION is recorded separately from physical firmware.
+enabled masks and a four-byte serial. The version tag, form factor, and
+FIPS masks were absent. The physical Management SELECT returned 30 printable
+ASCII bytes and ended with the firmware version `4.2.8`. The parser uses a
+single trailing version token as fallback when the configuration version
+tags are absent. The model stays unknown when Management provides
+insufficient facts. PIV GET VERSION is recorded separately from physical
+firmware. [Yubico Management smart card backend](https://developers.yubico.com/yubikey-manager/API_Documentation/_modules/yubikit/management.html#ManagementSession)
 
 `ParseDeviceInfo` accepts complete pages after a caller removes transport
 framing. The PIV path and the existing FIPS preflight require exact page

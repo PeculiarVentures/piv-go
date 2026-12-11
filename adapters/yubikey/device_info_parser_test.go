@@ -12,6 +12,10 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// The physical 4.2.8 SELECT response was 30 printable bytes with the
+// version at offset 25. This fixture replaces the observed banner text.
+const sanitizedManagementSelect = "Sanitized select fixture 4.2.8"
+
 func TestParseDeviceInfoPhysicalFirmwareSources(t *testing.T) {
 	alpha := []byte{1, 3, 6, 0, 0, 2, 1, 0, 3, 1, 8}
 	beta := []byte{1, 3, 6, 0, 0, 2, 1, 1, 3, 2, 1, 2}
@@ -21,17 +25,32 @@ func TestParseDeviceInfoPhysicalFirmwareSources(t *testing.T) {
 		selected, tag, tail []byte
 		source              DeviceFirmwareSource
 	}{
-		{name: "version tag", want: "5.7.4", selected: []byte("4.2.8"), tag: stable, source: DeviceFirmwareVersionTag},
+		{name: "version tag", want: "5.7.4", selected: []byte(sanitizedManagementSelect), tag: stable, source: DeviceFirmwareVersionTag},
 		{name: "alpha over preview placeholder", want: "6.0.0.alpha.8", tag: []byte{5, 3, 0, 0, 1}, tail: iso7816.EncodeTLV(0x19, alpha), source: DeviceFirmwareQualifierTag},
 		{name: "beta without version tag", want: "6.0.0.beta.258", selected: []byte("unexpected"), tag: iso7816.EncodeTLV(0x19, beta), source: DeviceFirmwareQualifierTag},
 		{name: "SELECT", want: "4.2.8", selected: []byte("4.2.8"), source: DeviceFirmwareSelect},
 		{name: "Edge duplicate status", want: "4.3.1", selected: append([]byte("4.3.1"), 0x90, 0), source: DeviceFirmwareSelect},
+		{name: "legacy SELECT banner", want: "4.2.8", selected: []byte(sanitizedManagementSelect), source: DeviceFirmwareSelect},
+		{name: "version marker", want: "4.2.8", selected: []byte("Management v4.2.8"), source: DeviceFirmwareSelect},
 		{name: "no version"},
+		{name: "multiple versions", selected: []byte("Management 4.2.7 and 4.2.8")},
+		{name: "duplicate version tokens", selected: []byte("Management 4.2.8 and 4.2.8")},
+		{name: "version followed by text", selected: []byte("Management 4.2.8 extra")},
+		{name: "version followed by padding", selected: []byte("Management 4.2.8 ")},
+		{name: "version from word suffix", selected: []byte("ManagementProduct4.2.8")},
+		{name: "version attached to underscore", selected: []byte("Management_4.2.8")},
+		{name: "version with extra component", selected: []byte("Management 4.2.8.1")},
+		{name: "version with signed major", selected: []byte("Management -4.2.8")},
+		{name: "version with overflowing component", selected: []byte("Management 4.2.256")},
+		{name: "standalone padding", selected: []byte(" 4.2.8")},
+		{name: "embedded control byte", selected: []byte("Management\x004.2.8")},
+		{name: "non-ASCII banner", selected: []byte("Gerät 4.2.8")},
+		{name: "BER-TLV", selected: iso7816.EncodeTLV(0x50, []byte(sanitizedManagementSelect))},
 		{name: "invalid SELECT", selected: []byte("4.2")},
 		{name: "SELECT development placeholder", selected: []byte("0.0.1")},
 		{name: "binary development placeholder", selected: []byte("4.2.8"), tag: []byte{5, 3, 0, 0, 1}},
 		{name: "duplicate version across pages", selected: []byte("4.2.8"), tag: stable, tail: stable},
-		{name: "malformed qualifier cannot fall back", selected: []byte("4.2.8"), tag: stable, tail: []byte{0x19, 1, 1}},
+		{name: "malformed qualifier cannot fall back", selected: []byte(sanitizedManagementSelect), tag: stable, tail: []byte{0x19, 1, 1}},
 		{name: "malformed version cannot use qualifier", tag: []byte{5, 2, 6, 0}, tail: iso7816.EncodeTLV(0x19, alpha)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

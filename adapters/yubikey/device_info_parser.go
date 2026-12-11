@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -245,20 +246,37 @@ func formatDeviceVersion(value []byte) string {
 	return fmt.Sprintf("%d.%d.%d", value[0], value[1], value[2])
 }
 
+var (
+	selectVersionToken     = regexp.MustCompile(`[0-9]+(?:\.[0-9]+){2}`)
+	selectVersionSeparator = regexp.MustCompile(`[^[:alnum:]_.+-][vV]?$`)
+)
+
 func selectedDeviceVersion(selected []byte) (string, error) {
 	// YubiKey Edge supplies another success status within its SELECT data.
 	selected = bytes.TrimSuffix(selected, []byte{0x90, 0x00})
-	parts := strings.Split(string(selected), ".")
-	if len(parts) != 3 {
+	for _, b := range selected {
+		if b < 0x20 || b > 0x7E {
+			return "", fmt.Errorf("yubikey: invalid SELECT firmware version")
+		}
+	}
+
+	// Legacy Management SELECT can return a printable banner ending in the
+	// version. Require one version and a boundary between it and any label.
+	matches := selectVersionToken.FindAllIndex(selected, 2)
+	if len(matches) != 1 || matches[0][1] != len(selected) {
 		return "", fmt.Errorf("yubikey: invalid SELECT firmware version")
 	}
-	var version [3]byte
-	for i, part := range parts {
-		for _, digit := range part {
-			if digit < '0' || digit > '9' {
-				return "", fmt.Errorf("yubikey: invalid SELECT firmware version")
-			}
+	start := matches[0][0]
+	if start != 0 {
+		label := selected[:start]
+		separator := selectVersionSeparator.FindIndex(label)
+		if separator == nil || len(bytes.TrimSpace(label[:separator[0]])) == 0 {
+			return "", fmt.Errorf("yubikey: invalid SELECT firmware version")
 		}
+	}
+
+	var version [3]byte
+	for i, part := range strings.Split(string(selected[start:]), ".") {
 		value, err := strconv.ParseUint(part, 10, 8)
 		if err != nil {
 			return "", fmt.Errorf("yubikey: invalid SELECT firmware version: %w", err)
