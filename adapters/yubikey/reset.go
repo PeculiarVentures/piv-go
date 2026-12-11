@@ -76,7 +76,7 @@ func checkPIVResetSupport(client *piv.Client) error {
 		return ErrBioResetUnsupported
 	}
 	status, _ := piv.CommandResponseStatus(err)
-	if isMetadataCommandUnsupported(err) || status == iso7816.SwReferencedDataNotFound {
+	if isMetadataUnsupported(err) || status == iso7816.SwReferencedDataNotFound {
 		return nil
 	}
 	return fmt.Errorf("yubikey: check PIV reset support: %w", err)
@@ -87,7 +87,7 @@ func resetPINRetries(session *adapters.Session) (int, error) {
 	if err == nil {
 		return status.AttemptsRemaining, nil
 	}
-	if !isMetadataCommandUnsupported(err) {
+	if !isMetadataUnsupported(err) {
 		return 0, fmt.Errorf("yubikey: read PIN reset metadata: %w", err)
 	}
 	statusFallback, err := session.Client.PINStatus(piv.PINTypeCard)
@@ -107,7 +107,7 @@ func resetPUKRetries(session *adapters.Session) (int, error) {
 	if err == nil {
 		return status.AttemptsRemaining, nil
 	}
-	if !isMetadataCommandUnsupported(err) {
+	if !isMetadataUnsupported(err) {
 		return 0, fmt.Errorf("yubikey: read PUK reset metadata: %w", err)
 	}
 	// NEO cannot query PUK status. The first invalid attempt supplies its count.

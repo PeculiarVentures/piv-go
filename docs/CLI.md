@@ -66,6 +66,12 @@ when the model on the current connection is a known ordinary YubiKey. Either
 PIN flag value is unverified on Bio and unidentified devices. Reading the
 factory flag performs no extra model probe.
 
+For example, an enrollment workflow can identify an ordinary YubiKey 5C NFC
+from its device inventory on the current connection and use a reported
+`factory` state to prompt for PIN setup. For a Bio or an unidentified device,
+display the retry status and use a PIN supplied by the user when a later
+operation requires authentication.
+
 Export public artifacts:
 
 ```sh

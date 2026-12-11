@@ -40,7 +40,7 @@ func (a *Adapter) PINStatus(session *adapters.Session, pinType piv.PINType) (ada
 			DefaultReason: metadata.DefaultReason,
 		}, nil
 	}
-	if !isMetadataCommandUnsupported(metadataErr) {
+	if !isMetadataUnsupported(metadataErr) {
 		return adapters.PINStatus{}, fmt.Errorf("yubikey: read PIN metadata: %w", metadataErr)
 	}
 
@@ -82,8 +82,16 @@ func readPINMetadata(client *piv.Client, pinType piv.PINType, recoverDefaultFlag
 		return yubiKeyPINMetadata{}, err
 	}
 	retries, ok := values[yubiKeyMetadataTagRetries]
-	if !ok || len(retries) < 2 {
-		return yubiKeyPINMetadata{}, fmt.Errorf("yubikey: retry metadata is missing")
+	if !ok {
+		return yubiKeyPINMetadata{}, fmt.Errorf("yubikey: retry metadata is missing: %w", piv.ErrMalformedPublicObject)
+	}
+	// GET METADATA tag 06 encodes the configured and remaining counts as
+	// one byte each, in that order.
+	if len(retries) != 2 {
+		return yubiKeyPINMetadata{}, fmt.Errorf("yubikey: retry metadata has length %d, want 2: %w", len(retries), piv.ErrMalformedPublicObject)
+	}
+	if retries[1] > retries[0] {
+		return yubiKeyPINMetadata{}, fmt.Errorf("yubikey: remaining retries %d exceed configured maximum %d: %w", retries[1], retries[0], piv.ErrMalformedPublicObject)
 	}
 	defaultState, defaultReason := decodeDefaultFlag(values)
 	return yubiKeyPINMetadata{

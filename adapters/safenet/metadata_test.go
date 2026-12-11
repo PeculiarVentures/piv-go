@@ -3,6 +3,7 @@ package safenet
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -75,6 +76,41 @@ func TestSafeNetCredentialStatusSelectsAdminOnChannelError(t *testing.T) {
 			}
 			if card.InTransaction {
 				t.Fatal("reader transaction is still active after the retry")
+			}
+		})
+	}
+}
+
+func TestSafeNetManagementRetryCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		want      adapters.ManagementKeyStatus
+		wantError string
+	}{
+		{name: "missing", want: adapters.ManagementKeyStatus{MaxRetries: adapters.UnknownRetries, RetriesLeft: adapters.UnknownRetries}},
+		{name: "zero remaining", data: []byte{0x9B, 1, 0}, want: adapters.ManagementKeyStatus{MaxRetries: adapters.UnknownRetries, Blocked: true}},
+		{name: "valid multibyte", data: []byte{0x9A, 2, 1, 0, 0x9B, 2, 0, 255}, want: adapters.ManagementKeyStatus{MaxRetries: 256, RetriesLeft: 255}},
+		{name: "empty maximum", data: []byte{0x9A, 0}, wantError: "9A has length 0"},
+		{name: "empty remaining", data: []byte{0x9B, 0}, wantError: "9B has length 0"},
+		{name: "oversized value", data: iso7816.EncodeTLV(0x9B, make([]byte, 9)), wantError: "9B has length 9"},
+		{name: "int overflow", data: iso7816.EncodeTLV(0x9A, bytes.Repeat([]byte{0xFF}, 8)), wantError: "9A exceeds the range of int"},
+		{name: "inconsistent", data: []byte{0x9A, 1, 3, 0x9B, 1, 5}, wantError: "remaining retries 5 exceed configured maximum 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xA4, nil)
+			card.SetSuccessResponse(0xCB, iso7816.EncodeTLV(0xE2, tc.data))
+			got, err := NewAdapter().ManagementKeyStatus(adapters.NewSession(piv.NewClient(card)))
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || got != (adapters.ManagementKeyStatus{}) {
+					t.Fatalf("status = %+v, err = %v, want error containing %q", got, err, tc.wantError)
+				}
+			} else if err != nil || got != tc.want {
+				t.Fatalf("status = %+v, err = %v, want %+v", got, err, tc.want)
+			}
+			if len(card.TransmittedCommands) != 2 {
+				t.Fatalf("commands = %X, want SELECT and credential metadata", card.TransmittedCommands)
 			}
 		})
 	}

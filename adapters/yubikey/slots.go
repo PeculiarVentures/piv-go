@@ -60,7 +60,8 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		certSource = adapters.CertificateSourceStandard
 	}
 	data, readErr := session.Client.GetData(tag)
-	if slot == SlotAttestation && iso7816.IsStatus(readErr, iso7816.SwWrongData) {
+	standardReadError := readErr
+	if status, _ := piv.CommandResponseStatus(readErr); slot == SlotAttestation && status == iso7816.SwWrongData {
 		readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 	}
 	description := adapterslots.DescribeDataObject(data, readErr)
@@ -71,7 +72,6 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 	}
 	standard := description
 	standardData := data
-	standardReadError := readErr
 	var standalone adapters.SlotDescription
 	var standaloneUnavailable error
 	var standaloneData []byte
@@ -97,7 +97,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		// Incorrect object-tag data is common on earlier firmware. An
 		// unsupported instruction/class permits a native-only view when
 		// metadata can independently supply the current key.
-		if iso7816.IsStatus(readErr, iso7816.SwWrongData) ||
+		if status, _ := piv.CommandResponseStatus(readErr); status == iso7816.SwWrongData ||
 			isMetadataUnsupported(readErr) && (metadata.PublicKey != nil || metadataObservation == adapters.KeyMetadataAbsent) {
 			readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 		}
@@ -189,11 +189,9 @@ func classifySlotMetadata(err error) adapters.KeyMetadataObservation {
 	}
 }
 
-// isNotFound reports a definitive empty-slot status from GET_METADATA:
-// 6A82 (file not found) or 6A88 (referenced data not found, the empty-slot
-// signal used by yubikit _list_keys). Unsupported metadata permits a
-// public-object fallback; other failures are exposed as SlotStateError.
+// isNotFound identifies a direct 6A82 or 6A88. For GET METADATA these statuses
+// establish private-key absence. For GET DATA they only describe that object.
 func isNotFound(err error) bool {
-	return iso7816.IsStatus(err, iso7816.SwFileNotFound) ||
-		iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound)
+	status, _ := piv.CommandResponseStatus(err)
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
@@ -201,19 +202,53 @@ func getMetadata(client *piv.Client, tag uint) ([]byte, error) {
 }
 
 func parseSafeNetManagementKeyStatus(data []byte) (adapters.ManagementKeyStatus, error) {
-	tlvs, err := parseCredentialMetadata(data)
+	// Keep accepting unsigned big-endian counts that fit the public int fields.
+	maximum, remaining, err := parseCredentialRetryCounts(data, 8)
 	if err != nil {
 		return adapters.ManagementKeyStatus{}, err
 	}
-	status := adapters.ManagementKeyStatus{RetriesLeft: adapters.UnknownRetries, MaxRetries: adapters.UnknownRetries}
-	if maxTLV := findRecursiveTLV(tlvs, 0x9A); maxTLV != nil {
-		status.MaxRetries = int(bytesToInt(maxTLV.Value))
+	return adapters.ManagementKeyStatus{MaxRetries: maximum, RetriesLeft: remaining, Blocked: remaining == 0}, nil
+}
+
+func parseCredentialRetryCounts(data []byte, maxCounterBytes int) (maximum, remaining int, err error) {
+	tlvs, err := parseCredentialMetadata(data)
+	if err != nil {
+		return 0, 0, err
 	}
-	if remainingTLV := findRecursiveTLV(tlvs, 0x9B); remainingTLV != nil {
-		status.RetriesLeft = int(bytesToInt(remainingTLV.Value))
-		status.Blocked = status.RetriesLeft == 0
+	maximum, err = readCredentialRetryCount(tlvs, 0x9A, maxCounterBytes)
+	if err != nil {
+		return 0, 0, err
 	}
-	return status, nil
+	remaining, err = readCredentialRetryCount(tlvs, 0x9B, maxCounterBytes)
+	if err != nil {
+		return 0, 0, err
+	}
+	if maximum != adapters.UnknownRetries && remaining > maximum {
+		return 0, 0, fmt.Errorf("safenet: remaining retries %d exceed configured maximum %d", remaining, maximum)
+	}
+	return maximum, remaining, nil
+}
+
+func readCredentialRetryCount(tlvs []*iso7816.TLV, tag uint, maxBytes int) (int, error) {
+	counter := findRecursiveTLV(tlvs, tag)
+	if counter == nil {
+		return adapters.UnknownRetries, nil
+	}
+	value := counter.Value
+	if maxBytes == 1 && len(value) != 1 {
+		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1", tag, len(value))
+	}
+	if len(value) == 0 || len(value) > maxBytes {
+		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1 to %d", tag, len(value), maxBytes)
+	}
+	var count uint64
+	for _, b := range value {
+		count = count<<8 | uint64(b)
+	}
+	if count > math.MaxInt {
+		return 0, fmt.Errorf("safenet: credential retry counter %X exceeds the range of int", tag)
+	}
+	return int(count), nil
 }
 
 func parseCredentialMetadata(data []byte) ([]*iso7816.TLV, error) {
@@ -231,14 +266,6 @@ func parseCredentialMetadata(data []byte) ([]*iso7816.TLV, error) {
 		}
 	}
 	return tlvs, nil
-}
-
-func bytesToInt(value []byte) uint64 {
-	var result uint64
-	for _, b := range value {
-		result = (result << 8) | uint64(b)
-	}
-	return result
 }
 
 func findRecursiveTLV(tlvs []*iso7816.TLV, tag uint) *iso7816.TLV {

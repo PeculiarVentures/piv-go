@@ -87,7 +87,10 @@ func TestCredentialFactoryFlagDoesNotHideBrokenRequiredMetadata(t *testing.T) {
 		wantError string
 	}{
 		{name: "missing counters", reference: 0x80, wantError: "retry metadata is missing"},
-		{name: "short counters", reference: 0x81, required: []byte{6, 1, 3}, wantError: "retry metadata is missing"},
+		{name: "empty counters", reference: 0x80, required: []byte{6, 0}, wantError: "retry metadata has length 0"},
+		{name: "short counters", reference: 0x81, required: []byte{6, 1, 3}, wantError: "retry metadata has length 1"},
+		{name: "long counters", reference: 0x80, required: []byte{6, 3, 3, 2, 0}, wantError: "retry metadata has length 3"},
+		{name: "inconsistent counters", reference: 0x81, required: []byte{6, 2, 3, 5}, wantError: "remaining retries 5 exceed configured maximum 3"},
 		{name: "duplicate counters", reference: 0x80, required: []byte{6, 2, 3, 3, 6, 2, 3, 2}, wantError: "duplicate metadata tag 0x06"},
 		{name: "truncated TLV", reference: 0x81, required: []byte{6, 10, 3}, wantError: "parse metadata"},
 		{name: "missing algorithm", reference: 0x9B, wantError: "incomplete management key metadata"},
@@ -105,10 +108,21 @@ func TestCredentialFactoryFlagDoesNotHideBrokenRequiredMetadata(t *testing.T) {
 			} else {
 				_, err = admin.ReadPINStatus(runtime, piv.PINType(tc.reference))
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(card.TransmittedCommands) != 1 {
+			if !errors.Is(err, piv.ErrMalformedPublicObject) || !strings.Contains(err.Error(), tc.wantError) || len(card.TransmittedCommands) != 1 {
 				t.Fatalf("error=%v commands=%X, want %q from a single metadata read", err, card.TransmittedCommands, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestCredentialRetryMetadataSupportsTwoByteRange(t *testing.T) {
+	for _, max := range []byte{0, 255} {
+		card := emulator.NewCard()
+		card.SetSuccessResponse(0xF7, []byte{6, 2, max, max})
+		status, err := NewAdapter().PINStatus(newSlotDescriptionSession(card), piv.PINTypeCard)
+		if err != nil || status.MaxRetries != int(max) || status.RetriesLeft != int(max) || status.Blocked != (max == 0) {
+			t.Fatalf("retry counters %d/%d: status=%+v err=%v", max, max, status, err)
+		}
 	}
 }
 

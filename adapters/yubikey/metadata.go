@@ -27,7 +27,7 @@ func (a *Adapter) ManagementKeyAlgorithm(session *adapters.Session, key []byte) 
 	case 24:
 		session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "reading YubiKey management metadata for 24-byte key")
 		metadata, err := readManagementKeyMetadata(session.Client, false)
-		if isMetadataCommandUnsupported(err) {
+		if isMetadataUnsupported(err) {
 			session.Observe(adapters.LogLevelDebug, a, "management-key-algorithm", "GET METADATA is unsupported; using 3DES for 24-byte key")
 			return piv.Alg3DES, nil
 		}
@@ -211,11 +211,8 @@ func readVersion(client *piv.Client) (string, error) {
 		P2:  0x00,
 		Le:  -1,
 	}
-	resp, err := client.Execute(cmd)
+	resp, err := client.ExecuteChecked(cmd)
 	if err != nil {
-		return "", err
-	}
-	if err := resp.Err(); err != nil {
 		return "", err
 	}
 	if len(resp.Data) < 3 {
@@ -252,12 +249,8 @@ func readManagementKeyMetadata(client *piv.Client, recoverDefaultFlag bool) (yub
 	return metadata, nil
 }
 
-// isMetadataUnsupported matches the status words used by legacy fallback paths.
+// isMetadataUnsupported reports a direct unsupported instruction or class.
 func isMetadataUnsupported(err error) bool {
-	return iso7816.IsStatus(err, iso7816.SwInsNotSupported) || iso7816.IsStatus(err, iso7816.SwClaNotSupported)
-}
-
-func isMetadataCommandUnsupported(err error) bool {
 	status, _ := piv.CommandResponseStatus(err)
 	return status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported
 }
@@ -278,7 +271,7 @@ func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.Manag
 	}
 	metadata, err := readManagementKeyMetadata(session.Client, true)
 	if err != nil {
-		if !isMetadataCommandUnsupported(err) {
+		if !isMetadataUnsupported(err) {
 			return adapters.ManagementKeyStatus{}, fmt.Errorf("yubikey: read management key metadata: %w", err)
 		}
 		metadata.DefaultReason = piv.DefaultReasonUnsupported

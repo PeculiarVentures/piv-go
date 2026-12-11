@@ -155,3 +155,73 @@ func TestPublicKeyFallbackPreservesMalformedTemplateError(t *testing.T) {
 		t.Fatalf("malformed template must not be hidden by certificate fallback: key=%v err=%v", key, err)
 	}
 }
+
+func TestPublicKeyReadDoesNotFallbackAfterMetadataContinuationFailure(t *testing.T) {
+	for _, sw := range []uint16{iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound, iso7816.SwInsNotSupported, iso7816.SwClaNotSupported} {
+		t.Run(fmt.Sprintf("%04X", sw), func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetResponse(0xF7, nil, 0x6101)
+			card.SetResponse(0xC0, nil, sw)
+			// Even valid public storage cannot substitute for a failed metadata exchange.
+			setYubiKeySlotObjectResponse(t, card, piv.SlotAuthentication, iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, mustCreateYubiKeyTestCertificate(t))))
+
+			key, err := NewAdapter().ReadPublicKey(newSlotDescriptionSession(card), piv.SlotAuthentication)
+			if key != nil || !errors.Is(err, iso7816.StatusError(sw)) || errors.Is(err, piv.ErrPublicKeyNotFound) {
+				t.Fatalf("key = %v, error = %v, want continuation failure %04X", key, err, sw)
+			}
+			if findCommand(card, 0xCB) != nil {
+				t.Fatalf("failed GET METADATA triggered a GET DATA fallback: %X", card.TransmittedCommands)
+			}
+		})
+	}
+}
+
+func TestSlotPublicReadsRetainUnqualifiedStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tag  uint
+		slot piv.Slot
+		sw   uint16
+	}{
+		{name: "standard", tag: 0x5FC105, slot: piv.SlotAuthentication, sw: iso7816.SwFileNotFound},
+		{name: "standalone file not found", tag: 0x5FFF9A, slot: piv.SlotAuthentication, sw: iso7816.SwReferencedDataNotFound},
+		{name: "standalone wrong data", tag: 0x5FFF9A, slot: piv.SlotAuthentication, sw: iso7816.SwWrongData},
+		{name: "standalone unsupported", tag: 0x5FFF9A, slot: piv.SlotAuthentication, sw: iso7816.SwInsNotSupported},
+		{name: "attestation", tag: yubiKeyObjectAttestation, slot: SlotAttestation, sw: iso7816.SwWrongData},
+	} {
+		for _, source := range []string{"direct", "continuation", "transport"} {
+			t.Run(tc.name+"/"+source, func(t *testing.T) {
+				card := emulator.NewCard()
+				card.SetSuccessResponse(0xF7, encodeSlotMetadataTLV(piv.AlgECCP256, false, yubiKeyTestPoint(t)))
+				card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+				wantCause := iso7816.StatusError(tc.sw)
+				wantState := adapters.SlotStateError
+				switch source {
+				case "direct":
+					setYubiKeyDataResponse(card, tc.tag, nil, tc.sw)
+					wantCause, wantState = nil, adapters.SlotStateAbsent
+				case "continuation":
+					setYubiKeyDataResponse(card, tc.tag, nil, 0x6101)
+					card.SetResponse(0xC0, nil, tc.sw)
+				case "transport":
+					wantCause = fmt.Errorf("GET DATA transport: %w", wantCause)
+					card.RegisterPrefixHandler(yubiKeyGetDataPrefix(tc.tag), func(*emulator.Card, []byte) ([]byte, error) {
+						return nil, wantCause
+					})
+				}
+
+				d, err := NewAdapter().DescribeSlot(newSlotDescriptionSession(card), tc.slot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotState, gotErr := d.CertState, d.CertError
+				if tc.tag == 0x5FFF9A {
+					gotState, gotErr = d.StandaloneKeyState, d.StandaloneKeyError
+				}
+				if gotState != wantState || !errors.Is(gotErr, wantCause) || !errors.Is(d.PublicKeyError, wantCause) {
+					t.Fatalf("description = %+v, want state %s and cause %v", d, wantState, wantCause)
+				}
+			})
+		}
+	}
+}
