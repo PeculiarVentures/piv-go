@@ -75,6 +75,15 @@ func (c *Client) WithOperationStep(step operation.Step) *Client {
 	return &scoped
 }
 
+// ConfirmOperationFallback records a verified alternative after a rejected
+// command created by WithOperationStep. Built-in adapters supply a rule for
+// the exact direct response that allowed fallback.
+func (c *Client) ConfirmOperationFallback(rule func(operation.CommandEvidence) bool) {
+	if c != nil && c.operationCommand != nil {
+		c.operationCommand.ConfirmFallback(rule)
+	}
+}
+
 // FinishOperation wraps an operation error with its final evidence. Built-in
 // adapter implementations call this after completing their transaction.
 func FinishOperation(tracker *operation.Tracker, err error) error {

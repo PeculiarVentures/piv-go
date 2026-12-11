@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -29,7 +30,8 @@ func (a *Adapter) SerialNumber(session *adapters.Session) ([]byte, error) {
 }
 
 func serialNumberForSelectedPIV(session *adapters.Session) ([]byte, error) {
-	resp, pivErr := session.Client.ExecuteChecked(&iso7816.Command{Cla: 0x00, Ins: 0xF8, P1: 0x00, P2: 0x00, Le: 0x00})
+	read := session.Client.WithOperationStep(operation.Step{Role: operation.Read})
+	resp, pivErr := read.ExecuteChecked(&iso7816.Command{Ins: 0xF8, Le: 0x00})
 	if pivErr == nil {
 		if len(resp.Data) == 4 && resp.Data[0]|resp.Data[1]|resp.Data[2]|resp.Data[3] != 0 {
 			return append([]byte(nil), resp.Data...), nil

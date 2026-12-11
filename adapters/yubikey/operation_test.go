@@ -18,6 +18,8 @@ type outcomeTestCard struct {
 	endErr         error
 }
 
+func (c *outcomeTestCard) DirectAPDUResponses(transport any) bool { return c == transport }
+
 func (c *outcomeTestCard) Transmit(command []byte) ([]byte, error) {
 	if c.transmitBefore != nil {
 		if err := c.transmitBefore(command); err != nil {

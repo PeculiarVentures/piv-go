@@ -153,7 +153,7 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 				return err
 			}
 			err := verifyReplacementStorage(slotStep(client, operation.Verify, "persist public key", slot, s.tag), s.tag, empty)
-			if isNotFound(err) {
+			if _, direct := piv.CommandResponseStatus(err); direct && isNotFound(err) {
 				return nil
 			}
 			return err

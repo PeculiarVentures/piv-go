@@ -52,6 +52,10 @@ type cardHandle interface {
 	Disconnect(scard.Disposition) error
 }
 
+// DirectAPDUResponses reports that Transmit returns the result of one native
+// APDU exchange.
+func (c *Card) DirectAPDUResponses(transport any) bool { return c == transport }
+
 // Transmit sends an APDU command to the card and returns the native result.
 // An error matching iso7816.ErrNotTransmitted reports a rejection before the
 // native Transmit call and also matches the original rejection cause.
