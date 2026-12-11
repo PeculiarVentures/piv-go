@@ -76,7 +76,13 @@ func (a *Adapter) CertificateChangeNeeded(session *adapters.Session, slot piv.Sl
 }
 
 // ApplyCertificateChange rechecks the slot and applies the change only when
-// current card state requires it.
+// current card state requires it. The transaction checks the slot and certificate
+// key before writing. Completion requires successful responses to every
+// planned object write, including preserving or clearing stored public data
+// when needed. A qualified successful PUT DATA response confirms its supplied
+// object value for this operation. Successful installation does not add a
+// second certificate read. A failed replacement may perform readback and
+// recovery, recorded separately from the attempted installation.
 func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slot, certData []byte) (changed bool, err error) {
 	id := piv.OperationPutCertificate
 	if certData == nil {

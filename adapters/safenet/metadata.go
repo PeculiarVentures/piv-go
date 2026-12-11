@@ -1,6 +1,7 @@
 package safenet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -180,16 +181,37 @@ func readMetadataTag(client *piv.Client, tag uint) error {
 }
 
 func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string) error {
-	client = client.WithOperationStep(operation.Step{Stage: stage, Role: operation.Target, Object: tag})
-	if err := client.PutData(tag, value); err != nil {
-		// Preserve the legacy success for these statuses. The operation cannot
-		// use the rejected write as proof that the object was cleared.
-		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) || iso7816.IsStatus(err, iso7816.SwWrongData) {
-			return nil
-		}
-		return err
+	write := client.WithOperationStep(operation.Step{Stage: stage, Role: operation.Target, Object: tag})
+	writeErr := write.PutData(tag, value)
+	if writeErr == nil {
+		return nil
 	}
-	return nil
+	// A missing-object reply or wrong data can prompt a readback when
+	// GET DATA reads the entire object. A generation object contains private material
+	// that this read cannot establish as absent.
+	status, direct := piv.CommandResponseStatus(writeErr)
+	if !direct || (status != iso7816.SwWrongData && !isSafeNetClearAbsence(status)) ||
+		!bytes.Equal(value, []byte{0x53, 0x00}) {
+		return writeErr
+	}
+	read := client.WithOperationStep(operation.Step{Stage: "verify cleared object", Role: operation.Verify, Object: tag})
+	data, readErr := read.GetData(tag)
+	readStatus, directRead := piv.CommandResponseStatus(readErr)
+	if (readErr == nil && bytes.Equal(data, value)) || (directRead && isSafeNetClearAbsence(readStatus)) {
+		write.ConfirmOperationFallback(func(e operation.CommandEvidence) bool {
+			return e.Header == [4]byte{0x00, 0xDB, 0x3F, 0xFF} &&
+				e.Step.Object == tag && e.Status == status
+		})
+		return nil
+	}
+	if readErr != nil {
+		return errors.Join(writeErr, fmt.Errorf("verify cleared object %X: %w", tag, readErr))
+	}
+	return fmt.Errorf("verify cleared object %X: object is not empty: %w", tag, writeErr)
+}
+
+func isSafeNetClearAbsence(status uint16) bool {
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound
 }
 
 // getCredentialMetadata reports a direct metadata status only if the
