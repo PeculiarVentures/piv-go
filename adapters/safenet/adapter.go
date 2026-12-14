@@ -65,6 +65,11 @@ func (a *Adapter) MatchReader(readerName string) bool {
 	return strings.Contains(name, "safenet") || strings.Contains(name, "etoken")
 }
 
+func isFusionReader(readerName string) bool {
+	name := " " + strings.Join(strings.Fields(strings.ToLower(readerName)), " ") + " "
+	return strings.Contains(name, " etoken fusion ") || strings.Contains(name, " safenet fusion ")
+}
+
 // CHUID returns the token CHUID object for SafeNet tokens.
 //
 // SafeNet can expose CHUID at the standard PIV address and at a vendor alias.

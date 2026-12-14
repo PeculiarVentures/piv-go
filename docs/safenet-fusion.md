@@ -42,6 +42,28 @@ template leaves private-key presence unknown unless there is separate evidence
 from the card. See the [tag allowlist], [ISO 7816 statuses] and the
 [public-key lifecycle](public-key-lifecycle.md).
 
+## Empty public objects during reset
+
+On 2026-12-11, a read-only PC/SC check on a SafeNet eToken Fusion PIV returned
+direct `6A80` with no data for the CCC (`5FC107`), both views of slots `9D`
+and `9E`, and additional mirrors advertised by `DF34`, including `FFF30D`
+and `FFF310`. Both CHUID addresses and both views of the populated `9A`
+and `9C` slots returned data. The check used no credentials or writes.
+
+For readers identified as SafeNet or eToken Fusion, the adapter accepts a
+direct `6A80` from `GET DATA` for the CCC during reset and for public mirrors
+advertised by `DF34` that the cleanup sequence clears. The dedicated
+`9E` mirror clear uses the same readback path and the existing public-object
+rule for `FFF301`, including on a card that omits that tag from `DF34`.
+Initialization with container cleanup uses the same mirror rules.
+
+If `PUT DATA 53 00` is rejected with `6A80`, `6A82`, or `6A88`, the
+adapter reads back the object. A qualified absence response or an empty
+`53 00` completes the clear. A populated object or an unverified read stops
+the operation. Clears of the vendor generation containers `7F48` and
+`7F49` require a successful write. The hardware check covered reads.
+Emulator tests cover rejected writes and their readback during reset.
+
 ## Management-key retry status and rotation
 
 The SDK reads the SafeNet credential metadata object `FF840B` without

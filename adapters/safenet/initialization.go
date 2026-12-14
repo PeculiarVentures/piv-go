@@ -167,8 +167,8 @@ func (a *Adapter) clearContainers(session *adapters.Session, structure safeNetTo
 		}
 	}
 
-	readerName := " " + strings.Join(strings.Fields(strings.ToLower(session.ReaderName)), " ") + " "
-	if strings.Contains(readerName, " etoken fusion ") || strings.Contains(readerName, " safenet fusion ") {
+	fusion := isFusionReader(session.ReaderName)
+	if fusion {
 		// Fusion cards can omit the Card Authentication containers from DF35 and DF34.
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing the Card Authentication slot")
 		if err := a.resetSlot(session.Client, piv.SlotCardAuth); err != nil {
@@ -180,10 +180,10 @@ func (a *Adapter) clearContainers(session *adapters.Session, structure safeNetTo
 		record(safeNetCardAuthMirrorTag, 0x53)
 	}
 
-	return a.clearContainersInternal(session, structure, record)
+	return a.clearContainersInternal(session, structure, fusion, record)
 }
 
-func (a *Adapter) clearContainersInternal(session *adapters.Session, structure safeNetTokenStructure, record func(tag uint, suffix uint)) error {
+func (a *Adapter) clearContainersInternal(session *adapters.Session, structure safeNetTokenStructure, fusion bool, record func(tag uint, suffix uint)) error {
 	generationSupported := make(map[uint]struct{}, len(structure.generationTags))
 	for _, tag := range structure.generationTags {
 		generationSupported[tag] = struct{}{}
@@ -198,7 +198,9 @@ func (a *Adapter) clearContainersInternal(session *adapters.Session, structure s
 			continue
 		}
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing mirror object %06X/53", tag)
-		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x53, nil), "clear mirror object"); err != nil {
+		// Fusion reports empty public mirrors advertised by DF34 as 6A80.
+		step := operation.Step{Stage: "clear mirror object", Object: tag}
+		if err := clearSafeNetObject(session.Client, step, iso7816.EncodeTLV(0x53, nil), fusion); err != nil {
 			return fmt.Errorf("safenet: clear mirror object %X: %w", tag, err)
 		}
 		if record != nil {
@@ -211,14 +213,16 @@ func (a *Adapter) clearContainersInternal(session *adapters.Session, structure s
 			continue
 		}
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing generation object %06X/7F48", tag)
-		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x7F48, nil), "clear private key"); err != nil {
+		private := operation.Step{Stage: "clear private key", Object: tag}
+		if err := clearSafeNetObject(session.Client, private, iso7816.EncodeTLV(0x7F48, nil), false); err != nil {
 			return fmt.Errorf("safenet: clear generation object %X 7F48: %w", tag, err)
 		}
 		if record != nil {
 			record(tag, 0x7F48)
 		}
 		session.Observe(adapters.LogLevelDebug, a, "clear-containers", "clearing generation object %06X/7F49", tag)
-		if err := clearSafeNetObject(session.Client, tag, iso7816.EncodeTLV(0x7F49, nil), "clear generation public object"); err != nil {
+		public := operation.Step{Stage: "clear generation public object", Object: tag}
+		if err := clearSafeNetObject(session.Client, public, iso7816.EncodeTLV(0x7F49, nil), false); err != nil {
 			return fmt.Errorf("safenet: clear generation object %X 7F49: %w", tag, err)
 		}
 		if record != nil {

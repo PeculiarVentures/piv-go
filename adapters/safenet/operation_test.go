@@ -290,6 +290,9 @@ func TestSafeNetCertificateNoOpAndAppliedAfterEnd(t *testing.T) {
 }
 
 func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
+	const additionalMirror uint = 0xFFF30D
+	advertisedMirrors := []uint{0xFFF305, additionalMirror}
+	wrongData := emulator.BuildResponse(nil, iso7816.SwWrongData)
 	beginFailure := errors.New("begin reset")
 	endFailure := errors.New("end reset")
 	for _, tc := range []struct {
@@ -297,6 +300,9 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 		beginErr    error
 		endErr      error
 		pukStatus   uint16
+		readerName  string
+		mirrorTags  []uint
+		clearTag    uint
 		clearStatus uint16
 		aliasProbe  []byte
 		clearProbe  []byte
@@ -316,32 +322,54 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 		{name: "direct wrong data for both CHUID views", clearStatus: 0x6A80, clearProbe: emulator.BuildResponse(nil, 0x6A80), aliasProbe: emulator.BuildResponse(nil, 0x6A80), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 		{name: "direct read verifies slot absence", clearStatus: 0x6A82, clearProbe: emulator.BuildResponse(nil, 0x6A88), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 		{name: "readback verifies empty slot value after wrong data", clearStatus: 0x6A80, clearProbe: emulator.BuildSuccessResponse([]byte{0x53, 0}), endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
+		{name: "Fusion CCC absent", clearTag: piv.ObjectCCC, clearStatus: 0x6A80, clearProbe: wrongData, endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
+		{name: "Fusion additional advertised mirror absent", mirrorTags: advertisedMirrors, clearTag: additionalMirror, clearStatus: 0x6A80, clearProbe: wrongData, endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
+		{name: "Fusion Card Authentication mirror absent", clearTag: safeNetCardAuthMirrorTag, clearStatus: 0x6A80, clearProbe: wrongData, endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
+		{name: "other SafeNet CCC still unverified", readerName: "SafeNet eToken 5110", clearTag: piv.ObjectCCC, clearStatus: 0x6A80, clearProbe: wrongData, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "other SafeNet additional mirror still unverified", readerName: "SafeNet eToken 5110", mirrorTags: advertisedMirrors, clearTag: additionalMirror, clearStatus: 0x6A80, clearProbe: wrongData, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "Fusion mirror continuation does not prove absence", mirrorTags: advertisedMirrors, clearTag: additionalMirror, clearStatus: 0x6A80, clearProbe: emulator.BuildResponse(nil, 0x6101), continuedSW: 0x6A80, stage: "verify cleared object", outcome: piv.Unknown},
+		{name: "Fusion generation object still requires successful clear", clearTag: 0xFF900A, clearStatus: 0x6A80, stage: "clear private key", outcome: piv.Unknown},
 		{name: "completed before End failed", endErr: endFailure, stage: "end", outcome: piv.Applied, verified: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			card, session := newResetTokenTestSession()
+			mirrors := tc.mirrorTags
+			if mirrors == nil {
+				mirrors = []uint{0xFFF305, 0xFFF30A}
+			}
+			card, session := newResetTokenTestSessionWithMirrors(mirrors...)
+			if tc.readerName != "" {
+				session.ReaderName = tc.readerName
+			}
+			clearTag := tc.clearTag
+			if clearTag == 0 {
+				clearTag = piv.ObjectCHUID
+			}
 			oldKey := append([]byte(nil), session.ManagementKey...)
 			transport := &mutationFaultCard{Card: card, beginErr: tc.beginErr, endErr: tc.endErr}
 			session.Client = piv.NewClient(transport)
 			if tc.pukStatus != 0 {
 				card.SetResponse(0x24, nil, tc.pukStatus)
 			}
+			clearRejected, probed := false, false
 			if tc.clearStatus != 0 {
 				card.RegisterHandler(func(raw []byte) bool {
 					if !isPutDataCommand(raw) {
 						return false
 					}
 					tag, _, err := decodeSafeNetPutDataCommand(raw)
-					return err == nil && tag == piv.ObjectCHUID
+					return err == nil && tag == clearTag
 				}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+					clearRejected = true
 					return emulator.BuildResponse(nil, tc.clearStatus), nil
 				})
 			}
 			if tc.clearProbe != nil {
 				card.RegisterHandler(isGetDataCommand, func(_ *emulator.Card, raw []byte) ([]byte, error) {
-					aliasSelector := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(safeNetCHUIDAlias))
-					if tc.aliasProbe != nil && bytes.Contains(raw, aliasSelector) {
+					if tc.aliasProbe != nil && isReadObject(raw, safeNetCHUIDAlias) {
 						return tc.aliasProbe, nil
+					}
+					if isReadObject(raw, clearTag) {
+						probed = true
 					}
 					return tc.clearProbe, nil
 				})
@@ -351,6 +379,9 @@ func TestSafeNetResetOutcomeAndVerifiedSession(t *testing.T) {
 			}
 			err := NewAdapter().ResetToken(session, adapters.ResetTokenParams{PUK: defaultPUK})
 			requireSafeNetOutcome(t, err, piv.OperationReset, tc.stage, tc.outcome)
+			if clearRejected != (tc.clearStatus != 0) || probed != (tc.clearProbe != nil) {
+				t.Fatalf("clear rejected=%t readback=%t for object %06X", clearRejected, probed, clearTag)
+			}
 			if tc.clearStatus != 0 && !tc.verified {
 				if !errors.Is(err, iso7816.StatusError(tc.clearStatus)) || hasCommandPrefix(card.TransmittedCommands, []byte{0x00, 0x2C}) {
 					t.Fatalf("unverified clear = %v, continued with credential restoration", err)

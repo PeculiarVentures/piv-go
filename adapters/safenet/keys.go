@@ -229,8 +229,8 @@ func (a *Adapter) resetSlot(client *piv.Client, slot piv.Slot) error {
 	if err != nil {
 		return err
 	}
-	clearMirror := operationbridge.WithOperationStep(client, operation.Step{Stage: "clear mirror public object", Role: operation.Target, Object: mirrorTag, Slot: byte(slot)})
-	if err := clearMirror.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+	clearMirror := operation.Step{Stage: "clear mirror public object", Object: mirrorTag, Slot: byte(slot)}
+	if err := clearSafeNetObject(client, clearMirror, iso7816.EncodeTLV(0x53, nil), false); err != nil {
 		return fmt.Errorf("reset slot %s mirror public object: %w", slot, err)
 	}
 	return nil

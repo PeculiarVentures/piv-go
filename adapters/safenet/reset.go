@@ -88,9 +88,11 @@ func (a *Adapter) resetToken(session *adapters.Session, params adapters.ResetTok
 		return err
 	}
 
+	fusion := isFusionReader(session.ReaderName)
 	for _, object := range piv.KnownObjects() {
 		session.Observe(adapters.LogLevelDebug, a, "reset-token", "clearing PIV data object %06X", object.Tag)
-		if err := clearSafeNetObject(session.Client, object.Tag, iso7816.EncodeTLV(0x53, nil), "clear PIV data object"); err != nil {
+		step := operation.Step{Stage: "clear PIV data object", Object: object.Tag}
+		if err := clearSafeNetObject(session.Client, step, iso7816.EncodeTLV(0x53, nil), fusion && object.Tag == piv.ObjectCCC); err != nil {
 			return fmt.Errorf("reset PIV data object %X: %w", object.Tag, err)
 		}
 	}

@@ -242,7 +242,7 @@ func TestInitializeTokenStopsWhenCardAuthenticationClearFails(t *testing.T) {
 	state := safeNetInitializationEmulator{
 		generationTags: []uint{0xFF900A},
 		mirrorTags:     []uint{0xFFF305},
-		objects:        make(map[uint][]byte),
+		objects:        map[uint][]byte{safeNetCardAuthMirrorTag: {0x53, 1, 0x42}},
 		challenge:      safeNetEmulatorChallenge,
 	}
 	state.install(card)
@@ -252,8 +252,8 @@ func TestInitializeTokenStopsWhenCardAuthenticationClearFails(t *testing.T) {
 	if !iso7816.IsStatus(err, iso7816.SwWrongData) || result != nil {
 		t.Fatalf("initialization = %+v, %v, want card status 6A80", result, err)
 	}
-	if lastCommand := card.TransmittedCommands[len(card.TransmittedCommands)-1]; !bytes.Equal(lastCommand, mirrorWrite) {
-		t.Fatalf("initialization stopped after %X, want Card Authentication mirror write %X", lastCommand, mirrorWrite)
+	if lastCommand := card.TransmittedCommands[len(card.TransmittedCommands)-1]; !isReadObject(lastCommand, safeNetCardAuthMirrorTag) {
+		t.Fatalf("initialization stopped after %X, want Card Authentication mirror readback", lastCommand)
 	}
 }
 

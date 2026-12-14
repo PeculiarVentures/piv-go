@@ -178,8 +178,12 @@ func readMetadataTag(client *piv.Client, tag uint) error {
 	return fmt.Errorf("read SafeNet metadata for tag %X: %w", tag, err)
 }
 
-func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string) error {
-	write := operationbridge.WithOperationStep(client, operation.Step{Stage: stage, Role: operation.Target, Object: tag})
+// allowWrongDataAsAbsence extends the standard SafeNet public-object rules
+// to a Fusion object qualified by the caller.
+func clearSafeNetObject(client *piv.Client, step operation.Step, value []byte, allowWrongDataAsAbsence bool) error {
+	step.Role = operation.Target
+	write := operationbridge.WithOperationStep(client, step)
+	tag := step.Object
 	writeErr := write.PutData(tag, value)
 	if writeErr == nil {
 		return nil
@@ -192,7 +196,7 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string
 		!bytes.Equal(value, []byte{0x53, 0x00}) {
 		return writeErr
 	}
-	empty, readErr := verifySafeNetObjectCleared(client, tag, value)
+	empty, readErr := verifySafeNetObjectCleared(client, tag, value, allowWrongDataAsAbsence)
 	if empty {
 		operationbridge.ConfirmOperationFallback(write, func(e operation.CommandEvidence) bool {
 			return e.Header == [4]byte{0x00, 0xDB, 0x3F, 0xFF} &&
@@ -206,7 +210,7 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte, stage string
 	return fmt.Errorf("verify cleared object %X: object is not empty: %w", tag, writeErr)
 }
 
-func verifySafeNetObjectCleared(client *piv.Client, tag uint, emptyValue []byte) (bool, error) {
+func verifySafeNetObjectCleared(client *piv.Client, tag uint, emptyValue []byte, allowWrongDataAsAbsence bool) (bool, error) {
 	read := func(tag uint) ([]byte, error) {
 		scoped := operationbridge.WithOperationStep(client, operation.Step{
 			Stage: "verify cleared object", Role: operation.Verify, Object: tag,
@@ -214,9 +218,10 @@ func verifySafeNetObjectCleared(client *piv.Client, tag uint, emptyValue []byte)
 		return scoped.GetData(tag)
 	}
 	data, err := read(tag)
-	empty := (err == nil && bytes.Equal(data, emptyValue)) || directlyAbsentPublicObject(tag, err)
-	status, _ := piv.CommandResponseStatus(err)
-	if tag != piv.ObjectCHUID || (!empty && status != iso7816.SwWrongData) {
+	status, direct := piv.CommandResponseStatus(err)
+	empty := err == nil && bytes.Equal(data, emptyValue) || directlyAbsentPublicObject(tag, err) ||
+		allowWrongDataAsAbsence && direct && status == iso7816.SwWrongData
+	if tag != piv.ObjectCHUID || (!empty && !(direct && status == iso7816.SwWrongData)) {
 		return empty, err
 	}
 	// The alias can still expose a CHUID after the standard object is
