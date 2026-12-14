@@ -338,6 +338,9 @@ func (d DeviceInfo) pivFIPSIdentity() (bool, error) {
 	if d.FormFactor&deviceFormFactorFIPS != 0 || maskIncludesFIPSPIV(d.FIPSCapable) || maskIncludesFIPSPIV(d.FIPSApproved) {
 		return true, nil
 	}
+	if err := errors.Join(d.FieldErrors[deviceTagFormFactor], d.FieldErrors[deviceTagFIPSCapable], d.FieldErrors[deviceTagFIPSApproved]); err != nil {
+		return false, err
+	}
 	shape := d.FormFactor & 0x0F
 	if shape >= 1 && shape <= 7 || d.FIPSCapable != nil {
 		return false, nil

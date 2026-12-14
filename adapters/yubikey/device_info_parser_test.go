@@ -139,6 +139,49 @@ func TestDeviceInfoModelAndSigningSources(t *testing.T) {
 	}
 }
 
+func TestDeviceInfoSigningProfilesRespectFIPSIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantModel string
+		firmware        []byte
+		form            byte
+		masks           []byte
+		wantProfiles    bool
+	}{
+		{"4.4.x without FIPS form factor", "YubiKey FIPS (4 Series)", []byte{4, 4, 5}, 1, nil, false},
+		{"ordinary YubiKey 4", "YubiKey 4", []byte{4, 2, 8}, 1, nil, true},
+		{"ordinary YubiKey 5", "YubiKey 5C", []byte{5, 7, 4}, 3, nil, true},
+		{"FIPS form factor", "YubiKey 5C FIPS", []byte{5, 7, 4}, 0x83, nil, false},
+		{"PIV FIPS capable", "YubiKey 5C FIPS", []byte{5, 7, 4}, 3, []byte{0x14, 2, 0, 2, 0x15, 1, 0}, false},
+		{"PIV FIPS approved", "YubiKey 5C FIPS", []byte{5, 7, 4}, 3, []byte{0x14, 1, 0, 0x15, 1, 2}, false},
+		{"unrelated FIPS bits", "YubiKey 5C", []byte{5, 7, 4}, 3, []byte{0x14, 2, 2, 0, 0x15, 1, 1}, true},
+		{"malformed FIPS capable", "", []byte{5, 7, 4}, 3, []byte{0x14, 0}, false},
+		{"duplicate FIPS approved on YubiKey 5", "", []byte{5, 7, 4}, 3, []byte{0x15, 1, 2, 0x15, 1, 0}, false},
+		{"duplicate FIPS approved on YubiKey 4", "", []byte{4, 2, 8}, 1, []byte{0x15, 1, 2, 0x15, 1, 0}, false},
+		{"duplicate FIPS approved on NEO", "", []byte{3, 4, 9}, 1, []byte{0x15, 1, 2, 0x15, 1, 0}, false},
+		{"4.4.x with duplicate FIPS approved", "YubiKey FIPS (4 Series)", []byte{4, 4, 5}, 1, []byte{0x15, 1, 2, 0x15, 1, 0}, false},
+		{"ordinary NEO", "YubiKey NEO", []byte{3, 4, 9}, 1, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := append([]byte{1, 1, 0x10, 4, 1, tc.form, 5, 3}, tc.firmware...)
+			info, err := ParseDeviceInfo([][]byte{page, tc.masks}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if model := info.Model(); model != tc.wantModel || (info.ModelError != nil) != (tc.wantModel == "") {
+				t.Errorf("model=%q error=%v, want %q", model, info.ModelError, tc.wantModel)
+			}
+			snapshot := info.SigningDevice(formatDeviceVersion(tc.firmware))
+			if snapshot.Model != tc.wantModel || snapshot.Firmware != formatDeviceVersion(tc.firmware) {
+				t.Errorf("signing device=%+v, want model=%q firmware=%q", snapshot, tc.wantModel, formatDeviceVersion(tc.firmware))
+			}
+			report := NewAdapter().SigningCapabilities(snapshot)
+			if hasProfiles := len(report.Profiles) != 0; hasProfiles != tc.wantProfiles {
+				t.Errorf("signing profile count=%d, want profiles=%t", len(report.Profiles), tc.wantProfiles)
+			}
+		})
+	}
+}
+
 func TestReadDeviceInfoMultiplePagesKeepFramingSeparate(t *testing.T) {
 	card := newDeviceInfoTestCard(t)
 	padding := iso7816.EncodeTLV(0x40, bytes.Repeat([]byte{0x42}, 243))

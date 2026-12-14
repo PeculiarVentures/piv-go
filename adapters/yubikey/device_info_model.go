@@ -7,6 +7,11 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 )
 
+// The vendor SDK identifies YubiKey 4 FIPS by its 4.4.x firmware.
+func isYubiKey4FIPS(major, minor int) bool {
+	return major == 4 && minor == 4
+}
+
 func (d DeviceInfo) enoughModelFacts() bool {
 	return d.HasFormFactor && d.USBSupported&deviceCapabilityPIV != 0 && d.FormFactor&deviceFormFactorSecurityKey == 0
 }
@@ -31,13 +36,21 @@ func (d DeviceInfo) modelName() string {
 	if majorErr != nil || minorErr != nil || patchErr != nil {
 		return ""
 	}
+	if isYubiKey4FIPS(major, minor) {
+		return "YubiKey FIPS (4 Series)"
+	}
+	fips, err := d.pivFIPSIdentity()
+	if err != nil {
+		return ""
+	}
 	switch {
+	case major == 3 && fips:
+		return ""
 	case major == 3:
 		return "YubiKey NEO"
+	case major == 4 && fips:
+		return "YubiKey FIPS (4 Series)"
 	case major == 4:
-		if d.FormFactor&deviceFormFactorFIPS != 0 {
-			return "YubiKey FIPS (4 Series)"
-		}
 		return "YubiKey 4"
 	case major < 5 || major > 6 || major == 5 && (minor == 0 || minor == 2 && patch < 3 || minor == 5 && patch < 2):
 		return ""
@@ -67,7 +80,7 @@ func (d DeviceInfo) modelName() string {
 	default:
 		return ""
 	}
-	if d.FormFactor&deviceFormFactorFIPS != 0 {
+	if fips {
 		return name + " FIPS"
 	}
 	if d.PINComplexity {
