@@ -181,3 +181,72 @@ func TestSafeNetKeyDeletionPlanCannotApplyToAnotherSlot(t *testing.T) {
 		t.Fatalf("wrong-slot apply = %+v, %v, APDUs = %X", result, err, card.TransmittedCommands)
 	}
 }
+
+func TestSafeNetSlotRemovalRequiresCompanionEvidence(t *testing.T) {
+	const slot = piv.SlotSignature
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	certificate := buildCertificateObject(mustCreateSafeNetTestCertificate(t))
+	endFailure := errors.New("end slot removal")
+	for _, op := range []struct {
+		id     string
+		remove func(*Adapter, *adapters.Session, piv.Slot) error
+	}{
+		{piv.OperationDeleteKey, (*Adapter).DeleteKey},
+		{piv.OperationResetSlot, (*Adapter).ResetSlot},
+	} {
+		for _, object := range []struct {
+			name  string
+			stage string
+			tag   uint
+		}{
+			{"standard", "clear standard slot object", standard},
+			{"mirror", "clear mirror public object", mirror},
+		} {
+			for _, fault := range []string{"opaque clear", "rejected clear", "opaque preflight absence"} {
+				t.Run(op.id+"/"+object.name+"/"+fault, func(t *testing.T) {
+					storage := &safeNetScenarioEmulator{objects: map[uint][]byte{standard: certificate, mirror: certificate}}
+					card := NewDeleteKeyEmulatorCard()
+					card.RegisterHandler(isGetDataCommand, storage.handleGetData)
+					card.RegisterHandler(isPutDataCommand, storage.handlePutData)
+					direct, faultSeen := true, false
+					transport := &mutationFaultCard{Card: card, endErr: endFailure, direct: func() bool { return direct }}
+					transport.intercept = func(raw []byte) ([]byte, error, bool) {
+						direct = true
+						if fault == "opaque preflight absence" && isReadObject(raw, object.tag) {
+							direct, faultSeen = false, true
+							return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil, true
+						}
+						if fault != "opaque preflight absence" && isPutDataCommand(raw) {
+							tag, _, err := decodeSafeNetPutDataCommand(raw)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if tag == object.tag {
+								faultSeen = true
+								if fault == "rejected clear" {
+									return emulator.BuildResponse(nil, iso7816.SwSecurityNotSatisfied), nil, true
+								}
+								direct = false
+								return emulator.BuildSuccessResponse(nil), nil, true
+							}
+						}
+						return nil, nil, false
+					}
+					session := adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+					stage := "end"
+					if fault == "rejected clear" {
+						stage = object.stage
+					}
+					result := requireSafeNetOutcome(t, op.remove(NewAdapter(), session, slot), op.id, stage, piv.Unknown)
+					if !errors.Is(result, endFailure) || !faultSeen || !bytes.Equal(storage.objects[object.tag], certificate) {
+						t.Fatalf("fault or unchanged object missing: %v", result)
+					}
+					if fault == "rejected clear" && !iso7816.IsStatus(result, iso7816.SwSecurityNotSatisfied) {
+						t.Fatalf("write rejection was lost: %v", result)
+					}
+				})
+			}
+		}
+	}
+}

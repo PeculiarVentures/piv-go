@@ -9,6 +9,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
 	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func assertNoResetMutation(t *testing.T, card *emulator.Card) {
@@ -81,6 +82,37 @@ func TestResetPreflightFailuresDoNotBlockCredentials(t *testing.T) {
 				assertNoResetMutation(t, card)
 			})
 		}
+	}
+}
+
+func TestResetRequiresAttestedOCCRejectionBeforeBlockingCredentials(t *testing.T) {
+	for _, status := range []uint16{iso7816.SwReferencedDataNotFound, iso7816.SwInsNotSupported, iso7816.SwClaNotSupported} {
+		t.Run(fmt.Sprintf("OCC status %04X", status), func(t *testing.T) {
+			card := emulator.NewCard()
+			card.RegisterINSHandler(yubiKeyInsGetMetadata, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+				if raw[3] == 0x96 {
+					return emulator.BuildResponse(nil, status), nil
+				}
+				return emulator.BuildSuccessResponse(encodePINMetadataTLV(3, 1, false)), nil
+			})
+			card.SetResponse(0x20, nil, iso7816.SwAuthBlocked)
+			direct := true
+			transport := &outcomeTestCard{Card: card, direct: func() bool { return direct }, transmitBefore: func(raw []byte) error {
+				direct = raw[1] != yubiKeyInsGetMetadata || raw[3] != 0x96
+				return nil
+			}}
+			session := newYubiKeyPolicySession(card)
+			session.Client = piv.NewClient(transport)
+			err := NewAdapter().ResetToken(session, adapters.ResetTokenParams{})
+			requireYubiKeyOutcome(t, err, piv.OperationReset, "preflight", piv.NotSent)
+			if !errors.Is(err, iso7816.StatusError(status)) || errors.Is(err, ErrBioResetUnsupported) {
+				t.Fatalf("opaque OCC read lost original status: %v", err)
+			}
+			assertNoResetMutation(t, card)
+			if len(card.TransmittedCommands) != 1 || card.TransmittedCommands[0][3] != 0x96 {
+				t.Fatalf("reset continued past unproven OCC status: %X", card.TransmittedCommands)
+			}
+		})
 	}
 }
 
@@ -159,6 +191,47 @@ func TestResetBlockingDoesNotTreatSuccessAsBlocked(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResetBlockingRequiresAttestedStatusFromOriginalCommand(t *testing.T) {
+	for _, credential := range []struct {
+		name string
+		ins  byte
+	}{
+		{"PIN", 0x20},
+		{"PUK", 0x2C},
+	} {
+		for _, continued := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/continued=%t", credential.name, continued), func(t *testing.T) {
+				card := emulator.NewCard()
+				card.RegisterINSHandler(yubiKeyInsGetMetadata, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+					if raw[3] == 0x96 {
+						return emulator.BuildResponse(nil, iso7816.SwReferencedDataNotFound), nil
+					}
+					return emulator.BuildSuccessResponse(encodePINMetadataTLV(3, 1, false)), nil
+				})
+				card.SetResponse(0x20, nil, iso7816.SwAuthBlocked)
+				card.SetResponse(0x2C, nil, iso7816.SwAuthBlocked)
+				if continued {
+					card.SetResponse(credential.ins, nil, 0x6101)
+					card.SetResponse(0xC0, nil, iso7816.SwAuthBlocked)
+				}
+				direct := true
+				transport := &outcomeTestCard{Card: card, direct: func() bool { return direct }, transmitBefore: func(cmd []byte) error {
+					direct = continued || cmd[1] != credential.ins
+					return nil
+				}}
+				session := newYubiKeyPolicySession(card)
+				session.Client = piv.NewClient(transport)
+				err := NewAdapter().ResetToken(session, adapters.ResetTokenParams{})
+				requireYubiKeyOutcome(t, err, piv.OperationReset, "block "+credential.name, piv.Unknown)
+				if !errors.Is(err, iso7816.StatusError(iso7816.SwAuthBlocked)) || findCommand(card, credential.ins) == nil ||
+					findCommand(card, 0xFB) != nil || credential.ins == 0x20 && findCommand(card, 0x2C) != nil {
+					t.Fatalf("reset advanced after unproven blocked status: %v, commands %X", err, card.TransmittedCommands)
+				}
+			})
+		}
 	}
 }
 

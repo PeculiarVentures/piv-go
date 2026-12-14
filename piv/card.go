@@ -18,6 +18,24 @@ type Card interface {
 	Close() error
 }
 
+// DirectAPDUCard is the optional transport contract for proving a direct
+// response. A true DirectAPDUResponses result promises that each successful
+// Transmit returns the card's response to that one APDU. Transports that
+// buffer or split commands, follow continuations, retry exchanges, or
+// synthesize responses cannot attest to direct responses. A transparent
+// wrapper may explicitly attest if it preserves this behavior. The client
+// passes the selected Card as transport. An implementation must check that
+// transport identifies its own receiver so an embedding wrapper cannot
+// inherit the attestation by accident.
+//
+// Built-in logging and Secure Messaging already provide evidence for their
+// actual exchanges. A Card without attestation remains usable. Its responses
+// are insufficient to prove that a mutation was refused or applied.
+type DirectAPDUCard interface {
+	Card
+	DirectAPDUResponses(transport any) bool
+}
+
 // withoutNotTransmitted preserves the cause while withholding the
 // frame-level marker when the enclosing exchange may have sent data.
 func withoutNotTransmitted(err error) error {

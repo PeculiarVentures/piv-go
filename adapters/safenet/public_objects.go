@@ -31,6 +31,30 @@ type missingPublicObjectError struct{ error }
 func (e missingPublicObjectError) Unwrap() error      { return e.error }
 func (e missingPublicObjectError) StatusWord() uint16 { return iso7816.SwFileNotFound }
 
+// A status from the original GET DATA can establish absence. A GET RESPONSE
+// or transport error with the same status cannot verify the object state.
+func directlyAbsentPublicObject(tag uint, err error) bool {
+	status, direct := piv.CommandResponseStatus(err)
+	if !direct {
+		return false
+	}
+	switch status {
+	case iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound:
+		return true
+	case iso7816.SwWrongData:
+		return safeNetAllowsWrongDataAsAbsence(tag)
+	default:
+		return false
+	}
+}
+
+func describePublicObjectForProof(tag uint, data []byte, err error) adapters.SlotDescription {
+	if directlyAbsentPublicObject(tag, err) {
+		err = iso7816.StatusError(iso7816.SwFileNotFound)
+	}
+	return adapterslots.DescribeDataObject(data, err)
+}
+
 type missingCHUIDAliasError struct{ error }
 
 func (e missingCHUIDAliasError) Unwrap() error { return e.error }

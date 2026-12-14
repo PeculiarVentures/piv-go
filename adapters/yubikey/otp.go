@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -127,7 +129,7 @@ func executeOTP(client *piv.Client, step string, command *iso7816.Command) (data
 			err = errors.Join(err, ErrPIVRestore, &OTPAppletError{Step: "restore PIV applet", Err: restoreErr})
 		}
 	}()
-	selectResponse, err := client.Execute(&iso7816.Command{
+	selectResponse, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Select}).Execute(&iso7816.Command{
 		Cla: 0x00, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: otpAID, Le: 256,
 	})
 	if err != nil {
@@ -139,7 +141,7 @@ func executeOTP(client *piv.Client, step string, command *iso7816.Command) (data
 	if err := selectResponse.Err(); err != nil {
 		return nil, &OTPAppletError{Step: "select OTP applet", Err: err}
 	}
-	response, err := client.Execute(command)
+	response, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read}).Execute(command)
 	if err != nil {
 		return nil, &OTPAppletError{Step: step, Err: err}
 	}

@@ -15,20 +15,22 @@ import (
 func TestSafeNetStandardCredentialRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		id     string
 		run    func(*adapters.Runtime, string, string) error
 		header []byte
 		kind   piv.CredentialKind
 		step   piv.CredentialStep
 	}{
-		{"change PIN", admin.ChangePIN, []byte{0x00, 0x24, 0x00, 0x80}, piv.CredentialPIN, piv.CredentialStepChange},
-		{"change PUK", admin.ChangePUK, []byte{0x00, 0x24, 0x00, 0x81}, piv.CredentialPUK, piv.CredentialStepChange},
-		{"unblock PIN", admin.UnblockPIN, []byte{0x00, 0x2C, 0x00, 0x80}, piv.CredentialPUK, piv.CredentialStepResetRetryCounter},
+		{"change PIN", piv.OperationChangePIN, admin.ChangePIN, []byte{0x00, 0x24, 0x00, 0x80}, piv.CredentialPIN, piv.CredentialStepChange},
+		{"change PUK", piv.OperationChangePUK, admin.ChangePUK, []byte{0x00, 0x24, 0x00, 0x81}, piv.CredentialPUK, piv.CredentialStepChange},
+		{"unblock PIN", piv.OperationUnblockPIN, admin.UnblockPIN, []byte{0x00, 0x2C, 0x00, 0x80}, piv.CredentialPUK, piv.CredentialStepResetRetryCounter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := emulator.NewCard()
 			card.SetResponse(tc.header[1], nil, 0x63C2)
 			runtime := adapters.NewRuntime(adapters.NewSession(piv.NewClient(card)), NewAdapter())
 			err := tc.run(runtime, "12345678", "654321")
+			requireSafeNetOutcome(t, err, tc.id, "write", piv.Unknown)
 			var rejection *piv.CredentialRejectedError
 			if !errors.As(err, &rejection) || rejection.Kind != tc.kind || rejection.Step != tc.step ||
 				rejection.RetriesLeft != 2 || rejection.Blocked || !errors.Is(err, iso7816.StatusError(0x63C2)) {

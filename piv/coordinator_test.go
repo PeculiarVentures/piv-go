@@ -16,6 +16,8 @@ type coordinatedTestCard struct {
 	close    func() error
 }
 
+func (c *coordinatedTestCard) DirectAPDUResponses(transport any) bool { return c == transport }
+
 func (c *coordinatedTestCard) Transmit(command []byte) ([]byte, error) {
 	if c.transmit != nil {
 		return c.transmit(command)

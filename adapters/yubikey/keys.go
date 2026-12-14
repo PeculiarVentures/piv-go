@@ -12,6 +12,8 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -41,7 +43,9 @@ const (
 // the slot's previous policies.
 // The outer transaction can reselect PIV. The firmware preflight can also
 // switch to OTP or Management and return to PIV before key generation.
-func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (crypto.PublicKey, error) {
+func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte, pinPolicy byte, touchPolicy byte) (publicKey crypto.PublicKey, err error) {
+	tracker := operation.New(piv.OperationGenerateKey)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return nil, err
 	}
@@ -51,10 +55,14 @@ func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorith
 	if _, err := piv.ObjectIDForSlot(slot); err != nil {
 		return nil, err
 	}
-	var publicKey crypto.PublicKey
-	err := session.WithTransaction(func(scoped *adapters.Session) error {
+	tracker.SetStage("begin")
+	err = trackSession(session, tracker).WithTransaction(func(scoped *adapters.Session) error {
+		tracker.SetStage("preflight")
 		var err error
 		publicKey, err = a.generateKey(scoped, slot, algorithm, pinPolicy, touchPolicy)
+		if err == nil {
+			tracker.Confirm()
+		}
 		return err
 	})
 	return publicKey, err
@@ -70,7 +78,7 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 		return nil, err
 	}
 	session.Observe(adapters.LogLevelDebug, a, "generate-key", "issuing GENERATE ASYMMETRIC KEY PAIR for %s", slot)
-	publicKey, err := session.Client.GenerateKeyPairWithPolicies(slot, algorithm, pinPolicy, touchPolicy)
+	publicKey, err := slotStep(session.Client, operation.Target, "generate command", slot, 0).GenerateKeyPairWithPolicies(slot, algorithm, pinPolicy, touchPolicy)
 	if err != nil {
 		return nil, mutationError(slot, "generate key", "generate command", true, err)
 	}
@@ -90,7 +98,9 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 // AA/AB tags and the device applies its own defaults.
 // The outer transaction can reselect PIV. The firmware preflight can also
 // switch to OTP or Management and return to PIV before private-key import.
-func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
+func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) (err error) {
+	tracker := operation.New(piv.OperationImportKey)
+	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if err := requireSessionClient(session); err != nil {
 		return err
 	}
@@ -107,8 +117,14 @@ func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm 
 	if _, err := piv.EncodePublicKeyObject(algorithm, publicKey); err != nil {
 		return err
 	}
-	return session.WithTransaction(func(scoped *adapters.Session) error {
-		return a.importKey(scoped, slot, algorithm, privateKey, publicKey, pinPolicy, touchPolicy)
+	tracker.SetStage("begin")
+	return trackSession(session, tracker).WithTransaction(func(scoped *adapters.Session) error {
+		tracker.SetStage("preflight")
+		if err := a.importKey(scoped, slot, algorithm, privateKey, publicKey, pinPolicy, touchPolicy); err != nil {
+			return err
+		}
+		tracker.Confirm()
+		return nil
 	})
 }
 
@@ -125,7 +141,7 @@ func (a *Adapter) importKey(session *adapters.Session, slot piv.Slot, algorithm 
 		return err
 	}
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "issuing IMPORT KEY for %s", slot)
-	if err := session.Client.ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy); err != nil {
+	if err := slotStep(session.Client, operation.Target, "import command", slot, 0).ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy); err != nil {
 		return mutationError(slot, "import key", "import command", true, err)
 	}
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "ensuring imported public key is available for %s", slot)
@@ -139,14 +155,14 @@ func (a *Adapter) importKey(session *adapters.Session, slot piv.Slot, algorithm 
 // ML-DSA import requires native metadata. With that evidence available, the
 // card can accept or reject the key before existing public objects are touched.
 func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algorithm byte, privateKey crypto.PrivateKey, publicKey crypto.PublicKey, pinPolicy, touchPolicy byte) error {
-	const operation = "import ML-DSA key"
+	const action = "import ML-DSA key"
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
-		return fmt.Errorf("%s in slot %s: %w", operation, slot, err)
+		return fmt.Errorf("%s in slot %s: %w", action, slot, err)
 	}
 	owned, marked, _, err := inspectStandaloneStorage(session.Client, slot, tag)
 	if err != nil {
-		return fmt.Errorf("%s in slot %s: %w", operation, slot, err)
+		return fmt.Errorf("%s in slot %s: %w", action, slot, err)
 	}
 	if _, err := readSlotMetadata(session.Client, slot); err != nil && !isNotFound(err) {
 		return fmt.Errorf("read slot %s metadata before ML-DSA import: %w", slot, err)
@@ -155,30 +171,39 @@ func (a *Adapter) importMLDSAKey(session *adapters.Session, slot piv.Slot, algor
 		return fmt.Errorf("authenticate management key for slot %s: %w", slot, err)
 	}
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "issuing ML-DSA IMPORT KEY for %s", slot)
-	if err := session.Client.ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy); err != nil {
+	if err := slotStep(session.Client, operation.Target, "import command", slot, 0).ImportKey(slot, algorithm, privateKey, pinPolicy, touchPolicy); err != nil {
 		if keyCommandMayHaveChanged(err) {
-			return mutationError(slot, operation, "import command", true, err)
+			return mutationError(slot, action, "import command", true, err)
 		}
-		return fmt.Errorf("%s in slot %s: %w", operation, slot, err)
+		return fmt.Errorf("%s in slot %s: %w", action, slot, err)
 	}
 	// Invalidate previous public evidence after a confirmed key change,
 	// even if the new metadata is unavailable or does not match.
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "clearing previous public records for %s", slot)
 	if owned || marked {
-		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-			return mutationError(slot, operation, "clear previous public key", true, err)
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
+			Role: operation.Prepare, Stage: "clear previous public key",
+			Slot: byte(slot), Object: tag, Required: true,
+		})
+		if err := clear.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+			return mutationError(slot, action, "clear previous public key", true, err)
 		}
 	}
-	if err := session.Client.DeleteCertificate(slot); err != nil {
-		return mutationError(slot, operation, "clear previous certificate", true, err)
+	certTag, _ := piv.ObjectIDForSlot(slot) // The caller has already validated the slot.
+	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{
+		Role: operation.Prepare, Stage: "clear previous certificate",
+		Slot: byte(slot), Object: certTag, Required: true,
+	})
+	if err := clearCert.DeleteCertificate(slot); err != nil {
+		return mutationError(slot, action, "clear previous certificate", true, err)
 	}
 	session.Observe(adapters.LogLevelDebug, a, "import-key", "verifying imported ML-DSA public key for %s", slot)
-	metadata, err := readSlotMetadata(session.Client, slot)
+	metadata, err := verifySlotMetadata(session.Client, slot, "verify imported public key")
 	if err != nil {
-		return mutationError(slot, operation, "verify imported public key", true, err)
+		return mutationError(slot, action, "verify imported public key", true, err)
 	}
 	if metadata.Algorithm != algorithm || !piv.PublicKeysEqual(metadata.PublicKey, publicKey) {
-		return mutationError(slot, operation, "verify imported public key", true, piv.ErrPublicKeyConflict)
+		return mutationError(slot, action, "verify imported public key", true, piv.ErrPublicKeyConflict)
 	}
 	session.Observe(adapters.LogLevelInfo, a, "import-key", "completed YubiKey key import for %s", slot)
 	return nil
@@ -420,8 +445,13 @@ func (a *Adapter) DeleteKeyWithResult(session *adapters.Session, slot piv.Slot) 
 // ApplyPlannedKeyDeletion revalidates slot state while honoring the planned
 // strategy. A no-op plan verifies that nothing has appeared in the slot.
 func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Slot, plan adapters.KeyDeletionPlan) (adapters.KeyDeletionResult, error) {
+	_, result, err := a.changeKeyDeletion(session, slot, applyPlannedKeyDeletion, &plan)
+	return result, err
+}
+
+func validateKeyDeletionPlan(slot piv.Slot, plan adapters.KeyDeletionPlan) error {
 	if plan.Slot != slot {
-		return adapters.KeyDeletionResult{}, fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
+		return fmt.Errorf("deletion plan is for slot %s, requested %s: %w", plan.Slot, slot, adapters.ErrKeyDeletionPlanChanged)
 	}
 	switch plan.Strategy {
 	case adapters.KeyDeletionNative:
@@ -429,29 +459,43 @@ func (a *Adapter) ApplyPlannedKeyDeletion(session *adapters.Session, slot piv.Sl
 		// when incomplete metadata limits it to native deletion.
 	case adapters.KeyDeletionPublicCleanup, adapters.KeyDeletionNone:
 		if plan.Replacement != nil {
-			return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
+			return adapters.ErrKeyDeletionPlanChanged
 		}
 	case adapters.KeyDeletionNativeOrReplacement, adapters.KeyDeletionReplacement:
 		if plan.Replacement == nil {
-			return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
+			return adapters.ErrKeyDeletionPlanChanged
 		}
 	default:
-		return adapters.KeyDeletionResult{}, adapters.ErrKeyDeletionPlanChanged
+		return adapters.ErrKeyDeletionPlanChanged
 	}
-	_, result, err := a.changeKeyDeletion(session, slot, applyPlannedKeyDeletion, &plan)
-	return result, err
+	return nil
 }
 
-func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode, expected *adapters.KeyDeletionPlan) (adapters.KeyDeletionPlan, adapters.KeyDeletionResult, error) {
-	var plan adapters.KeyDeletionPlan
-	var result adapters.KeyDeletionResult
+func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mode keyDeletionMode, expected *adapters.KeyDeletionPlan) (plan adapters.KeyDeletionPlan, result adapters.KeyDeletionResult, err error) {
+	var tracker *operation.Tracker
+	if mode != previewKeyDeletion && mode != previewKeyReplacementDeletion {
+		tracker = operation.New(piv.OperationDeleteKey)
+		defer func() { err = operationbridge.FinishOperation(tracker, err) }()
+		if expected != nil {
+			if err := validateKeyDeletionPlan(slot, *expected); err != nil {
+				return plan, result, err
+			}
+		}
+	}
 	tag, err := PublicKeyObjectID(slot)
 	if err != nil {
 		return plan, result, err
 	}
 	allowReplacement := mode == previewKeyReplacementDeletion || expected != nil && expected.Replacement != nil
 	requireAbsent := expected != nil && (expected.Strategy == adapters.KeyDeletionNone || expected.Strategy == adapters.KeyDeletionPublicCleanup)
+	if tracker != nil {
+		tracker.SetStage("begin")
+		session = trackSession(session, tracker)
+	}
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
+		if tracker != nil {
+			tracker.SetStage("inspect slot")
+		}
 		deletion, err := a.inspectKeyDeletion(scoped, slot, allowReplacement, requireAbsent, mode == applyKeyDeletionWithLegacyFallback)
 		if err != nil {
 			return err
@@ -471,7 +515,7 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 				return adapters.ErrKeyDeletionPlanChanged
 			}
 		}
-		if mode == previewKeyDeletion || mode == previewKeyReplacementDeletion {
+		if tracker == nil {
 			return nil
 		}
 		if !plan.Needed() {
@@ -480,9 +524,14 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 			} else {
 				result = deletion.result()
 			}
+			tracker.Confirm()
 			return nil
 		}
+		tracker.SetStage("authenticate management key")
 		result, err = a.deleteKey(scoped, slot, tag, deletion)
+		if err == nil {
+			tracker.Confirm()
+		}
 		return err
 	})
 	return plan, result, err
@@ -553,12 +602,20 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 		return adapters.KeyDeletionResult{}, fmt.Errorf("authenticate management key: %w", err)
 	}
 	if deletion.move {
-		unsupported, err := a.moveKeyForDeletion(session, slot)
+		move := slotStep(session.Client, operation.Target, "delete command", slot, 0)
+		unsupported, err := a.moveKeyForDeletion(session, move, slot)
 		if unsupported && deletion.replacement != nil {
 			if deletion.replacement.lacksMetadataPublicKey() {
 				return adapters.KeyDeletionResult{}, fmt.Errorf("slot %s metadata omitted its public key required for replacement: %w", slot, err)
 			}
-			return applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
+			result, err := applyReplacementDeletion(session.Client, slot, tag, *deletion.replacement)
+			if err == nil && result.Outcome == adapters.KeyDeletionLogical {
+				operationbridge.ConfirmOperationFallback(move, func(evidence operation.CommandEvidence) bool {
+					return evidence.Header == [4]byte{0x00, yubiKeyInsMoveKey, 0xFF, byte(slot)} &&
+						isMoveKeyUnsupportedStatus(evidence.Status)
+				})
+			}
+			return result, err
 		}
 		if err != nil {
 			return adapters.KeyDeletionResult{}, err
@@ -569,13 +626,14 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 	wrote := deletion.move
 	if deletion.clearStandard {
 		session.Observe(adapters.LogLevelDebug, a, "delete-key", "clearing slot object for %s", slot)
-		if err := session.Client.DeleteCertificate(slot); err != nil {
+		if err := certificateObjectStep(session.Client, operation.Target, "clear slot object", slot).DeleteCertificate(slot); err != nil {
 			return adapters.KeyDeletionResult{}, publicWriteError(slot, "delete key", "clear slot object", wrote, deletion.move, err)
 		}
 		wrote = true
 	}
 	if deletion.clearStandalone {
-		if err := session.Client.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
+		if err := slotStep(session.Client, operation.Target, "clear standalone public key", slot, tag).
+			PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 			return adapters.KeyDeletionResult{}, publicWriteError(slot, "delete key", "clear standalone public key", wrote, deletion.move, err)
 		}
 	}
@@ -583,7 +641,7 @@ func (a *Adapter) deleteKey(session *adapters.Session, slot piv.Slot, tag uint, 
 	return deletion.result(), nil
 }
 
-func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (unsupported bool, err error) {
+func (a *Adapter) moveKeyForDeletion(session *adapters.Session, client *piv.Client, slot piv.Slot) (unsupported bool, err error) {
 	session.Observe(adapters.LogLevelDebug, a, "delete-key", "issuing YubiKey MOVE KEY delete command for %s", slot)
 	cmd := &iso7816.Command{
 		Cla: 0x00,
@@ -592,12 +650,12 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (
 		P2:  byte(slot),
 		Le:  -1,
 	}
-	_, err = session.Client.ExecuteChecked(cmd)
+	_, err = client.ExecuteChecked(cmd)
 	if err == nil {
 		return false, nil
 	}
 	status, _ := piv.CommandResponseStatus(err)
-	if status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported {
+	if isMoveKeyUnsupportedStatus(status) {
 		session.Observe(adapters.LogLevelInfo, a, "delete-key", "token rejected MOVE KEY as unsupported")
 		return true, fmt.Errorf("delete YubiKey key from slot %s: %w: %w", slot, ErrKeyDeletionUnsupported, err)
 	}
@@ -605,6 +663,10 @@ func (a *Adapter) moveKeyForDeletion(session *adapters.Session, slot piv.Slot) (
 		return false, mutationError(slot, "delete key", "delete command", true, err)
 	}
 	return false, fmt.Errorf("delete YubiKey key from slot %s: %w", slot, err)
+}
+
+func isMoveKeyUnsupportedStatus(status uint16) bool {
+	return status == iso7816.SwInsNotSupported || status == iso7816.SwClaNotSupported
 }
 
 func keyCommandMayHaveChanged(err error) bool {

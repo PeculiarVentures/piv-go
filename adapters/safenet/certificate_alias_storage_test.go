@@ -43,8 +43,8 @@ func TestSafeNetCertificateDeletionWithUnknownStorage(t *testing.T) {
 					return adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
 				}
 				adapter := NewAdapter()
-				for _, apply := range []bool{false, true} {
-					changed, err := adapter.changeCertificate(session(), slot, der, apply)
+				for _, change := range []func(*adapters.Session, piv.Slot, []byte) (bool, error){adapter.CertificateChangeNeeded, adapter.ApplyCertificateChange} {
+					changed, err := change(session(), slot, der)
 					if changed || !errors.Is(err, adapters.ErrCertificateKeyUnavailable) {
 						t.Fatalf("unconfirmed certificate-only import: changed=%t, err=%v", changed, err)
 					}

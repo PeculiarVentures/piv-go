@@ -2,9 +2,12 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -52,18 +55,18 @@ func readManagementKeyStatus(session *adapters.Session, adapter adapters.Adapter
 
 func ChangePIN(runtime *adapters.Runtime, oldPIN string, newPIN string) error {
 	if err := requireRuntime(runtime); err != nil {
-		return err
+		return mutationValidationError(piv.OperationChangePIN, err)
 	}
 	return changePIN(runtime.Session, runtime.Adapter, oldPIN, newPIN)
 }
 
 func changePIN(session *adapters.Session, adapter adapters.Adapter, oldPIN string, newPIN string) error {
 	if err := requireSessionClient(session); err != nil {
-		return err
+		return mutationValidationError(piv.OperationChangePIN, err)
 	}
 	if credentialAdapter, ok := adapter.(adapters.CredentialAdapter); ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "change-pin", "using adapter-specific PIN rotation")
-		return credentialAdapter.ChangePIN(session, oldPIN, newPIN)
+		return delegatedMutationError(adapter, piv.OperationChangePIN, credentialAdapter.ChangePIN(session, oldPIN, newPIN))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "change-pin", "falling back to standard PIV PIN rotation")
 	return session.Client.ChangePIN(oldPIN, newPIN)
@@ -73,18 +76,18 @@ func changePIN(session *adapters.Session, adapter adapters.Adapter, oldPIN strin
 
 func ChangePUK(runtime *adapters.Runtime, oldPUK string, newPUK string) error {
 	if err := requireRuntime(runtime); err != nil {
-		return err
+		return mutationValidationError(piv.OperationChangePUK, err)
 	}
 	return changePUK(runtime.Session, runtime.Adapter, oldPUK, newPUK)
 }
 
 func changePUK(session *adapters.Session, adapter adapters.Adapter, oldPUK string, newPUK string) error {
 	if err := requireSessionClient(session); err != nil {
-		return err
+		return mutationValidationError(piv.OperationChangePUK, err)
 	}
 	if credentialAdapter, ok := adapter.(adapters.CredentialAdapter); ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "change-puk", "using adapter-specific PUK rotation")
-		return credentialAdapter.ChangePUK(session, oldPUK, newPUK)
+		return delegatedMutationError(adapter, piv.OperationChangePUK, credentialAdapter.ChangePUK(session, oldPUK, newPUK))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "change-puk", "falling back to standard PIV PUK rotation")
 	return session.Client.ChangePUK(oldPUK, newPUK)
@@ -150,32 +153,33 @@ func ChangeManagementKeyWithTouch(runtime *adapters.Runtime, newAlgorithm byte, 
 }
 
 func changeManagementKey(runtime *adapters.Runtime, newAlgorithm byte, newKey []byte, requireTouch, allowTouchAdapter bool) error {
+	const id = piv.OperationChangeManagementKey
 	if err := requireRuntime(runtime); err != nil {
-		return err
+		return mutationValidationError(id, err)
 	}
 	session, adapter := runtime.Session, runtime.Adapter
 	if err := requireSessionClient(session); err != nil {
-		return err
+		return mutationValidationError(id, err)
 	}
 	if err := validateNewManagementKey(adapter, newAlgorithm, newKey); err != nil {
-		return fmt.Errorf("new management key: %w", err)
+		return mutationValidationError(id, fmt.Errorf("new management key: %w", err))
 	}
 	if allowTouchAdapter {
 		if touchAdapter, ok := adapter.(adapters.ManagementKeyTouchAdapter); ok {
 			session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "delegating touch-aware management key rotation to adapter")
-			return touchAdapter.ChangeManagementKeyWithTouch(session, newAlgorithm, newKey, requireTouch)
+			return delegatedMutationError(adapter, id, touchAdapter.ChangeManagementKeyWithTouch(session, newAlgorithm, newKey, requireTouch))
 		}
 	}
 	if requireTouch {
 		session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "adapter does not implement touch-aware management key rotation")
-		return touchManagementKeyUnsupported()
+		return mutationValidationError(id, touchManagementKeyUnsupported())
 	}
 	if credentialAdapter, ok := adapter.(adapters.CredentialAdapter); ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "delegating management key rotation to adapter")
-		return credentialAdapter.ChangeManagementKey(session, newAlgorithm, newKey)
+		return delegatedMutationError(adapter, id, credentialAdapter.ChangeManagementKey(session, newAlgorithm, newKey))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "change-management-key", "adapter does not implement management key rotation")
-	return adapters.ErrManagementKeyChangeUnsupported
+	return mutationValidationError(id, adapters.ErrManagementKeyChangeUnsupported)
 }
 
 func validateNewManagementKey(adapter adapters.Adapter, algorithm byte, key []byte) error {
@@ -197,18 +201,18 @@ func touchManagementKeyUnsupported() error {
 
 func UnblockPIN(runtime *adapters.Runtime, puk string, newPIN string) error {
 	if err := requireRuntime(runtime); err != nil {
-		return err
+		return mutationValidationError(piv.OperationUnblockPIN, err)
 	}
 	return unblockPIN(runtime.Session, runtime.Adapter, puk, newPIN)
 }
 
 func unblockPIN(session *adapters.Session, adapter adapters.Adapter, puk string, newPIN string) error {
 	if err := requireSessionClient(session); err != nil {
-		return err
+		return mutationValidationError(piv.OperationUnblockPIN, err)
 	}
 	if recoveryAdapter, ok := adapter.(adapters.PINRecoveryAdapter); ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "unblock-pin", "using adapter-specific PIN unblock flow")
-		return recoveryAdapter.UnblockPIN(session, puk, newPIN)
+		return delegatedMutationError(adapter, piv.OperationUnblockPIN, recoveryAdapter.UnblockPIN(session, puk, newPIN))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "unblock-pin", "falling back to standard PIV PIN unblock flow")
 	return session.Client.UnblockPIN(puk, newPIN)
@@ -218,22 +222,22 @@ func unblockPIN(session *adapters.Session, adapter adapters.Adapter, puk string,
 
 func ResetSlot(runtime *adapters.Runtime, slot piv.Slot) error {
 	if err := requireRuntime(runtime); err != nil {
-		return err
+		return mutationValidationError(piv.OperationResetSlot, err)
 	}
 	return resetSlot(runtime.Session, runtime.Adapter, slot)
 }
 
 func resetSlot(session *adapters.Session, adapter adapters.Adapter, slot piv.Slot) error {
 	if err := requireSessionClient(session); err != nil {
-		return err
+		return mutationValidationError(piv.OperationResetSlot, err)
 	}
 	resetAdapter, ok := adapter.(adapters.SlotResetAdapter)
 	if !ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "reset-slot", "adapter does not implement slot reset")
-		return fmt.Errorf("adapters: slot reset is not supported")
+		return mutationValidationError(piv.OperationResetSlot, fmt.Errorf("adapters: slot reset is not supported"))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "reset-slot", "delegating slot reset to adapter for %s", slot)
-	return resetAdapter.ResetSlot(session, slot)
+	return delegatedMutationError(adapter, piv.OperationResetSlot, resetAdapter.ResetSlot(session, slot))
 }
 
 // DescribeReset returns reset policy requirements for an already resolved runtime.
@@ -260,21 +264,36 @@ func DescribeReset(runtime *adapters.Runtime) (adapters.ResetRequirements, error
 
 func ResetToken(runtime *adapters.Runtime, params adapters.ResetTokenParams) error {
 	if err := requireRuntime(runtime); err != nil {
-		return err
+		return mutationValidationError(piv.OperationReset, err)
 	}
 	return resetToken(runtime.Session, runtime.Adapter, params)
 }
 
 func resetToken(session *adapters.Session, adapter adapters.Adapter, params adapters.ResetTokenParams) error {
 	if err := requireSessionClient(session); err != nil {
-		return err
+		return mutationValidationError(piv.OperationReset, err)
 	}
 	if resetAdapter, ok := adapter.(adapters.TokenResetAdapter); ok {
 		session.Observe(adapters.LogLevelInfo, adapter, "reset-token", "delegating token reset to adapter")
-		return resetAdapter.ResetToken(session, params)
+		return delegatedMutationError(adapter, piv.OperationReset, resetAdapter.ResetToken(session, params))
 	}
 	session.Observe(adapters.LogLevelInfo, adapter, "reset-token", "falling back to standard PIV token reset")
 	return session.Client.Reset()
+}
+
+func delegatedMutationError(adapter adapters.Adapter, id string, err error) error {
+	var outcome *piv.OperationError
+	if !errors.As(err, &outcome) {
+		return err
+	}
+	if reporter, ok := adapter.(adapters.OperationOutcomeAdapter); ok && outcome != nil && outcome.Operation == id && reporter.ReportsOperationOutcome(adapter, id) {
+		return err
+	}
+	return &piv.OperationError{Operation: id, Stage: "adapter", Outcome: piv.Unknown, Err: err}
+}
+
+func mutationValidationError(id string, err error) error {
+	return operationbridge.FinishOperation(operation.New(id), err)
 }
 
 func requireRuntime(runtime *adapters.Runtime) error {

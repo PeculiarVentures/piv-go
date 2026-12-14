@@ -76,6 +76,13 @@ func TestChangeManagementKeyReportsWriteOutcome(t *testing.T) {
 			session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(oldAlgorithm, oldKey))
 
 			err := NewAdapter().ChangeManagementKey(session, piv.AlgAES128, newKey)
+			if tc.want != nil {
+				stage := tc.stage
+				if stage == "" {
+					stage = "write"
+				}
+				requireSafeNetOutcome(t, err, "change-management-key", stage, piv.Unknown)
+			}
 			var mutation *adapters.ManagementKeyMutationError
 			if !errors.Is(err, tc.want) || errors.As(err, &mutation) != (tc.stage != "") ||
 				mutation != nil && (mutation.Stage != tc.stage || mutation.Verified) {

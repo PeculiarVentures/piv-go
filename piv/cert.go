@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -29,9 +30,10 @@ func (c *Client) ReadPublicKey(slot Slot) (crypto.PublicKey, error) {
 // unchecked APDU primitive does not parse certData, compare it with the slot key,
 // or preserve vendor-managed public key objects. Use a managed certificate adapter
 // for a checked installation.
-// Large objects use command chaining. On a shared connection use the scoped
-// client from WithTransaction to keep the fragments together.
-func (c *Client) PutCertificate(slot Slot, certData []byte) error {
+func (c *Client) PutCertificate(slot Slot, certData []byte) (err error) {
+	c, tracker := c.startOperation(OperationPutCertificate)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	// Build certificate object: 0x70 = cert, 0x71 = cert info (uncompressed), 0xFE = error detection
 	certObj := iso7816.EncodeTLV(0x70, certData)
 	certObj = append(certObj, iso7816.EncodeTLV(0x71, []byte{0x00})...)
@@ -42,21 +44,30 @@ func (c *Client) PutCertificate(slot Slot, certData []byte) error {
 		return fmt.Errorf("piv: put certificate slot %s: %w", slot, err)
 	}
 	dataTLV := iso7816.EncodeTLV(0x53, certObj)
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: tag, Slot: byte(slot), Certificate: true})
 	if err := c.PutData(tag, dataTLV); err != nil {
 		return fmt.Errorf("piv: put certificate slot %s: %w", slot, err)
 	}
+	tracker.Confirm()
 	return nil
 }
 
 // DeleteCertificate clears the slot's standard PIV certificate object.
-func (c *Client) DeleteCertificate(slot Slot) error {
+func (c *Client) DeleteCertificate(slot Slot) (err error) {
+	c, tracker := c.startOperation(OperationDeleteCertificate)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	tag, err := ObjectIDForSlot(slot)
 	if err != nil {
 		return err
 	}
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: tag, Slot: byte(slot)})
 	if err := c.PutData(tag, iso7816.EncodeTLV(0x53, nil)); err != nil {
 		return fmt.Errorf("piv: delete certificate slot %s: %w", slot, err)
 	}
+	tracker.Confirm()
 	return nil
 }
 
@@ -354,11 +365,29 @@ func (c *Client) ReadStoredPublicKey(slot Slot) (crypto.PublicKey, error) {
 }
 
 // PutData writes a TLV payload to the specified PIV or vendor-specific object tag.
-// Large payloads use command chaining. On a shared connection use the scoped
-// client from WithTransaction to keep the fragments together.
-func (c *Client) PutData(tag uint, value []byte) error {
+// It holds one connection reservation across all fragments of the write.
+func (c *Client) PutData(tag uint, value []byte) (err error) {
+	c, tracker := c.startOperation(OperationPutData)
+	defer func() { err = finishOperation(tracker, err) }()
+
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Object: tag})
+	if err := c.putData(tag, value); err != nil {
+		return err
+	}
+	tracker.Confirm()
+	return nil
+}
+
+func (c *Client) putData(tag uint, value []byte) error {
 	tagTLV := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(tag))
 	data := append(tagTLV, value...)
+	release, err := c.acquireExchange()
+	if err != nil {
+		return &commandExecutionError{err: err}
+	}
+	defer release()
+
 	if len(data) <= 0xFF {
 		return c.putDataChunk(0x00, data, true)
 	}
@@ -387,6 +416,6 @@ func (c *Client) putDataChunk(cla byte, data []byte, final bool) error {
 		cmd.Le = 256
 	}
 
-	_, err := c.ExecuteChecked(cmd)
+	_, err := checkedCommandResponse(c.exchangeWithInitialStatus(cmd))
 	return err
 }

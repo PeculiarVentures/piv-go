@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -47,32 +49,9 @@ func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session)
 		if secure {
 			return fmt.Errorf("%w: PIV Secure Messaging is active", ErrDeviceInfoUnavailable)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		version, err := client.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
+		version, err := readQualifiedPIVVersion(ctx, client)
 		if err != nil {
-			// A wrapped parse diagnostic may belong to a transport failure.
-			if _, malformed := err.(*iso7816.ResponseTooShortError); malformed {
-				return fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
-			}
-			return fmt.Errorf("read YubiKey PIV version for device information: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if version.HasMoreData() {
-			return fmt.Errorf("%w: PIV GET VERSION requires a continuation", ErrDeviceInfoUnavailable)
-		}
-		if err := version.Err(); err != nil {
-			switch version.StatusWord() {
-			case iso7816.SwInsNotSupported, iso7816.SwClaNotSupported, 0x6A81: // Function not supported.
-				return fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
-			}
-			return fmt.Errorf("read YubiKey PIV version for device information: %w", err)
-		}
-		if !bytes.Equal(version.Data, []byte{4, 2, 8}) {
-			return fmt.Errorf("%w: unqualified PIV GET VERSION response %X", ErrDeviceInfoUnavailable, version.Data)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -80,7 +59,7 @@ func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session)
 		attemptedManagementSelect = true
 		return withManagementApplet(ctx, client, func(selected []byte) error {
 			info, err = readDeviceInformation(ctx, client, selected, false)
-			info.PIVVersion = formatDeviceVersion(version.Data)
+			info.PIVVersion = formatDeviceVersion(version)
 			return err
 		})
 	})
@@ -93,6 +72,45 @@ func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session)
 	return info, nil
 }
 
+// readQualifiedPIVVersion checks the physically verified version used by the
+// Management switch and credential refusal rules. Both callers check that
+// the current reservation is unprotected before sending this command.
+func readQualifiedPIVVersion(ctx context.Context, client *piv.Client) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	probe, proof := operationbridge.WithCommandEvidence(client, operation.Step{Role: operation.Read})
+	version, err := probe.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
+	if err != nil {
+		// A wrapped parse diagnostic may belong to a transport failure.
+		if _, malformed := err.(*iso7816.ResponseTooShortError); malformed {
+			return nil, fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
+		}
+		return nil, fmt.Errorf("read YubiKey PIV version for device information: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if version.HasMoreData() {
+		return nil, fmt.Errorf("%w: PIV GET VERSION requires a continuation", ErrDeviceInfoUnavailable)
+	}
+	direct, attested := proof.DirectResponse()
+	if !attested || direct.Header != [4]byte{0, yubiKeyInsGetVersion, 0, 0} {
+		return nil, errors.Join(fmt.Errorf("%w: PIV GET VERSION response is unproven", ErrDeviceInfoUnavailable), version.Err())
+	}
+	if err := version.Err(); err != nil {
+		switch direct.Status {
+		case iso7816.SwInsNotSupported, iso7816.SwClaNotSupported, 0x6A81: // Function not supported.
+			return nil, fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
+		}
+		return nil, fmt.Errorf("read YubiKey PIV version for device information: %w", err)
+	}
+	if !bytes.Equal(version.Data, []byte{4, 2, 8}) {
+		return nil, fmt.Errorf("%w: unqualified PIV GET VERSION response %X", ErrDeviceInfoUnavailable, version.Data)
+	}
+	return version.Data, nil
+}
+
 func withManagementApplet(ctx context.Context, client *piv.Client, read func([]byte) error) (err error) {
 	// Even a failed SELECT may have switched the applet. Keep restoration
 	// within the same transaction and use only its original transport.
@@ -102,7 +120,8 @@ func withManagementApplet(ctx context.Context, client *piv.Client, read func([]b
 		}
 		err = withPIVRestoreContext(ctx, err)
 	}()
-	selected, err := client.Execute(&iso7816.Command{
+	selection := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Select})
+	selected, err := selection.Execute(&iso7816.Command{
 		Cla: 0x00, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: managementAID, Le: 256,
 	})
 	if err == nil {
@@ -149,7 +168,8 @@ func readDeviceInformation(ctx context.Context, client *piv.Client, selected []b
 		if err := ctx.Err(); err != nil {
 			return DeviceInfo{}, err
 		}
-		res, err := client.Execute(&iso7816.Command{Cla: 0x00, Ins: insGetDeviceInformation, P1: byte(page), Le: -1})
+		read := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read})
+		res, err := read.Execute(&iso7816.Command{Cla: 0x00, Ins: insGetDeviceInformation, P1: byte(page), Le: -1})
 		if err == nil {
 			err = res.Err()
 		}

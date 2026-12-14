@@ -127,6 +127,17 @@ func TestSafeNetCertificateReadbackFailureStopsFurtherWrites(t *testing.T) {
 				return adapters.NewSession(piv.NewClient(transport), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
 			}
 			_, err = NewAdapter().ApplyCertificateChange(session(), slot, data)
+			id := piv.OperationPutCertificate
+			var expected []piv.CertificateWriteEvidence
+			if deleting {
+				id = piv.OperationDeleteCertificate
+			} else {
+				expected = []piv.CertificateWriteEvidence{{Slot: slot, Object: standard}}
+			}
+			result := requireSafeNetOutcome(t, err, id, "verify shared certificate object", piv.Unknown)
+			if !slices.Equal(result.CertificateWrites, expected) {
+				t.Fatalf("readback target evidence = %+v, want %+v", result.CertificateWrites, expected)
+			}
 			var partial *adapters.SlotMutationError
 			if !errors.As(err, &partial) || partial.CertificateWriteAttempted != !deleting || !slices.Equal(*writes, []uint{wantWrite}) {
 				t.Fatalf("readback failure: writes=%X, err=%v", *writes, err)

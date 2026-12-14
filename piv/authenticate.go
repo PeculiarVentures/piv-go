@@ -3,6 +3,7 @@ package piv
 import (
 	"fmt"
 
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -35,6 +36,7 @@ func (c *Client) Authenticate(algorithm byte, slot Slot, challenge []byte) ([]by
 		Le:   256,
 	}
 
+	c = c.defaultOperationStep(operation.Step{Role: operation.Present, Slot: byte(slot)})
 	var (
 		resp *iso7816.Response
 		err  error

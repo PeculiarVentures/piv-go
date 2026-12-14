@@ -760,6 +760,10 @@ func TestResetSlotRefusesUnreadableStandardObject(t *testing.T) {
 }
 
 func newResetTokenTestSession() (*emulator.Card, *adapters.Session) {
+	return newResetTokenTestSessionWithMirrors(0xFFF305, 0xFFF30A)
+}
+
+func newResetTokenTestSessionWithMirrors(mirrors ...uint) (*emulator.Card, *adapters.Session) {
 	challenge := []byte{0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
 	challengeResp := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x81, challenge))
 
@@ -777,9 +781,14 @@ func newResetTokenTestSession() (*emulator.Card, *adapters.Session) {
 	mock.EnqueueResponse(0xCB, []byte{0xFF, 0x90, 0x0A, 0xFF, 0x90, 0x0C}, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0xCB, []byte{0xFF, 0xF3, 0x05, 0xFF, 0xF3, 0x0A}, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
-	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
+	var mirrorList []byte
+	for _, tag := range mirrors {
+		mirrorList = append(mirrorList, iso7816.EncodeTag(tag)...)
+	}
+	mock.EnqueueResponse(0xCB, mirrorList, uint16(iso7816.SwSuccess))
+	for range mirrors {
+		mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
+	}
 	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0xCB, []byte{0x76, 0x34, 0x2E, 0x30, 0x30}, uint16(iso7816.SwSuccess))
 	mock.EnqueueResponse(0xCB, nil, uint16(iso7816.SwSuccess))
@@ -884,9 +893,8 @@ func TestResetTokenStopsWhenCardAuthenticationClearFails(t *testing.T) {
 		t.Fatalf("expected reset to report the card's 6A80 error, got %v", err)
 	}
 	lastCommand := mock.TransmittedCommands[len(mock.TransmittedCommands)-1]
-	tag, value, err := decodeSafeNetPutDataCommand(lastCommand)
-	if err != nil || tag != 0xFFF301 || !bytes.Equal(value, iso7816.EncodeTLV(0x53, nil)) {
-		t.Fatalf("expected reset to stop on the Card Authentication mirror write, got %X", lastCommand)
+	if !isReadObject(lastCommand, safeNetCardAuthMirrorTag) {
+		t.Fatalf("expected reset to stop on the unverified Card Authentication mirror readback, got %X", lastCommand)
 	}
 }
 

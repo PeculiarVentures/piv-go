@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -63,15 +64,23 @@ const (
 // byte selects the key type and must match the private key. Policy
 // value 0x00 (default) omits the corresponding tag, in which case the device
 // applies its own default policy instead of preserving the slot's previous
-// policy; values above 0x03 are rejected.
-// Large payloads use command chaining. On a shared connection use the scoped
-// client from WithTransaction to keep the fragments together.
-func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) error {
+// policy; values above 0x03 are rejected. It holds one connection reservation
+// across all fragments of the import.
+func (c *Client) ImportKey(slot Slot, algorithm byte, privateKey crypto.PrivateKey, pinPolicy byte, touchPolicy byte) (err error) {
+	c, tracker := c.startOperation(OperationImportKey)
+	defer func() { err = finishOperation(tracker, err) }()
+
 	data, err := encodeImportKeyData(algorithm, privateKey, pinPolicy, touchPolicy)
 	if err != nil {
 		return err
 	}
-	return c.sendImportKey(slot, algorithm, data)
+	tracker.SetStage("write")
+	c = c.defaultOperationStep(operation.Step{Stage: "write", Role: operation.Target, Slot: byte(slot)})
+	if err := c.sendImportKey(slot, algorithm, data); err != nil {
+		return err
+	}
+	tracker.Confirm()
+	return nil
 }
 
 // ValidateKeyImport validates all import inputs without transmitting an APDU.
@@ -99,6 +108,12 @@ func ValidateKeyImport(algorithm byte, privateKey crypto.PrivateKey, pinPolicy, 
 // support (for example YubiKey NEO) rejects a single extended-length IMPORT
 // KEY with 6700, while RSA-2048 payloads always exceed 255 bytes.
 func (c *Client) sendImportKey(slot Slot, algorithm byte, data []byte) error {
+	release, err := c.acquireExchange()
+	if err != nil {
+		return fmt.Errorf("piv: import key into slot %s: %w", slot, &commandExecutionError{err: err})
+	}
+	defer release()
+
 	if len(data) <= 0xFF {
 		return c.importKeyChunk(0x00, slot, algorithm, data)
 	}
@@ -122,7 +137,7 @@ func (c *Client) importKeyChunk(cla byte, slot Slot, algorithm byte, chunk []byt
 		Data: chunk,
 		Le:   -1,
 	}
-	if _, err := c.ExecuteChecked(cmd); err != nil {
+	if _, err := checkedCommandResponse(c.exchangeWithInitialStatus(cmd)); err != nil {
 		return fmt.Errorf("piv: import key into slot %s: %w", slot, err)
 	}
 	return nil

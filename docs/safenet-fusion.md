@@ -42,6 +42,30 @@ template leaves private-key presence unknown unless there is separate evidence
 from the card. See the [tag allowlist], [ISO 7816 statuses] and the
 [public-key lifecycle](public-key-lifecycle.md).
 
+## Empty public objects during reset
+
+On 2026-12-11, a read-only PC/SC check on a SafeNet eToken Fusion PIV returned
+direct `6A80` with no data for the CCC (`5FC107`), both views of slots `9D`
+and `9E`, and additional mirrors advertised by `DF34`, including `FFF30D`
+and `FFF310`. Both CHUID addresses and both views of the populated `9A`
+and `9C` slots returned data. The check used no credentials or writes.
+
+For readers identified as SafeNet or eToken Fusion, the adapter accepts a
+direct `6A80` from `GET DATA` for the CCC during reset and for public mirrors
+advertised by `DF34` that the cleanup sequence clears. The dedicated
+`9E` mirror clear uses the same readback path and the existing public-object
+rule for `FFF301`, including on a card that omits that tag from `DF34`.
+Initialization with container cleanup uses the same mirror rules.
+
+If the original `PUT DATA 53 00` returns an attested `6A80`, `6A82`,
+or `6A88`, the adapter reads back the object. An attested absence response
+from the original `GET DATA` or a complete, attested read of `53 00`
+completes the clear. A populated object or an unverified read stops the
+operation. Clears of the vendor generation containers `7F48` and
+`7F49` require a successful write. The [reset hardware checks](#reset-and-credential-hardware-checks)
+exercised `6A82` write rejections followed by confirmed absence. Emulator
+tests also cover rejected writes and their readback during reset.
+
 ## Management-key retry status and rotation
 
 The SDK reads the SafeNet credential metadata object `FF840B` without
@@ -65,6 +89,21 @@ comes from the CLI and SDK. A raw APDU bypasses these checks. See the
 [CLI rotation guide], [key-length validation] and the
 [SafeNet management-key implementation].
 
+### Wrong management key on the tested Fusion PIV
+
+In the 2026-12-14 hardware run, the first `GENERAL AUTHENTICATE` returned
+`9000` and the second returned a direct `6985` after the checker presented
+an incorrect AES-128 MGM response. The checker read the MGM counter before
+and after the attempt in the same PC/SC transaction and observed
+`16/16` → `15/16`. Authentication with the correct MGM then succeeded and
+restored `16/16`.
+
+`6985` denotes unsatisfied conditions of use. The SDK preserves the original
+status in the returned error chain. For this check, the direct response
+from the second authentication command and the one-attempt decrease
+together established the rejection. The observation covers the tested
+Fusion PIV device and authentication phase.
+
 ## Certificate lifecycle on the tested device
 
 On 2026-12-08, the SafeNet certificate checker at revision `df65413`,
@@ -85,6 +124,26 @@ as part of certificate-only deletion and public-key recovery. Observed retry
 counters stayed at 16/16 for the management key and 5/5 for the PIN. This run
 qualifies the tested P-256 certificate workflow. Private-key import and
 storage limits remain separate qualification work.
+
+## Reset and credential hardware checks
+
+On 2026-12-14, one SafeNet eToken Fusion PIV completed both the standard
+workflow and the workflow with deliberate credential failures over PC/SC on
+macOS (`darwin/amd64`, Go 1.26.7). The checker branch was based on
+`877c217`. Firmware and the exact build revision were unrecorded.
+
+| Check | Result |
+| --- | --- |
+| P-256 and certificate lifecycle in `9C` | The exported public key matched the generated key. The installed certificate read back byte for byte after reconnecting. The same key verified signatures before and after certificate deletion. Deleting the key then left both public objects empty. |
+| PIN, PUK and MGM changes | All three changes succeeded. The new PIN and MGM authenticated, and subsequent operations used the new PUK. |
+| Incorrect MGM | One attempt returned `6985` and reduced retries from `16/16` to `15/16`. The correct MGM restored the counter. |
+| Incorrect PUK | One CHANGE REFERENCE DATA returned `63C4` and reduced retries from `5/5` to `4/5`. A successful change with the correct PUK restored `5/5`. |
+| PIN block and unblock | Five incorrect attempts returned `63C4` through `63C0`. The PIN status reached blocked at `0/5`. A single RESET RETRY COUNTER with the working PUK restored `5/5`, and the installed PIN verified. |
+| Reset with a key and certificate, then reset after clearing | Both resets succeeded in each completed workflow. Each reset received nine `6A82` responses to `PUT DATA 53 00`, and each matching `GET DATA` also returned `6A82`. All 48 clears using `7F48` or `7F49` returned `9000` per reset. Both CHUID views returned `6A80` after reconnecting. |
+| Initialization and final state | Initialization restored readable CHUID at both addresses. A new P-256 key was generated and read back in `9C`. Factory credentials were restored, with PIN and PUK at `5/5` and MGM at `16/16`. |
+
+The comparison of the `9A` public key before and after `9C` deletion was
+skipped because the initial read exposed no public key in `9A`.
 
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go
