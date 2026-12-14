@@ -187,8 +187,8 @@ func TestDescribeSlotBindsSnapshot(t *testing.T) {
 	session := adapters.NewSession(piv.NewClient(mock))
 	for _, adapter := range []adapters.Adapter{nil, legacySlotInspector{}} {
 		d, err := DescribeSlotWithSession(session, adapter, piv.SlotSignature)
-		if err != nil || d.Slot != piv.SlotSignature {
-			t.Fatalf("%T description slot = %s, error = %v", adapter, d.Slot, err)
+		if err != nil || d.Slot != piv.SlotSignature || d.KeyMetadataObservation != adapters.KeyMetadataUnobserved {
+			t.Fatalf("%T description slot = %s, metadata = %v, error = %v", adapter, d.Slot, d.KeyMetadataObservation, err)
 		}
 	}
 }

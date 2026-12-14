@@ -22,13 +22,22 @@ const (
 	UnlimitedRetries = -2
 )
 
-// ManagementKeyStatus describes the observed state of a management key retry counter.
+// ManagementKeyStatus describes the observed state of a management key.
 // When a provider cannot determine retries, it should set RetriesLeft and MaxRetries
 // to UnknownRetries. If retries are effectively unlimited, use UnlimitedRetries.
+// Use named fields in composite literals. Factory and algorithm observations
+// participate in equality and are included in the default JSON encoding.
 type ManagementKeyStatus struct {
 	RetriesLeft int
 	MaxRetries  int
 	Blocked     bool
+	// The zero pair (piv.DefaultUnknown, piv.DefaultReasonNone) means the
+	// provider supplied no factory observation.
+	DefaultState  piv.DefaultState
+	DefaultReason piv.DefaultReason
+	// Algorithm is the PIV algorithm ID reported by the card, or zero when
+	// there is no observation.
+	Algorithm byte
 }
 
 // PINAdapter exposes token-specific status handling for card PIN references.
@@ -39,7 +48,7 @@ type PINAdapter interface {
 
 // ManagementKeyStatusAdapter exposes token-specific MGM status handling.
 type ManagementKeyStatusAdapter interface {
-	// ManagementKeyStatus reports the current state of the management key retry counter.
+	// ManagementKeyStatus reports the current state of the management key.
 	ManagementKeyStatus(session *Session) (ManagementKeyStatus, error)
 }
 

@@ -2,7 +2,9 @@ package safenet
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
@@ -69,12 +71,16 @@ func (a *Adapter) ChangeManagementKey(session *adapters.Session, newAlgorithm by
 	return nil
 }
 
-// ManagementKeyStatus reads the SafeNet MGM retry counter from the proprietary admin object.
+// ManagementKeyStatus selects PIV on channel 0 and reads the SafeNet management
+// key retry counter from the proprietary admin object on channel 1. Reselecting
+// PIV may clear existing PIV authentication. A direct 6881 triggers selection
+// of the admin applet on channel 1 and a retry. These selections can persist
+// if a subsequent read fails. The method supplies no factory or algorithm observation.
 func (a *Adapter) ManagementKeyStatus(session *adapters.Session) (adapters.ManagementKeyStatus, error) {
 	if err := session.Client.Select(); err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: select PIV application: %w", err)
 	}
-	data, err := getCredentialMetadata(session.Client, 0xFF840B)
+	data, _, err := getCredentialMetadata(session.Client, 0xFF840B)
 	if err != nil {
 		return adapters.ManagementKeyStatus{}, fmt.Errorf("safenet: read management key status: %w", err)
 	}
@@ -154,22 +160,29 @@ func clearSafeNetObject(client *piv.Client, tag uint, value []byte) error {
 	return nil
 }
 
-func getCredentialMetadata(client *piv.Client, tag uint) ([]byte, error) {
+// getCredentialMetadata reports a direct metadata status only if the
+// transaction reached the read and finished without an End error.
+func getCredentialMetadata(client *piv.Client, tag uint) ([]byte, uint16, error) {
 	var data []byte
+	var status uint16
 	// Keep the selection and retry together so another PC/SC client cannot change the applet between them.
 	err := client.WithTransaction(context.Background(), func(scoped *piv.Client) error {
 		var err error
 		data, err = getMetadata(scoped, tag)
-		if !iso7816.IsStatus(err, iso7816.SwLogicalChannelNotSupported) {
-			return err
+		if sw, ok := piv.CommandResponseStatus(err); ok && sw == iso7816.SwLogicalChannelNotSupported {
+			if err := selectAdminApplet(scoped); err != nil {
+				return err
+			}
+			data, err = getMetadata(scoped, tag)
 		}
-		if err := selectAdminApplet(scoped); err != nil {
-			return err
-		}
-		data, err = getMetadata(scoped, tag)
+		status, _ = piv.CommandResponseStatus(err)
 		return err
 	})
-	return data, err
+	var end *piv.TransactionEndError
+	if errors.As(err, &end) {
+		status = 0
+	}
+	return data, status, err
 }
 
 func getMetadata(client *piv.Client, tag uint) ([]byte, error) {
@@ -181,38 +194,102 @@ func getMetadata(client *piv.Client, tag uint) ([]byte, error) {
 		Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)),
 		Le:   256,
 	}
-	resp, err := client.Execute(cmd)
+	resp, err := client.ExecuteChecked(cmd)
 	if err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
 		return nil, err
 	}
 	return resp.Data, nil
 }
 
 func parseSafeNetManagementKeyStatus(data []byte) (adapters.ManagementKeyStatus, error) {
-	tlvs, err := iso7816.ParseAllTLV(data)
+	// Keep accepting unsigned big-endian counts that fit the public int fields.
+	maximum, remaining, err := parseCredentialRetryCounts(data, 8)
 	if err != nil {
 		return adapters.ManagementKeyStatus{}, err
 	}
-	status := adapters.ManagementKeyStatus{RetriesLeft: adapters.UnknownRetries, MaxRetries: adapters.UnknownRetries}
-	if maxTLV := findRecursiveTLV(tlvs, 0x9A); maxTLV != nil {
-		status.MaxRetries = int(bytesToInt(maxTLV.Value))
-	}
-	if remainingTLV := findRecursiveTLV(tlvs, 0x9B); remainingTLV != nil {
-		status.RetriesLeft = int(bytesToInt(remainingTLV.Value))
-		status.Blocked = status.RetriesLeft == 0
-	}
-	return status, nil
+	return adapters.ManagementKeyStatus{MaxRetries: maximum, RetriesLeft: remaining, Blocked: remaining == 0}, nil
 }
 
-func bytesToInt(value []byte) uint64 {
-	var result uint64
-	for _, b := range value {
-		result = (result << 8) | uint64(b)
+func parseCredentialRetryCounts(data []byte, maxCounterBytes int) (maximum, remaining int, err error) {
+	counters, err := parseCredentialRetryFields(data)
+	if err != nil {
+		return 0, 0, err
 	}
-	return result
+	maximum, err = readCredentialRetryCount(counters[0x9A], maxCounterBytes)
+	if err != nil {
+		return 0, 0, err
+	}
+	remaining, err = readCredentialRetryCount(counters[0x9B], maxCounterBytes)
+	if err != nil {
+		return 0, 0, err
+	}
+	if maximum != adapters.UnknownRetries && remaining > maximum {
+		return 0, 0, fmt.Errorf("safenet: remaining retries %d exceed configured maximum %d", remaining, maximum)
+	}
+	return maximum, remaining, nil
+}
+
+func readCredentialRetryCount(counter *iso7816.TLV, maxBytes int) (int, error) {
+	if counter == nil {
+		return adapters.UnknownRetries, nil
+	}
+	value := counter.Value
+	if maxBytes == 1 && len(value) != 1 {
+		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1", counter.Tag, len(value))
+	}
+	if len(value) == 0 || len(value) > maxBytes {
+		return 0, fmt.Errorf("safenet: credential retry counter %X has length %d, want 1 to %d", counter.Tag, len(value), maxBytes)
+	}
+	var count uint64
+	for _, b := range value {
+		count = count<<8 | uint64(b)
+	}
+	if count > math.MaxInt {
+		return 0, fmt.Errorf("safenet: credential retry counter %X exceeds the range of int", counter.Tag)
+	}
+	return int(count), nil
+}
+
+func parseCredentialRetryFields(data []byte) (map[uint]*iso7816.TLV, error) {
+	tlvs, err := iso7816.ParseAllTLV(data)
+	if err != nil {
+		return nil, err
+	}
+	// Counters can appear at the top level, inside E2, or in its A0 and A1
+	// templates. Other fields can hold opaque bytes.
+	fields := tlvs
+	for _, tlv := range tlvs {
+		if tlv.Tag != 0xE2 {
+			continue
+		}
+		inner, err := iso7816.ParseAllTLV(tlv.Value)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, inner...)
+		for _, template := range inner {
+			if template.Tag != 0xA0 && template.Tag != 0xA1 {
+				continue
+			}
+			contents, err := iso7816.ParseAllTLV(template.Value)
+			if err != nil {
+				return nil, err
+			}
+			fields = append(fields, contents...)
+		}
+	}
+
+	counters := make(map[uint]*iso7816.TLV, 2)
+	for _, field := range fields {
+		if field.Tag != 0x9A && field.Tag != 0x9B {
+			continue
+		}
+		if counters[field.Tag] != nil {
+			return nil, fmt.Errorf("safenet: duplicate credential retry counter %X", field.Tag)
+		}
+		counters[field.Tag] = field
+	}
+	return counters, nil
 }
 
 func findRecursiveTLV(tlvs []*iso7816.TLV, tag uint) *iso7816.TLV {

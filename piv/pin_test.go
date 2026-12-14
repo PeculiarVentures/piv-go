@@ -103,6 +103,18 @@ func TestClientPINStatus63C0IsBlocked(t *testing.T) {
 	}
 }
 
+func TestClientPINStatusReportsDirectRejection(t *testing.T) {
+	card := emulator.NewCard()
+	card.SetResponse(0x20, nil, iso7816.SwWrongData)
+	_, err := NewClient(card).PINStatus(PINTypePUK)
+	if !iso7816.IsStatus(err, iso7816.SwWrongData) || err.Error() != "piv: read pin status: iso7816: status 6A80: wrong data" {
+		t.Fatalf("PINStatus error = %v", err)
+	}
+	if sw, ok := CommandResponseStatus(err); !ok || sw != iso7816.SwWrongData {
+		t.Fatalf("direct status = %04X, recorded = %t", sw, ok)
+	}
+}
+
 func TestClientChangePINUsesStandardAPDU(t *testing.T) {
 	mock := emulator.NewCard()
 	mock.SetSuccessResponse(0x24, nil)

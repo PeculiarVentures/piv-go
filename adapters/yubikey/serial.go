@@ -6,6 +6,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 // ErrSerialNumberUnavailable means that neither PIV nor OTP supplied a serial.
@@ -24,20 +25,19 @@ func (a *Adapter) SerialNumber(session *adapters.Session) ([]byte, error) {
 }
 
 func serialNumberForSelectedPIV(session *adapters.Session) ([]byte, error) {
-	resp, err := session.Client.Execute(&iso7816.Command{Cla: 0x00, Ins: 0xF8, P1: 0x00, P2: 0x00, Le: 0x00})
-	if err != nil {
-		return nil, fmt.Errorf("yubikey: read serial number: %w", err)
-	}
-	pivErr := resp.Err()
+	resp, pivErr := session.Client.ExecuteChecked(&iso7816.Command{Cla: 0x00, Ins: 0xF8, P1: 0x00, P2: 0x00, Le: 0x00})
 	if pivErr == nil {
 		if len(resp.Data) == 4 && resp.Data[0]|resp.Data[1]|resp.Data[2]|resp.Data[3] != 0 {
 			return append([]byte(nil), resp.Data...), nil
 		}
 		pivErr = fmt.Errorf("invalid PIV GET SERIAL value (%d bytes)", len(resp.Data))
-	} else if !iso7816.IsStatus(pivErr, iso7816.SwInsNotSupported) &&
-		!iso7816.IsStatus(pivErr, iso7816.SwIncorrectP1P2) &&
-		!iso7816.IsStatus(pivErr, iso7816.SwReferencedDataNotFound) {
-		return nil, fmt.Errorf("yubikey: read serial number: %w", pivErr)
+	} else {
+		switch status, _ := piv.CommandResponseStatus(pivErr); status {
+		case iso7816.SwInsNotSupported, iso7816.SwIncorrectP1P2, iso7816.SwReferencedDataNotFound:
+			// These direct responses permit an OTP serial read.
+		default:
+			return nil, fmt.Errorf("yubikey: read serial number: %w", pivErr)
+		}
 	}
 	serial, otpErr := executeOTP(session.Client, "read serial", &iso7816.Command{
 		Cla: 0x00, Ins: 0x01, P1: 0x10, P2: 0x00, Le: 256,

@@ -1,6 +1,9 @@
 package yubikey
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -47,5 +50,50 @@ func TestYubiKeyAdapterPINStatus6A80StillErrors(t *testing.T) {
 	}
 	if !iso7816.IsStatus(err, iso7816.SwWrongData) {
 		t.Fatalf("expected 6A80 wrong-data error, got %v", err)
+	}
+}
+
+func TestYubiKeyAdapterPUKFallbackPreservesProbeFailures(t *testing.T) {
+	transport := fmt.Errorf("transport: %w", iso7816.StatusError(iso7816.SwWrongData))
+	for _, tc := range []struct {
+		name     string
+		initial  uint16
+		followup uint16
+		failure  error
+	}{
+		{name: "direct legacy unavailability", initial: 0x6A88},
+		{name: "continuation unavailable", initial: 0x6101, followup: 0x6A88, failure: iso7816.StatusError(0x6A88)},
+		{name: "continuation retry status", initial: 0x6101, followup: 0x63C2, failure: iso7816.StatusError(0x63C2)},
+		{name: "transport wrapping a status", failure: transport},
+		{name: "canceled", failure: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetResponse(0xF7, nil, iso7816.SwInsNotSupported)
+			if tc.initial == 0 {
+				card.RegisterINSHandler(0x20, func(*emulator.Card, []byte) ([]byte, error) { return nil, tc.failure })
+			} else {
+				card.SetResponse(0x20, nil, tc.initial)
+				card.SetResponse(0xC0, nil, tc.followup)
+			}
+			session := adapters.NewSession(piv.NewClient(card))
+			status, err := adapteradmin.ReadPINStatus(adapters.NewRuntime(session, NewAdapter()), piv.PINTypePUK)
+			if !errors.Is(err, tc.failure) {
+				t.Fatalf("PUK error = %v, want %v", err, tc.failure)
+			}
+			if err == nil && (status.RetriesLeft != -1 || status.MaxRetries != -1 || status.DefaultReason != piv.DefaultReasonUnsupported) {
+				t.Fatalf("PUK status = %+v, want unavailable retries and factory observation", status)
+			}
+			if sw, ok := piv.CommandResponseStatus(err); ok {
+				t.Fatalf("probe failure reported a direct VERIFY status: %04X", sw)
+			}
+			wantCommands := 2
+			if tc.followup != 0 {
+				wantCommands++
+			}
+			if len(card.TransmittedCommands) != wantCommands {
+				t.Fatalf("commands = %X, want %d APDUs", card.TransmittedCommands, wantCommands)
+			}
+		})
 	}
 }

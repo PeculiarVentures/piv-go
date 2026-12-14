@@ -16,6 +16,23 @@ const (
 	SlotStateError   SlotState = "error"
 )
 
+// KeyMetadataObservation describes the native metadata read for a single slot
+// in this inspection, independently of public storage.
+type KeyMetadataObservation uint8
+
+const (
+	// KeyMetadataUnobserved means the adapter supplied no observation.
+	KeyMetadataUnobserved KeyMetadataObservation = iota
+	// KeyMetadataPresent means native metadata established private-key presence.
+	KeyMetadataPresent
+	// KeyMetadataAbsent means native metadata established private-key absence.
+	KeyMetadataAbsent
+	// KeyMetadataUnsupported means the card rejected the metadata command as unsupported.
+	KeyMetadataUnsupported
+	// KeyMetadataFailed means metadata could not be read or interpreted.
+	KeyMetadataFailed
+)
+
 // KeyUnknownReason explains a private-key state that cannot be established
 // through passive inspection. An empty reason means the key state is known or
 // the read failed; failures are reported by SlotStateError and KeyError.
@@ -58,6 +75,8 @@ const (
 // GET DATA exposes public storage only, so neither a readable nor a missing
 // object establishes private-key presence or absence. PublicKey can be known
 // while KeyState is unknown.
+// Use named fields in composite literals. The default JSON encoding includes
+// the native metadata observation.
 type SlotDescription struct {
 	// Slot identifies the reference inspected for this description.
 	Slot piv.Slot
@@ -125,6 +144,9 @@ type SlotDescription struct {
 	// Metadata carries the normalized vendor metadata when the adapter
 	// could read it; nil when metadata is unavailable for the slot.
 	Metadata *KeyMetadata
+	// KeyMetadataObservation describes the native metadata read before public
+	// evidence was merged. When a read fails, KeyError retains its cause.
+	KeyMetadataObservation KeyMetadataObservation
 }
 
 // SetKeyState updates the typed state and its legacy flags together.

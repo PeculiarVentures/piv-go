@@ -14,6 +14,8 @@ import (
 // description is read once (key and certificate objects in one pass) and the
 // vendor metadata is read once; successful values and errors are merged into
 // the returned description without repeated reads.
+// An outer transaction may reselect PIV and clear authentication. A nested
+// transaction or an active PIV secure channel retains the current selection.
 func (a *Adapter) DescribeSlot(session *adapters.Session, slot piv.Slot) (adapters.SlotDescription, error) {
 	if err := validateReadableSlot(slot); err != nil {
 		return adapters.SlotDescription{}, err
@@ -46,6 +48,7 @@ func validateReadableSlot(slot piv.Slot) error {
 }
 
 func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata yubiKeySlotMetadata, metaErr error) (slotInspection, error) {
+	metadataObservation := classifySlotMetadata(metaErr)
 	tag := uint(yubiKeyObjectAttestation)
 	certSource := adapters.CertificateSourceAttestation
 	if slot != SlotAttestation {
@@ -57,17 +60,18 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		certSource = adapters.CertificateSourceStandard
 	}
 	data, readErr := session.Client.GetData(tag)
-	if slot == SlotAttestation && iso7816.IsStatus(readErr, iso7816.SwWrongData) {
+	standardReadError := readErr
+	if status, _ := piv.CommandResponseStatus(readErr); slot == SlotAttestation && status == iso7816.SwWrongData {
 		readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 	}
 	description := adapterslots.DescribeDataObject(data, readErr)
 	description.Slot = slot
+	description.KeyMetadataObservation = metadataObservation
 	if description.CertSource != "" || description.CertState == adapters.SlotStatePresent {
 		description.CertSource = certSource
 	}
 	standard := description
 	standardData := data
-	standardReadError := readErr
 	var standalone adapters.SlotDescription
 	var standaloneUnavailable error
 	var standaloneData []byte
@@ -93,8 +97,8 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		// Incorrect object-tag data is common on earlier firmware. An
 		// unsupported instruction/class permits a native-only view when
 		// metadata can independently supply the current key.
-		if iso7816.IsStatus(readErr, iso7816.SwWrongData) ||
-			isMetadataUnsupported(readErr) && (metadata.PublicKey != nil || isNotFound(metaErr)) {
+		if status, _ := piv.CommandResponseStatus(readErr); status == iso7816.SwWrongData ||
+			isMetadataUnsupported(readErr) && (metadata.PublicKey != nil || metadataObservation == adapters.KeyMetadataAbsent) {
 			readErr = iso7816.StatusError(iso7816.SwFileNotFound)
 		}
 		standalone = adapterslots.DescribeStandaloneDataObject(data, readErr)
@@ -102,7 +106,6 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		description.StandaloneKeyError = standalone.PublicKeyError
 		description = adapterslots.MergePublicObjects(description, standalone)
 	}
-	metadataUnsupported := isMetadataUnsupported(metaErr)
 	confirmedReplacement := replacement.matches(metadata, metaErr) && replacementStandardEmpty(standard)
 	switch {
 	case confirmedReplacement:
@@ -137,7 +140,7 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 				description.PublicKeyError = errors.Join(description.PublicKeyError, piv.ErrPublicKeyConflict)
 			}
 		}
-	case isNotFound(metaErr):
+	case metadataObservation == adapters.KeyMetadataAbsent:
 		// GET_METADATA reports the private-key slot itself as empty.
 		description.SetKeyState(adapters.SlotStateAbsent, nil)
 		if description.PublicKey != nil {
@@ -147,29 +150,21 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 		description.PublicKeySource = ""
 		description.PublicKeyRecovered = false
 		description.KeyAlgorithm = "-"
-	default:
-		if metadataUnsupported {
-			// NEO cannot report private-key metadata. Public storage remains
-			// useful, but cannot establish the current private-key state.
-			if description.KeyState == adapters.SlotStateUnknown {
-				description.KeyUnknownReason = adapters.KeyUnknownReasonUnobservable
-			}
-		} else {
-			// A transient GET METADATA failure prevents proof of private-key
-			// presence even if 7F49 supplied a valid public key. Keep that
-			// public key and any independent certificate observation.
-			description.SetKeyState(adapters.SlotStateError, errors.Join(description.KeyError, metaErr))
-			description.PublicKeyError = errors.Join(description.PublicKeyError, metaErr)
+	case metadataObservation == adapters.KeyMetadataUnsupported:
+		if description.KeyState == adapters.SlotStateUnknown {
+			description.KeyUnknownReason = adapters.KeyUnknownReasonUnobservable
+			session.Observe(adapters.LogLevelDebug, a, "describe-slot", "GET METADATA is unsupported; public storage cannot establish private-key presence for %s", slot)
 		}
+	default:
+		// A failure leaves the private key unobservable, even when 7F49
+		// supplies a valid public key. Keep that key and any certificate.
+		description.SetKeyState(adapters.SlotStateError, errors.Join(description.KeyError, metaErr))
+		description.PublicKeyError = errors.Join(description.PublicKeyError, metaErr)
 	}
 
 	if metaErr == nil && !confirmedReplacement {
 		normalized := keyMetadataForSlot(slot, metadata)
 		description.Metadata = &normalized
-	}
-
-	if metadataUnsupported && description.KeyState == adapters.SlotStateUnknown {
-		session.Observe(adapters.LogLevelDebug, a, "describe-slot", "GET METADATA is unsupported; public storage cannot establish private-key presence for %s", slot)
 	}
 
 	return slotInspection{
@@ -179,11 +174,24 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, metadata
 	}, nil
 }
 
-// isNotFound reports a definitive empty-slot status from GET_METADATA:
-// 6A82 (file not found) or 6A88 (referenced data not found, the empty-slot
-// signal used by yubikit _list_keys). Unsupported metadata permits a
-// public-object fallback; other failures are exposed as SlotStateError.
+func classifySlotMetadata(err error) adapters.KeyMetadataObservation {
+	if err == nil {
+		return adapters.KeyMetadataPresent
+	}
+	status, _ := piv.CommandResponseStatus(err)
+	switch status {
+	case iso7816.SwFileNotFound, iso7816.SwReferencedDataNotFound:
+		return adapters.KeyMetadataAbsent
+	case iso7816.SwInsNotSupported, iso7816.SwClaNotSupported:
+		return adapters.KeyMetadataUnsupported
+	default:
+		return adapters.KeyMetadataFailed
+	}
+}
+
+// isNotFound identifies a direct 6A82 or 6A88. For GET METADATA these statuses
+// establish private-key absence. For GET DATA they only describe that object.
 func isNotFound(err error) bool {
-	return iso7816.IsStatus(err, iso7816.SwFileNotFound) ||
-		iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound)
+	status, _ := piv.CommandResponseStatus(err)
+	return status == iso7816.SwFileNotFound || status == iso7816.SwReferencedDataNotFound
 }

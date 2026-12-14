@@ -265,7 +265,7 @@ func inspectReplacementStandard(client *piv.Client, slot piv.Slot) (bool, error)
 func verifyClearedStandalone(client *piv.Client, tag uint) error {
 	data, err := client.GetData(tag)
 	if err != nil {
-		if _, direct := piv.CommandResponseStatus(err); direct && isNotFound(err) {
+		if isNotFound(err) {
 			return nil
 		}
 		return err

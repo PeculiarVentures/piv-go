@@ -486,10 +486,8 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, mo
 
 func (a *Adapter) inspectKeyDeletion(session *adapters.Session, slot piv.Slot, allowReplacement, requireAbsent, legacyDirect bool) (keyDeletion, error) {
 	metadata, metaErr := readSlotMetadata(session.Client, slot)
-	if metaErr != nil {
-		if _, direct := piv.CommandResponseStatus(metaErr); !direct || !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
-			return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
-		}
+	if metaErr != nil && !isNotFound(metaErr) && !isMetadataUnsupported(metaErr) {
+		return keyDeletion{}, fmt.Errorf("delete YubiKey key from slot %s: read slot metadata: %w", slot, metaErr)
 	}
 	if requireAbsent && !isNotFound(metaErr) {
 		return keyDeletion{}, adapters.ErrKeyDeletionPlanChanged

@@ -156,7 +156,7 @@ func TestReplacementDeletionSupportsUserSlotFamilies(t *testing.T) {
 			h.TransmittedCommands = nil
 			s = newYubiKeyPolicySession(h.Card) // Reconnect using only the state on the card.
 			description, err := a.DescribeSlot(s, slot)
-			if err != nil || !description.ReplacementKeyPresent || description.PublicKey != nil ||
+			if err != nil || description.KeyMetadataObservation != adapters.KeyMetadataPresent || !description.ReplacementKeyPresent || description.PublicKey != nil ||
 				description.ManagedKeyState != adapters.SlotStateAbsent || description.KeyState != adapters.SlotStatePresent {
 				t.Fatalf("replacement description = %+v, %v", description, err)
 			}

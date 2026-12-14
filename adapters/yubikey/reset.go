@@ -75,14 +75,15 @@ func checkPIVResetSupport(client *piv.Client) error {
 	if err == nil {
 		return ErrBioResetUnsupported
 	}
-	if isMetadataUnsupported(err) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
+	status, _ := piv.CommandResponseStatus(err)
+	if isMetadataUnsupported(err) || status == iso7816.SwReferencedDataNotFound {
 		return nil
 	}
 	return fmt.Errorf("yubikey: check PIV reset support: %w", err)
 }
 
 func resetPINRetries(session *adapters.Session) (int, error) {
-	status, err := readPINMetadata(session.Client, piv.PINTypeCard)
+	status, err := readPINMetadata(session.Client, piv.PINTypeCard, false)
 	if err == nil {
 		return status.AttemptsRemaining, nil
 	}
@@ -102,7 +103,7 @@ func resetPINRetries(session *adapters.Session) (int, error) {
 }
 
 func resetPUKRetries(session *adapters.Session) (int, error) {
-	status, err := readPINMetadata(session.Client, piv.PINTypePUK)
+	status, err := readPINMetadata(session.Client, piv.PINTypePUK, false)
 	if err == nil {
 		return status.AttemptsRemaining, nil
 	}

@@ -259,3 +259,17 @@ func TestSupportsDeleteKeyPreviewIsUnknown(t *testing.T) {
 		t.Fatalf("preview error = %v; want ErrCapabilityUnknown", err)
 	}
 }
+
+func TestSerialNumberPreservesFailedContinuation(t *testing.T) {
+	card := emulator.NewCard()
+	card.SetSuccessResponse(0xA4, nil)
+	card.SetResponse(0xF8, nil, 0x6101)
+	card.SetResponse(0xC0, nil, iso7816.SwInsNotSupported)
+	serial, err := NewAdapter().SerialNumber(newYubiKeyPolicySession(card))
+	if serial != nil || !errors.Is(err, iso7816.StatusError(iso7816.SwInsNotSupported)) {
+		t.Fatalf("serial = %X, error = %v, want GET RESPONSE failure", serial, err)
+	}
+	if len(card.TransmittedCommands) != 3 {
+		t.Fatalf("commands = %X, want SELECT, GET SERIAL and GET RESPONSE", card.TransmittedCommands)
+	}
+}

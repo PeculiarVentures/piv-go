@@ -14,19 +14,22 @@ import (
 func readPublicObject(client *piv.Client, tag uint) ([]byte, error) {
 	data, err := client.GetData(tag)
 	// SafeNet uses 6A80 for these missing public objects, without proving private-key absence.
-	if !safeNetAllowsWrongDataAsAbsence(tag) || !iso7816.IsStatus(err, iso7816.SwWrongData) {
+	status, _ := piv.CommandResponseStatus(err)
+	if !safeNetAllowsWrongDataAsAbsence(tag) || status != iso7816.SwWrongData {
 		return data, err
 	}
 	notFound := fmt.Errorf("safenet: public object %X not found: %w", tag, iso7816.StatusError(iso7816.SwFileNotFound))
 	if tag == safeNetCHUIDAlias {
-		// Preserve the distinction between a direct 6A80 and a failed continuation.
-		if status, _ := piv.CommandResponseStatus(err); status != iso7816.SwWrongData {
-			return data, err
-		}
 		return nil, missingCHUIDAliasError{notFound}
 	}
-	return nil, notFound
+	return nil, missingPublicObjectError{notFound}
 }
+
+// Advertise the qualified absence status to the shared slot reader.
+type missingPublicObjectError struct{ error }
+
+func (e missingPublicObjectError) Unwrap() error      { return e.error }
+func (e missingPublicObjectError) StatusWord() uint16 { return iso7816.SwFileNotFound }
 
 type missingCHUIDAliasError struct{ error }
 

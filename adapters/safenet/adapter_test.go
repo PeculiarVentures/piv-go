@@ -115,7 +115,7 @@ func TestDescribeSlotFallsBackToMirrorCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if description.KeyState != adapters.SlotStateUnknown || description.KeyUnknownReason != adapters.KeyUnknownReasonUnobservable || description.KeyAlgorithm != "eccp256" || description.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
+	if description.KeyMetadataObservation != adapters.KeyMetadataUnobserved || description.KeyState != adapters.SlotStateUnknown || description.KeyUnknownReason != adapters.KeyUnknownReasonUnobservable || description.KeyAlgorithm != "eccp256" || description.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
 		t.Fatalf("unexpected key description: %+v", description)
 	}
 	if !description.CertPresent || description.CertLabel != "CN=SafeNet Slot" {

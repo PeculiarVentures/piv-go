@@ -89,6 +89,20 @@ func TestVersionJSON(t *testing.T) {
 	}
 }
 
+func TestFactoryPINHelp(t *testing.T) {
+	for _, path := range [][]string{{"pin", "status"}, {"info"}} {
+		t.Run(strings.Join(path, " "), func(t *testing.T) {
+			cli, stdout, _ := newTestCLI(t, nil, bytes.NewReader(nil))
+			if err := executeCLI(cli, append(path, "--help")...); err != nil {
+				t.Fatal(err)
+			}
+			if help := stdout.String(); !strings.Contains(help, "known ordinary YubiKey") || !strings.Contains(help, "unverified on Bio and unidentified devices") {
+				t.Fatalf("help omits the factory PIN flag qualification: %s", help)
+			}
+		})
+	}
+}
+
 func TestConfigSetShowUnsetJSON(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	cli, _, _ := newTestCLIWithPath(t, configPath, nil, bytes.NewReader(nil))
