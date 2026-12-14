@@ -102,6 +102,15 @@ func (e *ManagementKeyMutationError) Error() string {
 
 func (e *ManagementKeyMutationError) Unwrap() error { return e.Err }
 
+// ManagementKeyRejectionAdapter interprets a direct failing response to the
+// second GENERAL AUTHENTICATE of management-key authentication.
+type ManagementKeyRejectionAdapter interface {
+	// ClassifyManagementKeyRejection returns err unchanged or a
+	// *piv.CredentialRejectedError wrapping err with the given step. This
+	// method does not send APDUs.
+	ClassifyManagementKeyRejection(sw uint16, step piv.CredentialStep, err error) error
+}
+
 // ManagementKeyAlgorithmAdapter resolves the algorithm used for ambiguous
 // management key encodings such as 24-byte YubiKey management keys.
 type ManagementKeyAlgorithmAdapter interface {

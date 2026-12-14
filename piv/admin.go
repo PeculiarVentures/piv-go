@@ -11,6 +11,7 @@ import (
 	"math/big"
 
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
+	"github.com/PeculiarVentures/piv-go/internal/credential"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -25,7 +26,8 @@ func (c *Client) AuthenticateManagementKey(key []byte) error {
 }
 
 // AuthenticateManagementKeyWithAlgorithm authenticates to the card using the
-// provided management key and explicit algorithm.
+// provided management key and explicit algorithm. The card may establish
+// authentication or consume a retry.
 func (c *Client) AuthenticateManagementKeyWithAlgorithm(algorithm byte, key []byte) error {
 	block, err := managementCipher(algorithm, key)
 	if err != nil {
@@ -53,12 +55,16 @@ func (c *Client) AuthenticateManagementKeyWithAlgorithm(algorithm byte, key []by
 	block.Encrypt(encrypted, challenge)
 
 	response := iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x82, encrypted))
-	resp, err = c.sendCommand(managementAuthenticateCommand(algorithm, response))
+	resp, initialStatus, err := c.sendCommandWithInitialStatus(managementAuthenticateCommand(algorithm, response))
 	if err != nil {
 		return fmt.Errorf("piv: management authenticate: %w", err)
 	}
 	if err := resp.Err(); err != nil {
-		return fmt.Errorf("piv: management authenticate: %w", err)
+		err = fmt.Errorf("piv: management authenticate: %w", err)
+		if initialStatus>>8 != 0x61 {
+			return credential.WithManagementResponseStatus(initialStatus, err)
+		}
+		return err
 	}
 
 	return nil

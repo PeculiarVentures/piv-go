@@ -101,64 +101,72 @@ func (c *Client) PINStatus(pinType PINType) (PINStatus, error) {
 	return status, fmt.Errorf("piv: read pin status: %w", &commandExecutionError{status: directStatus, err: resp.Err()})
 }
 
-// VerifyPINWithType verifies a PIN of the specified type.
-// The PIN must be 1 to 8 bytes long.
+// VerifyPINWithType presents a PIN of the specified type. The PIN must be 1
+// to 8 bytes long. The card may establish authentication or consume a retry.
+// For PINTypeCard, a direct retry or blocked status is a CredentialRejectedError.
 func (c *Client) VerifyPINWithType(pinType PINType, pin string) error {
 	cmd, err := verifyPINCommand(pinType, pin)
 	if err != nil {
 		return err
 	}
-	resp, err := c.sendCommand(cmd)
+	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
 	if err != nil {
 		return fmt.Errorf("piv: verify pin: %w", err)
 	}
-	sw := resp.StatusWord()
-	if retries, ok := iso7816.IsPINRetryStatus(sw); ok {
-		return fmt.Errorf("piv: verify pin: wrong PIN, %d retries remaining: %w", retries, resp.Err())
-	}
 	if err := resp.Err(); err != nil {
-		return fmt.Errorf("piv: verify pin: %w", err)
+		if retries, ok := iso7816.IsPINRetryStatus(resp.StatusWord()); ok {
+			err = fmt.Errorf("piv: verify pin: wrong PIN, %d retries remaining: %w", retries, err)
+		} else {
+			err = fmt.Errorf("piv: verify pin: %w", err)
+		}
+		if pinType == PINTypeCard {
+			return credentialRejection(initialStatus, CredentialPIN, CredentialStepVerify, err)
+		}
+		return err
 	}
 	return nil
 }
 
 // ChangePIN changes the cardholder PIN using CHANGE REFERENCE DATA.
+// A direct retry or blocked status for the current PIN is a CredentialRejectedError.
 func (c *Client) ChangePIN(oldPIN string, newPIN string) error {
-	return c.changeReferenceData(PINTypeCard, oldPIN, newPIN, "change pin")
+	return c.changeReferenceData(PINTypeCard, oldPIN, newPIN, "change pin", CredentialPIN)
 }
 
 // ChangePUK changes the PUK using CHANGE REFERENCE DATA.
+// A direct retry or blocked status for the current PUK is a CredentialRejectedError.
 func (c *Client) ChangePUK(oldPUK string, newPUK string) error {
-	return c.changeReferenceData(PINTypePUK, oldPUK, newPUK, "change puk")
+	return c.changeReferenceData(PINTypePUK, oldPUK, newPUK, "change puk", CredentialPUK)
 }
 
 // UnblockPIN resets the PIN retry counter using the PUK and installs a new PIN.
+// A direct retry or blocked status for the PUK is a CredentialRejectedError.
 func (c *Client) UnblockPIN(puk string, newPIN string) error {
 	cmd, err := resetRetryCounterCommand(puk, newPIN)
 	if err != nil {
 		return err
 	}
-	resp, err := c.sendCommand(cmd)
+	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
 	if err != nil {
 		return fmt.Errorf("piv: unblock pin: %w", err)
 	}
 	if err := resp.Err(); err != nil {
-		return fmt.Errorf("piv: unblock pin: %w", err)
+		return credentialRejection(initialStatus, CredentialPUK, CredentialStepResetRetryCounter, fmt.Errorf("piv: unblock pin: %w", err))
 	}
 	return nil
 }
 
-func (c *Client) changeReferenceData(pinType PINType, currentValue string, newValue string, operation string) error {
+func (c *Client) changeReferenceData(pinType PINType, currentValue string, newValue string, operation string, kind CredentialKind) error {
 	cmd, err := changeReferenceDataCommand(pinType, currentValue, newValue)
 	if err != nil {
 		return err
 	}
-	resp, err := c.sendCommand(cmd)
+	resp, initialStatus, err := c.sendCommandWithInitialStatus(cmd)
 	if err != nil {
 		return fmt.Errorf("piv: %s: %w", operation, err)
 	}
 	if err := resp.Err(); err != nil {
-		return fmt.Errorf("piv: %s: %w", operation, err)
+		return credentialRejection(initialStatus, kind, CredentialStepChange, fmt.Errorf("piv: %s: %w", operation, err))
 	}
 	return nil
 }
