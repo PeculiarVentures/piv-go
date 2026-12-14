@@ -57,10 +57,11 @@ advertised by `DF34` that the cleanup sequence clears. The dedicated
 rule for `FFF301`, including on a card that omits that tag from `DF34`.
 Initialization with container cleanup uses the same mirror rules.
 
-If `PUT DATA 53 00` is rejected with `6A80`, `6A82`, or `6A88`, the
-adapter reads back the object. A qualified absence response or an empty
-`53 00` completes the clear. A populated object or an unverified read stops
-the operation. Clears of the vendor generation containers `7F48` and
+If the original `PUT DATA 53 00` returns an attested `6A80`, `6A82`,
+or `6A88`, the adapter reads back the object. An attested absence response
+from the original `GET DATA` or a complete, attested read of `53 00`
+completes the clear. A populated object or an unverified read stops the
+operation. Clears of the vendor generation containers `7F48` and
 `7F49` require a successful write. The hardware check covered reads.
 Emulator tests cover rejected writes and their readback during reset.
 

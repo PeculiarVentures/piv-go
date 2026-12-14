@@ -137,14 +137,18 @@ func (a *Adapter) clearSlotForDeletion(session *adapters.Session, slot piv.Slot,
 	var wrote bool
 	empty := iso7816.EncodeTLV(0x53, nil)
 	if i.standard.CertState != adapters.SlotStateAbsent || i.standard.PublicKey != nil {
-		clear := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear standard slot object", Role: operation.Prepare, Object: i.standardTag, Slot: byte(slot)})
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
+			Stage: "clear standard slot object", Role: operation.Prepare, Object: i.standardTag, Slot: byte(slot), Required: true,
+		})
 		if err := clear.DeleteCertificate(slot); err != nil {
 			return safeNetWriteError(slot, label, "clear standard slot object", wrote, err)
 		}
 		wrote = true
 	}
 	if i.mirror.CertState != adapters.SlotStateAbsent || i.mirror.PublicKey != nil {
-		clear := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear mirror public object", Role: operation.Prepare, Object: i.mirrorTag, Slot: byte(slot)})
+		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
+			Stage: "clear mirror public object", Role: operation.Prepare, Object: i.mirrorTag, Slot: byte(slot), Required: true,
+		})
 		if err := clear.PutData(i.mirrorTag, empty); err != nil {
 			return safeNetWriteError(slot, label, "clear mirror public object", wrote, err)
 		}

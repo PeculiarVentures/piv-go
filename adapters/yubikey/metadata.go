@@ -187,15 +187,15 @@ func (a *Adapter) changeManagementKey(session *adapters.Session, tracker *operat
 	return nil
 }
 
-func readMetadata(client *piv.Client, reference byte) (map[uint][]byte, error) {
-	return readMetadataValues(client, reference, false)
-}
-
 func readMetadataValues(client *piv.Client, reference byte, recoverDefaultFlag bool) (map[uint][]byte, error) {
 	return readMetadataForStep(client, reference, recoverDefaultFlag, operation.Step{Role: operation.Read, Slot: reference})
 }
 
 func readMetadataForStep(client *piv.Client, reference byte, recoverDefaultFlag bool, step operation.Step) (map[uint][]byte, error) {
+	return readMetadata(operationbridge.WithOperationStep(client, step), reference, recoverDefaultFlag)
+}
+
+func readMetadata(client *piv.Client, reference byte, recoverDefaultFlag bool) (map[uint][]byte, error) {
 	cmd := &iso7816.Command{
 		Cla: 0x00,
 		Ins: yubiKeyInsGetMetadata,
@@ -203,7 +203,7 @@ func readMetadataForStep(client *piv.Client, reference byte, recoverDefaultFlag 
 		P2:  reference,
 		Le:  -1,
 	}
-	resp, err := operationbridge.WithOperationStep(client, step).ExecuteChecked(cmd)
+	resp, err := client.ExecuteChecked(cmd)
 	if err != nil {
 		return nil, err
 	}

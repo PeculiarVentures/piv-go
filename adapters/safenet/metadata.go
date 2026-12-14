@@ -182,7 +182,7 @@ func readMetadataTag(client *piv.Client, tag uint) error {
 // to a Fusion object qualified by the caller.
 func clearSafeNetObject(client *piv.Client, step operation.Step, value []byte, allowWrongDataAsAbsence bool) error {
 	step.Role = operation.Target
-	write := operationbridge.WithOperationStep(client, step)
+	write, proof := operationbridge.WithCommandEvidence(client, step)
 	tag := step.Object
 	writeErr := write.PutData(tag, value)
 	if writeErr == nil {
@@ -191,16 +191,16 @@ func clearSafeNetObject(client *piv.Client, step operation.Step, value []byte, a
 	// A missing-object reply or wrong data can prompt a readback when
 	// GET DATA reads the entire object. A generation object contains private material
 	// that this read cannot establish as absent.
-	status, direct := piv.CommandResponseStatus(writeErr)
-	if !direct || (status != iso7816.SwWrongData && !isSafeNetClearAbsence(status)) ||
+	rejected, direct := proof.DirectResponse()
+	if !direct || rejected.Header != [4]byte{0x00, 0xDB, 0x3F, 0xFF} ||
+		(rejected.Status != iso7816.SwWrongData && !isSafeNetClearAbsence(rejected.Status)) ||
 		!bytes.Equal(value, []byte{0x53, 0x00}) {
 		return writeErr
 	}
 	empty, readErr := verifySafeNetObjectCleared(client, tag, value, allowWrongDataAsAbsence)
 	if empty {
 		operationbridge.ConfirmOperationFallback(write, func(e operation.CommandEvidence) bool {
-			return e.Header == [4]byte{0x00, 0xDB, 0x3F, 0xFF} &&
-				e.Step.Object == tag && e.Status == status
+			return e == rejected
 		})
 		return nil
 	}
@@ -211,23 +211,37 @@ func clearSafeNetObject(client *piv.Client, step operation.Step, value []byte, a
 }
 
 func verifySafeNetObjectCleared(client *piv.Client, tag uint, emptyValue []byte, allowWrongDataAsAbsence bool) (bool, error) {
-	read := func(tag uint) ([]byte, error) {
-		scoped := operationbridge.WithOperationStep(client, operation.Step{
+	read := func(tag uint, allowWrongData bool) (empty, wrongData bool, err error) {
+		scoped, proof := operationbridge.WithCommandEvidence(client, operation.Step{
 			Stage: "verify cleared object", Role: operation.Verify, Object: tag,
 		})
-		return scoped.GetData(tag)
+		data, err := scoped.GetData(tag)
+		if err == nil {
+			if !proof.SuccessfulResponse() {
+				return false, false, errors.New("GET DATA response is unproven")
+			}
+			return bytes.Equal(data, emptyValue), false, nil
+		}
+		if direct, ok := proof.DirectResponse(); ok && direct.Header == [4]byte{0x00, 0xCB, 0x3F, 0xFF} {
+			wrongData = direct.Status == iso7816.SwWrongData
+			empty = isSafeNetClearAbsence(direct.Status) || wrongData && (allowWrongData || safeNetAllowsWrongDataAsAbsence(tag))
+			if empty {
+				return true, wrongData, nil
+			}
+		}
+		return empty, wrongData, err
 	}
-	data, err := read(tag)
-	status, direct := piv.CommandResponseStatus(err)
-	empty := err == nil && bytes.Equal(data, emptyValue) || directlyAbsentPublicObject(tag, err) ||
-		allowWrongDataAsAbsence && direct && status == iso7816.SwWrongData
-	if tag != piv.ObjectCHUID || (!empty && !(direct && status == iso7816.SwWrongData)) {
+	empty, wrongData, err := read(tag, allowWrongDataAsAbsence)
+	if tag != piv.ObjectCHUID || (!empty && !wrongData) {
 		return empty, err
 	}
 	// The alias can still expose a CHUID after the standard object is
 	// gone. Check it on the same selection used for the failed clear.
-	data, err = read(safeNetCHUIDAlias)
-	return (err == nil && bytes.Equal(data, emptyValue)) || directlyAbsentPublicObject(safeNetCHUIDAlias, err), err
+	aliasEmpty, _, aliasErr := read(safeNetCHUIDAlias, false)
+	if !aliasEmpty {
+		return false, errors.Join(err, aliasErr)
+	}
+	return true, nil
 }
 
 func isSafeNetClearAbsence(status uint16) bool {
@@ -364,21 +378,6 @@ func parseCredentialRetryFields(data []byte) (map[uint]*iso7816.TLV, error) {
 		counters[field.Tag] = field
 	}
 	return counters, nil
-}
-
-func findRecursiveTLV(tlvs []*iso7816.TLV, tag uint) *iso7816.TLV {
-	for _, tlv := range tlvs {
-		if tlv.Tag == tag {
-			return tlv
-		}
-		inner, err := iso7816.ParseAllTLV(tlv.Value)
-		if err == nil {
-			if found := findRecursiveTLV(inner, tag); found != nil {
-				return found
-			}
-		}
-	}
-	return nil
 }
 
 func buildManagementKeyObject(algorithm byte, key []byte) []byte {

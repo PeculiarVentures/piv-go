@@ -9,6 +9,7 @@ func init() {
 	operationbridge.RegisterClient(operationbridge.ClientAccess[*Client]{
 		WithOperation:            (*Client).withOperation,
 		WithOperationStep:        (*Client).withOperationStep,
+		WithCommandEvidence:      (*Client).withCommandEvidence,
 		ConfirmOperationFallback: (*Client).confirmOperationFallback,
 	}, finishOperation)
 }
@@ -104,12 +105,17 @@ func (c *Client) withOperationStep(step operation.Step) *Client {
 	if c == nil || c.operationTracker == nil {
 		return c
 	}
-	scoped := *c
+	scoped, _ := c.withCommandEvidence(step)
+	return scoped
+}
+
+func (c *Client) withCommandEvidence(step operation.Step) (*Client, *operation.Command) {
+	scoped := c.operationCopy()
 	scoped.operationCommand = operation.NewCommand(step)
-	if step.Stage != "" {
-		c.operationTracker.SetStage(step.Stage)
+	if scoped.operationTracker != nil && step.Stage != "" {
+		scoped.operationTracker.SetStage(step.Stage)
 	}
-	return &scoped
+	return scoped, scoped.operationCommand
 }
 
 // confirmOperationFallback records a verified alternative to a rejected

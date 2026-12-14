@@ -253,6 +253,7 @@ func TestYubiKeyCredentialRefusalRequiresExactVersionAndDirectStatus(t *testing.
 			writeSW    uint16
 			version    []byte
 			versionSW  uint16
+			opaque     bool
 			want       piv.Outcome
 			ins        []byte
 			credential bool
@@ -261,6 +262,7 @@ func TestYubiKeyCredentialRefusalRequiresExactVersionAndDirectStatus(t *testing.
 			{name: "same reader other version", writeSW: 0x63C2, version: []byte{5, 4, 3}, versionSW: 0x9000, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
 			{name: "extra version byte", writeSW: 0x63C2, version: []byte{4, 2, 8, 0}, versionSW: 0x9000, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
 			{name: "version continuation", writeSW: 0x63C2, version: []byte{4, 2, 8}, versionSW: 0x6101, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
+			{name: "opaque version", writeSW: 0x63C2, version: []byte{4, 2, 8}, versionSW: 0x9000, opaque: true, want: piv.Unknown, ins: []byte{method.header[1], 0xFD}, credential: true},
 			{name: "status continuation", writeSW: 0x6101, version: []byte{4, 2, 8}, versionSW: 0x9000, want: piv.Unknown, ins: []byte{method.header[1], 0xC0}},
 			{name: "other retry count", writeSW: 0x63C1, want: piv.Unknown, ins: []byte{method.header[1]}, credential: true},
 			{name: "blocked", writeSW: 0x6983, want: piv.Unknown, ins: []byte{method.header[1]}, credential: true},
@@ -273,7 +275,9 @@ func TestYubiKeyCredentialRefusalRequiresExactVersionAndDirectStatus(t *testing.
 				mock.SetResponse(0xC0, nil, 0x63C2)
 				session := newYubiKeyPolicySession(mock)
 				session.ReaderName = "YubiKey 4 (4.2.8)"
-				session.Client = piv.NewClient(&outcomeTestCard{Card: mock, transmitBefore: func(cmd []byte) error {
+				direct := true
+				session.Client = piv.NewClient(&outcomeTestCard{Card: mock, direct: func() bool { return direct }, transmitBefore: func(cmd []byte) error {
+					direct = !tc.opaque || cmd[1] != 0xFD
 					if !mock.InTransaction || cmd[1] == 0xA4 {
 						t.Fatalf("qualification must use the already selected PIV transaction: %X", cmd[:4])
 					}

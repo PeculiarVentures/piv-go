@@ -1,7 +1,6 @@
 package yubikey
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 
@@ -129,9 +128,7 @@ func qualifyDirectPINRefusal(client *piv.Client, tracker *operation.Tracker, hea
 		if err == nil && !secure {
 			// Read the version after the refusal inside the same reservation.
 			// Direct FD data identifies the applet without clearing authentication.
-			probe := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Read})
-			resp, err := probe.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
-			if err == nil && resp.IsSuccess() && bytes.Equal(resp.Data, []byte{4, 2, 8}) {
+			if _, err := readQualifiedPIVVersion(context.Background(), client); err == nil {
 				return
 			}
 		}

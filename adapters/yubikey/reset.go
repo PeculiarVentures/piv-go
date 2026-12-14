@@ -34,9 +34,10 @@ func (a *Adapter) ResetDefaults() adapters.ResetDefaults {
 	}
 }
 
-// ResetToken resets the selected PIV applet to factory defaults. It holds the
-// selection in one transaction and deliberately blocks the PIN and PUK
-// before issuing RESET. An error can leave either credential blocked.
+// ResetToken resets the selected PIV applet to factory defaults. Inside one
+// transaction it verifies an attested absence or unsupported status from the
+// original OCC metadata command, then blocks the PIN and PUK before issuing
+// RESET. An error after credential blocking begins can leave either blocked.
 func (a *Adapter) ResetToken(session *adapters.Session, params adapters.ResetTokenParams) (err error) {
 	tracker := operation.New(piv.OperationReset)
 	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
@@ -88,13 +89,17 @@ func checkPIVResetSupport(client *piv.Client) error {
 	// GET METADATA for OCC (96) is read-only and identifies Bio-capable PIV.
 	// Reject even an unconfigured Bio: Bio MPE requires device-wide reset.
 	// See https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/reset-piv.html.
-	_, err := readMetadata(client, 0x96)
+	const occReference = 0x96
+	read, proof := operationbridge.WithCommandEvidence(client, operation.Step{Role: operation.Read, Slot: occReference})
+	_, err := readMetadata(read, occReference, false)
 	if err == nil {
 		return ErrBioResetUnsupported
 	}
-	status, _ := piv.CommandResponseStatus(err)
-	if isMetadataUnsupported(err) || status == iso7816.SwReferencedDataNotFound {
-		return nil
+	if direct, ok := proof.DirectResponse(); ok && direct.Header == [4]byte{0, yubiKeyInsGetMetadata, 0, occReference} {
+		switch direct.Status {
+		case iso7816.SwReferencedDataNotFound, iso7816.SwInsNotSupported, iso7816.SwClaNotSupported:
+			return nil
+		}
 	}
 	return fmt.Errorf("yubikey: check PIV reset support: %w", err)
 }
@@ -149,32 +154,30 @@ func blockResetCredential(retries int, credential string, submit func() (int, er
 
 func submitInvalidPIN(client *piv.Client) (int, error) {
 	cmd := &iso7816.Command{Cla: 0, Ins: 0x20, P1: 0, P2: byte(piv.PINTypeCard), Data: bytes.Repeat([]byte{0xff}, 8), Le: -1}
-	resp, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Prepare, Stage: "block PIN"}).Execute(cmd)
-	if err != nil {
-		return 0, fmt.Errorf("yubikey: block PIN step: %w", err)
-	}
-	return retriesFromResponse(resp, "block PIN step")
+	return submitInvalidCredential(client, cmd, "block PIN")
 }
 
 func submitInvalidPUKReset(client *piv.Client) (int, error) {
 	cmd := &iso7816.Command{Cla: 0, Ins: 0x2c, P1: 0, P2: byte(piv.PINTypeCard), Data: bytes.Repeat([]byte{0xff}, 16), Le: -1}
-	resp, err := operationbridge.WithOperationStep(client, operation.Step{Role: operation.Prepare, Stage: "block PUK"}).Execute(cmd)
-	if err != nil {
-		return 0, fmt.Errorf("yubikey: block PUK step: %w", err)
-	}
-	return retriesFromResponse(resp, "block PUK step")
+	return submitInvalidCredential(client, cmd, "block PUK")
 }
 
-func retriesFromResponse(resp *iso7816.Response, operation string) (int, error) {
-	sw := resp.StatusWord()
-	if retries, ok := iso7816.IsPINRetryStatus(sw); ok {
-		return retries, nil
+func submitInvalidCredential(client *piv.Client, cmd *iso7816.Command, stage string) (int, error) {
+	blocking, proof := operationbridge.WithCommandEvidence(client, operation.Step{Role: operation.Prepare, Stage: stage})
+	resp, err := blocking.Execute(cmd)
+	if err != nil {
+		return 0, fmt.Errorf("yubikey: %s step: %w", stage, err)
 	}
-	if sw == iso7816.SwAuthBlocked {
-		return 0, nil
+	if direct, ok := proof.DirectResponse(); ok && direct.Header == [4]byte{cmd.Cla, cmd.Ins, cmd.P1, cmd.P2} {
+		if retries, ok := iso7816.IsPINRetryStatus(direct.Status); ok {
+			return retries, nil
+		}
+		if direct.Status == iso7816.SwAuthBlocked {
+			return 0, nil
+		}
 	}
 	if err := resp.Err(); err != nil {
-		return 0, fmt.Errorf("yubikey: %s: %w", operation, err)
+		return 0, fmt.Errorf("yubikey: %s step: %w", stage, err)
 	}
-	return 0, fmt.Errorf("yubikey: %s unexpectedly succeeded; credential blocking is unconfirmed", operation)
+	return 0, fmt.Errorf("yubikey: %s step unexpectedly succeeded; credential blocking is unconfirmed", stage)
 }

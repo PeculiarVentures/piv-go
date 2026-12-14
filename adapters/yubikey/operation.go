@@ -9,12 +9,15 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// trackSession binds the tracker before transaction acquisition. Session.WithTransaction
+// copies the credentials when it creates the isolated callback session.
 func trackSession(session *adapters.Session, tracker *operation.Tracker) *adapters.Session {
-	tracked := session.Clone()
-	if tracked != nil && tracked.Client != nil {
-		tracked.Client = operationbridge.WithOperation(tracked.Client, tracker)
+	if session == nil || session.Client == nil {
+		return session
 	}
-	return tracked
+	tracked := *session
+	tracked.Client = operationbridge.WithOperation(tracked.Client, tracker)
+	return &tracked
 }
 
 func withSelectedPIV(session *adapters.Session, tracker *operation.Tracker, run func(*adapters.Session) error) error {

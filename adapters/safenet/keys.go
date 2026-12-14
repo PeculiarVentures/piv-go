@@ -145,7 +145,9 @@ func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 		return err
 	}
 
-	verifyMetadata := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "verify generation metadata", Role: operation.Verify, Object: genTag, Slot: byte(slot)})
+	verifyMetadata := operationbridge.WithOperationStep(session.Client, operation.Step{
+		Stage: "verify generation metadata", Role: operation.Verify, Object: genTag, Slot: byte(slot), Required: true,
+	})
 	metadata, err := getMetadata(verifyMetadata, genTag)
 	if err != nil {
 		return fmt.Errorf("verify SafeNet generation metadata for slot %s: %w", slot, err)
@@ -154,7 +156,9 @@ func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 		return fmt.Errorf("verify SafeNet generation metadata for slot %s: %w", slot, err)
 	}
 
-	verifyMirror := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "verify generated public key", Role: operation.Verify, Object: privateTag, Slot: byte(slot)})
+	verifyMirror := operationbridge.WithOperationStep(session.Client, operation.Step{
+		Stage: "verify generated public key", Role: operation.Verify, Object: privateTag, Slot: byte(slot), Required: true,
+	})
 	stored, err := verifyMirror.GetData(privateTag)
 	if err != nil {
 		return fmt.Errorf("verify SafeNet mirror object for slot %s: %w", slot, err)
@@ -167,36 +171,72 @@ func (a *Adapter) finalizeGenerateKey(session *adapters.Session, slot piv.Slot, 
 }
 
 func verifyGenerationMetadata(data []byte, algorithm byte) error {
-	tlvs, err := iso7816.ParseAllTLV(data)
+	fields, err := generationMetadataFields(data)
 	if err != nil {
 		return err
 	}
 
-	statusTLV := findRecursiveTLV(tlvs, 0x8A)
-	if statusTLV == nil || len(statusTLV.Value) == 0 {
-		return fmt.Errorf("generation metadata missing generation status")
+	for _, expected := range []struct {
+		tag   uint
+		name  string
+		value byte
+	}{
+		{0x8A, "status", 0x05},
+		{0x80, "algorithm", algorithm},
+		{0x9D, "key state", 0x55},
+	} {
+		found := false
+		for _, field := range fields {
+			if field.Tag != expected.tag {
+				continue
+			}
+			if found {
+				return fmt.Errorf("generation metadata contains duplicate %s", expected.name)
+			}
+			if len(field.Value) != 1 {
+				return fmt.Errorf("generation metadata %s has length %d, want 1", expected.name, len(field.Value))
+			}
+			if field.Value[0] != expected.value {
+				return fmt.Errorf("generation metadata %s is %02X, expected %02X", expected.name, field.Value[0], expected.value)
+			}
+			found = true
+		}
+		if !found {
+			return fmt.Errorf("generation metadata missing %s", expected.name)
+		}
 	}
-	if statusTLV.Value[0] != 0x05 {
-		return fmt.Errorf("generation metadata status is %02X, expected 05", statusTLV.Value[0])
-	}
-
-	algorithmTLV := findRecursiveTLV(tlvs, 0x80)
-	if algorithmTLV == nil || len(algorithmTLV.Value) == 0 {
-		return fmt.Errorf("generation metadata missing algorithm")
-	}
-	if algorithmTLV.Value[0] != algorithm {
-		return fmt.Errorf("generation metadata algorithm is %02X, expected %02X", algorithmTLV.Value[0], algorithm)
-	}
-
-	stateTLV := findRecursiveTLV(tlvs, 0x9D)
-	if stateTLV == nil || len(stateTLV.Value) == 0 {
-		return fmt.Errorf("generation metadata missing key state")
-	}
-	if stateTLV.Value[0] != 0x55 {
-		return fmt.Errorf("generation metadata state is %02X, expected 55", stateTLV.Value[0])
-	}
-
 	return nil
+}
+
+func generationMetadataFields(data []byte) ([]*iso7816.TLV, error) {
+	root, err := iso7816.ParseAllTLV(data)
+	if err != nil {
+		return nil, err
+	}
+	// SafeNet returns flat fields or an E2 envelope. The verbose E2 form
+	// can carry generation fields in its direct A1 metadata template.
+	fields := root
+	for _, field := range root {
+		if field.Tag != 0xE2 {
+			continue
+		}
+		inner, err := iso7816.ParseAllTLV(field.Value)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, inner...)
+		for _, template := range inner {
+			if template.Tag != 0xA1 {
+				continue
+			}
+			metadata, err := iso7816.ParseAllTLV(template.Value)
+			if err != nil {
+				return nil, err
+			}
+			fields = append(fields, metadata...)
+		}
+	}
+	return fields, nil
 }
 
 func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {

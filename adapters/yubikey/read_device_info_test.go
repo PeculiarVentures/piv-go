@@ -99,6 +99,8 @@ func (c *deviceInfoTestCard) Transmit(command []byte) ([]byte, error) {
 	return c.Card.Transmit(command)
 }
 
+func (c *deviceInfoTestCard) DirectAPDUResponses(transport any) bool { return c == transport }
+
 func (c *deviceInfoTestCard) End() error {
 	c.ends++
 	_ = c.Card.End()
@@ -198,6 +200,34 @@ func TestReadDeviceInfoRejectsTruncatedVersionBeforeSelect(t *testing.T) {
 	}
 	if len(card.TransmittedCommands) != 1 || card.selected != "piv" || !card.pin || !card.management {
 		t.Fatalf("truncated response disturbed the PIV session: %X", card.TransmittedCommands)
+	}
+}
+
+type versionContinuationCard struct{ piv.Card }
+
+func (c versionContinuationCard) Transmit(command []byte) ([]byte, error) {
+	response, err := c.Card.Transmit(command)
+	if err != nil || command[1] != yubiKeyInsGetVersion || len(response) < 2 || response[len(response)-2] != 0x61 {
+		return response, err
+	}
+	rest, err := c.Card.Transmit([]byte{0, 0xC0, 0, 0, response[len(response)-1]})
+	return append(response[:len(response)-2], rest...), err
+}
+
+func TestReadDeviceInfoRejectsOpaqueVersionBeforeSelect(t *testing.T) {
+	card := newDeviceInfoTestCard(t)
+	card.versionReply = func(*emulator.Card, []byte) ([]byte, error) {
+		return emulator.BuildResponse([]byte{4}, 0x6102), nil
+	}
+	card.SetSuccessResponse(0xC0, []byte{2, 8})
+	session := adapters.NewSession(piv.NewClient(versionContinuationCard{card}))
+	_, err := NewAdapter().ReadDeviceInfo(t.Context(), session)
+	if !errors.Is(err, ErrDeviceInfoUnavailable) || errors.Is(err, ErrPIVRestore) {
+		t.Fatalf("want unavailable before an applet switch, got %v", err)
+	}
+	if len(card.TransmittedCommands) != 2 || card.TransmittedCommands[1][1] != 0xC0 ||
+		card.selected != "piv" || !card.pin || !card.management {
+		t.Fatalf("opaque version disturbed selection or authentication: %X", card.TransmittedCommands)
 	}
 }
 

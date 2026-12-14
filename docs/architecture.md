@@ -58,9 +58,9 @@ and transaction contracts, and the qualification matrix.
 ### Device information qualification
 
 `ReadDeviceInfo` is qualified for USB CCID through PC/SC on basic logical
-channel 0 with PIV selected and no Secure Messaging. The gate checks the
-direct response to PIV GET VERSION before attempting any SELECT. The active
-connection and caller supply the transport conditions.
+channel 0 with PIV selected and no Secure Messaging. The gate requires an
+attested single-frame PIV GET VERSION response before attempting any SELECT.
+The active connection and caller supply the transport conditions.
 
 | Identified physical device and firmware | Direct PIV version | Device information from PIV |
 | --- | --- | --- |

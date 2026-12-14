@@ -36,7 +36,7 @@ type Step struct {
 	Object      uint
 	Slot        byte
 	Certificate bool // The target write carries the intended certificate.
-	Required    bool // A preparatory write required by the complete postcondition.
+	Required    bool // A companion command required by the complete postcondition.
 }
 
 // Layer separates outer protected frames from verified logical responses.
@@ -73,16 +73,34 @@ type Command struct {
 	step     Step
 	mu       sync.Mutex
 	frames   []Frame
+	first    [1]Frame
 	fallback *CommandEvidence
 }
 
-func NewCommand(step Step) *Command { return &Command{step: step} }
+func NewCommand(step Step) *Command {
+	command := &Command{step: step}
+	command.frames = command.first[:0]
+	return command
+}
 
 func (c *Command) Record(frame Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frames = append(c.frames, frame)
 }
+
+// DirectResponse reports an attested response to a single APDU without
+// command fragments or GET RESPONSE.
+func (c *Command) DirectResponse() (CommandEvidence, bool) {
+	if direct := c.result().direct; direct != nil {
+		return *direct, true
+	}
+	return CommandEvidence{}, false
+}
+
+// SuccessfulResponse reports an attested complete response with status 9000.
+// Every frame, including any GET RESPONSE exchanges, must be accounted for.
+func (c *Command) SuccessfulResponse() bool { return c.result().success }
 
 // ConfirmFallback records that the caller verified an alternative
 // postcondition after this rejected command. The rule qualifies the exact
@@ -108,6 +126,7 @@ type CommandEvidence struct {
 type commandResult struct {
 	step       Step
 	sent       bool
+	uncertain  bool
 	finalSent  bool
 	success    bool
 	superseded bool
@@ -123,6 +142,7 @@ func (c *Command) result() commandResult {
 	var lastStatus uint16
 	var header [4]byte
 	for _, frame := range c.frames {
+		result.uncertain = result.uncertain || frame.Reply == Uncertain
 		if frame.Layer != SecureResult && !frame.Continuation && frame.Reply != Unsent {
 			result.sent = true
 			result.finalSent = result.finalSent || !frame.Intermediate
@@ -256,11 +276,16 @@ func (t *Tracker) Result() Result {
 
 	var writes int
 	var direct *CommandEvidence
-	var targetSucceeded bool
+	var targetSucceeded, uncertainObservation bool
 	allRequiredSucceeded := true
 	certificateWrites := make(map[CertificateWrite]struct{})
 	for _, command := range commands {
 		exchange := command.result()
+		switch exchange.step.Role {
+		case Read, Verify, Present:
+			// Even an optional response may inform the callback's conclusion.
+			uncertainObservation = uncertainObservation || exchange.uncertain
+		}
 		if exchange.step.Role == Target || exchange.step.Required {
 			allRequiredSucceeded = allRequiredSucceeded && (exchange.success || exchange.superseded)
 		}
@@ -290,7 +315,7 @@ func (t *Tracker) Result() Result {
 	case incomplete:
 	case writes == 0:
 		result.Outcome = NotSent
-	case confirmed && targetSucceeded && allRequiredSucceeded:
+	case confirmed && targetSucceeded && allRequiredSucceeded && !uncertainObservation:
 		result.Outcome = Applied
 	case !confirmed && writes == 1 && direct != nil && direct.Step.Role == Target && direct.Status != 0x9000 &&
 		refuses != nil && refuses(*direct):

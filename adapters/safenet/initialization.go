@@ -302,7 +302,8 @@ func readStatus(client *piv.Client) error {
 }
 
 func readTagList(client *piv.Client, selector byte) ([]uint, error) {
-	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-tag-list", Role: operation.Read})
+	// The reset skips containers omitted from these lists.
+	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-tag-list", Role: operation.Read, Required: true})
 	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: selector, Le: 256})
 	if err != nil {
 		return nil, fmt.Errorf("read SafeNet tag list DF%02X: %w", selector, err)

@@ -18,19 +18,20 @@ func TestLogicalKeyDeletionOutcomeAfterUnsupportedMove(t *testing.T) {
 		moveStatus    uint16
 		generateSW    uint16
 		ignoreMarker  bool
-		opaque        bool
+		opaque        string
 		replaced      bool
 		wantStage     string
 		wantOutcome   piv.Outcome
 		wantMutations []byte
 	}{
-		{"direct unsupported instruction", iso7816.SwInsNotSupported, 0, false, false, true, "end", piv.Applied, []byte{0xF6, 0x47, 0xDB, 0xDB}},
-		{"direct unsupported class", iso7816.SwClaNotSupported, 0, false, false, true, "end", piv.Applied, []byte{0xF6, 0x47, 0xDB, 0xDB}},
-		{"opaque response", iso7816.SwInsNotSupported, 0, false, true, true, "end", piv.Unknown, []byte{0xF6, 0x47, 0xDB, 0xDB}},
-		{"continued unsupported status", 0x6101, 0, false, false, false, "delete command", piv.Unknown, []byte{0xF6}},
-		{"ambiguous MOVE status", iso7816.SwUnknown, 0, false, false, false, "delete command", piv.Unknown, []byte{0xF6}},
-		{"replacement generation fails", iso7816.SwInsNotSupported, iso7816.SwWrongData, false, false, false, "generate replacement key", piv.Unknown, []byte{0xF6, 0x47}},
-		{"replacement marker readback fails", iso7816.SwClaNotSupported, 0, true, false, false, "verify replacement marker", piv.Unknown, []byte{0xF6, 0x47, 0xDB}},
+		{"direct unsupported instruction", iso7816.SwInsNotSupported, 0, false, "", true, "end", piv.Applied, []byte{0xF6, 0x47, 0xDB, 0xDB}},
+		{"direct unsupported class", iso7816.SwClaNotSupported, 0, false, "", true, "end", piv.Applied, []byte{0xF6, 0x47, 0xDB, 0xDB}},
+		{"opaque transport", iso7816.SwInsNotSupported, 0, false, "transport", true, "end", piv.Unknown, []byte{0xF6, 0x47, 0xDB, 0xDB}},
+		{"opaque marker readback", iso7816.SwInsNotSupported, 0, false, "marker read", true, "end", piv.Unknown, []byte{0xF6, 0x47, 0xDB, 0xDB}},
+		{"continued unsupported status", 0x6101, 0, false, "", false, "delete command", piv.Unknown, []byte{0xF6}},
+		{"ambiguous MOVE status", iso7816.SwUnknown, 0, false, "", false, "delete command", piv.Unknown, []byte{0xF6}},
+		{"replacement generation fails", iso7816.SwInsNotSupported, iso7816.SwWrongData, false, "", false, "generate replacement key", piv.Unknown, []byte{0xF6, 0x47}},
+		{"replacement marker readback fails", iso7816.SwClaNotSupported, 0, true, "", false, "verify replacement marker", piv.Unknown, []byte{0xF6, 0x47, 0xDB}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			der := mustCreateYubiKeyTestCertificate(t)
@@ -46,10 +47,12 @@ func TestLogicalKeyDeletionOutcomeAfterUnsupportedMove(t *testing.T) {
 			plan := planReplacement(t, adapter, session, slot)
 			card.TransmittedCommands = nil
 			enqueueManagementAuth(card.Card)
-			var transport piv.Card = &outcomeTestCard{Card: card.Card, endErr: endFailure}
-			if tc.opaque {
-				transport = struct{ piv.Card }{transport}
-			}
+			direct := true
+			transport := &outcomeTestCard{Card: card.Card, endErr: endFailure, direct: func() bool { return direct }, transmitBefore: func(raw []byte) error {
+				markerRead := raw[1] == 0xCB && card.generations > 0 && len(card.writes) == 1
+				direct = tc.opaque != "transport" && !(tc.opaque == "marker read" && markerRead)
+				return nil
+			}}
 			session.Client = piv.NewClient(transport)
 			result, err := adapter.ApplyPlannedKeyDeletion(session, slot, plan)
 			requireYubiKeyOutcome(t, err, piv.OperationDeleteKey, tc.wantStage, tc.wantOutcome)
@@ -80,24 +83,32 @@ func TestLogicalKeyDeletionOutcomeAfterUnsupportedMove(t *testing.T) {
 	}
 }
 
-func TestYubiKeyGenerateRequiresDirectAbsenceOfClearedMarker(t *testing.T) {
+func TestYubiKeyGenerateRequiresAttestedMarkerReadback(t *testing.T) {
 	const slot = piv.SlotSignature
 	endFailure := errors.New("test End failed")
 	for _, tc := range []struct {
 		name      string
 		continued bool
+		opaque    bool
+		rewrite   bool
 		wantStage string
 		outcome   piv.Outcome
 	}{
-		{"direct missing marker", false, "end", piv.Applied},
-		{"GET RESPONSE reports missing marker", true, "persist public key", piv.Unknown},
+		{name: "direct missing marker", wantStage: "end", outcome: piv.Applied},
+		{name: "opaque missing marker", opaque: true, wantStage: "end", outcome: piv.Unknown},
+		{name: "GET RESPONSE reports missing marker", continued: true, wantStage: "persist public key", outcome: piv.Unknown},
+		{name: "direct rewritten marker", rewrite: true, wantStage: "end", outcome: piv.Applied},
+		{name: "opaque rewritten marker", opaque: true, rewrite: true, wantStage: "end", outcome: piv.Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			marker := (replacementMarker{kind: replacementAcknowledged}).encode(slot)
 			card := newReplacementTestCard(t, slot, nil, marker)
-			card.ignoreWrite[signatureStandaloneTag] = tc.continued
+			card.ignoreWrite[signatureStandaloneTag] = !tc.rewrite && (tc.continued || tc.opaque)
+			if tc.rewrite {
+				card.metadataStatus = iso7816.SwInsNotSupported
+			}
 			card.beforeWrite = func(tag uint, _ []byte) (uint16, error) {
-				if tag == signatureStandaloneTag {
+				if tag == signatureStandaloneTag && !tc.rewrite {
 					if tc.continued {
 						card.readError[tag] = 0x6101
 					} else {
@@ -109,7 +120,11 @@ func TestYubiKeyGenerateRequiresDirectAbsenceOfClearedMarker(t *testing.T) {
 			card.SetResponse(0xC0, nil, iso7816.SwFileNotFound)
 			enqueueManagementAuth(card.Card)
 			session := newYubiKeyPolicySession(card.Card)
-			session.Client = piv.NewClient(&outcomeTestCard{Card: card.Card, endErr: endFailure})
+			direct := true
+			session.Client = piv.NewClient(&outcomeTestCard{Card: card.Card, endErr: endFailure, direct: func() bool { return direct }, transmitBefore: func(raw []byte) error {
+				direct = !tc.opaque || card.generations == 0 || (raw[1] != 0xDB && raw[1] != 0xCB)
+				return nil
+			}})
 
 			key, err := NewAdapter().GenerateKey(session, slot, piv.AlgECCP256, 0, 0)
 			requireYubiKeyOutcome(t, err, piv.OperationGenerateKey, tc.wantStage, tc.outcome)
@@ -122,6 +137,9 @@ func TestYubiKeyGenerateRequiresDirectAbsenceOfClearedMarker(t *testing.T) {
 				!errors.Is(err, iso7816.StatusError(iso7816.SwFileNotFound)) ||
 				!slices.Equal(card.objects[signatureStandaloneTag], marker)) {
 				t.Fatalf("lost the failed marker read or the old marker: %v", err)
+			}
+			if tc.opaque && !tc.rewrite && !slices.Equal(card.objects[signatureStandaloneTag], marker) {
+				t.Fatal("opaque absence fixture did not retain the old marker")
 			}
 			count := 0
 			for _, cmd := range card.TransmittedCommands {

@@ -165,11 +165,7 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 			if err := slotStep(client, operation.Prepare, "persist public key", slot, s.tag).PutData(s.tag, empty); err != nil {
 				return err
 			}
-			err := verifyReplacementStorage(slotStep(client, operation.Verify, "persist public key", slot, s.tag), s.tag, empty)
-			if _, direct := piv.CommandResponseStatus(err); direct && isNotFound(err) {
-				return nil
-			}
-			return err
+			return verifyReplacementStorage(client, "persist public key", slot, s.tag, empty, true)
 		}
 		// The replacement can expose its algorithm without a public key.
 		// The preflight has already checked the fallback location.
@@ -195,7 +191,7 @@ func (s replacementPublicStorage) store(client *piv.Client, slot piv.Slot, algor
 	if err := slotStep(client, operation.Prepare, "persist public key", slot, s.tag).PutData(s.tag, data); err != nil {
 		return err
 	}
-	return verifyReplacementStorage(slotStep(client, operation.Verify, "persist public key", slot, s.tag), s.tag, data)
+	return verifyReplacementStorage(client, "persist public key", slot, s.tag, data, false)
 }
 
 func storePublicKey(client *piv.Client, tag uint, slot piv.Slot, algorithm byte, key crypto.PublicKey) error {

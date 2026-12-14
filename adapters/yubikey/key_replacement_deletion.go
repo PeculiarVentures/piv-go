@@ -10,6 +10,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -227,7 +228,7 @@ func persistReplacementMarker(client *piv.Client, slot piv.Slot, tag uint, key c
 		}
 		return mutationError(slot, keyReplacementOperation, "persist replacement marker", true, err)
 	}
-	if err := verifyReplacementStorage(slotStep(client, operation.Verify, "verify replacement marker", slot, tag), tag, data); err != nil {
+	if err := verifyReplacementStorage(client, "verify replacement marker", slot, tag, data, false); err != nil {
 		return mutationError(slot, keyReplacementOperation, "verify replacement marker", true, err)
 	}
 	return nil
@@ -281,9 +282,21 @@ func verifyClearedStandalone(client *piv.Client, tag uint) error {
 	return errors.New("standalone slot object still contains public data")
 }
 
-func verifyReplacementStorage(client *piv.Client, tag uint, want []byte) error {
-	got, err := client.GetData(tag)
+func verifyReplacementStorage(client *piv.Client, stage string, slot piv.Slot, tag uint, want []byte, allowAbsent bool) error {
+	read, proof := operationbridge.WithCommandEvidence(client, operation.Step{
+		Role: operation.Verify, Stage: stage, Slot: byte(slot), Object: tag, Required: true,
+	})
+	got, err := read.GetData(tag)
 	if err != nil {
+		if allowAbsent && isNotFound(err) {
+			// Keep the legacy result for opaque transports. Only an attested
+			// absence can satisfy the required read in the operation tracker.
+			proof.ConfirmFallback(func(e operation.CommandEvidence) bool {
+				return e.Header == [4]byte{0, 0xCB, 0x3F, 0xFF} &&
+					(e.Status == iso7816.SwFileNotFound || e.Status == iso7816.SwReferencedDataNotFound)
+			})
+			return nil
+		}
 		return err
 	}
 	if !bytes.Equal(got, want) {

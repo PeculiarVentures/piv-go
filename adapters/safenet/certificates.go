@@ -257,7 +257,10 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 			}
 		}()
 		write := func(tag uint, object []byte, stage string, role operation.Role, certificate bool) error {
-			client := operationbridge.WithOperationStep(scoped.Client, operation.Step{Stage: stage, Role: role, Object: tag, Slot: byte(slot), Certificate: certificate})
+			client := operationbridge.WithOperationStep(scoped.Client, operation.Step{
+				Stage: stage, Role: role, Object: tag, Slot: byte(slot), Certificate: certificate,
+				Required: role == operation.Prepare,
+			})
 			if err := client.PutData(tag, object); err != nil {
 				return safeNetWriteError(slot, label, stage, wrote, err)
 			}

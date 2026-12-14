@@ -499,7 +499,7 @@ func (c *Client) exchangeWithInitialStatus(cmd *iso7816.Command) (*iso7816.Respo
 
 func (c *Client) observeOperationCommand() *operation.Command {
 	if c.operationTracker == nil {
-		return nil
+		return c.operationCommand
 	}
 	command := c.operationCommand
 	if command == nil {
