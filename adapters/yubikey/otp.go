@@ -22,8 +22,9 @@ var ErrCapabilityUnknown = errors.New("yubikey: capability unknown for preview f
 // wrapped cause remains available through errors.As and errors.Is.
 var ErrOTPApplet = errors.New("yubikey: OTP applet operation failed")
 
-// ErrPIVRestore marks failure to reselect PIV after an OTP operation. The
-// caller must discard its session because the selected applet is uncertain.
+// ErrPIVRestore marks a failed return to PIV after an OTP or Management
+// operation, or cancellation after a possible DeviceInfo applet switch.
+// The caller must discard its session.
 var ErrPIVRestore = errors.New("yubikey: failed to restore PIV applet")
 
 // OTPAppletError identifies the failed OTP applet step and its cause.
@@ -43,7 +44,8 @@ func (e *OTPAppletError) Is(target error) bool { return target == ErrOTPApplet }
 // OTPStatusVersion returns the version bytes reported by the OTP applet's
 // STATUS command. NEO can report a different patch version from the device
 // firmware, so callers should treat this as a capability hint, not as an
-// authoritative inventory value. The PIV applet is reselected before return.
+// authoritative inventory value. This method switches applets and attempts
+// to restore PIV even on error. A switch can clear PIV authentication.
 func (a *Adapter) OTPStatusVersion(session *adapters.Session) (string, error) {
 	if err := requireSessionClient(session); err != nil {
 		return "", err
@@ -66,6 +68,7 @@ func (a *Adapter) OTPStatusVersion(session *adapters.Session) (string, error) {
 // (false, nil) means definitely unsupported, and (false, ErrCapabilityUnknown)
 // means support is unknown (preview firmware such as raw status 0.0.1) so the
 // caller should probe the MOVE KEY command itself.
+// Reading OTP status switches applets and can clear PIV authentication.
 func (a *Adapter) SupportsDeleteKey(session *adapters.Session) (bool, error) {
 	version, err := a.OTPStatusVersion(session)
 	if err != nil {
@@ -90,6 +93,7 @@ func supportsDeleteKeyVersion(version string) (bool, error) {
 // available for a command-level probe; other versions 4.x and later support it.
 // An unavailable OTP status returns an error, so callers can fall back to the
 // card command instead of inferring lack of support.
+// Reading OTP status switches applets and can clear PIV authentication.
 func (a *Adapter) SupportsP384(session *adapters.Session) (bool, error) {
 	supported, _, err := a.p384Support(session)
 	return supported, err

@@ -1,34 +1,106 @@
 package yubikey
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 
+	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 var managementAID = []byte{0xA0, 0x00, 0x00, 0x05, 0x27, 0x47, 0x11, 0x17}
 
-const (
-	insGetDeviceInformation = 0x1D
-	deviceTagFormFactor     = 0x04
-	deviceTagMoreData       = 0x10
-	deviceTagFIPSCapable    = 0x14
-	deviceTagFIPSApproved   = 0x15
-	deviceFormFactorFIPS    = 0x80
-	deviceFIPSPIVBit        = 0x02
-)
+const insGetDeviceInformation = 0x1D
 
-// readPIVFIPSIdentity reads device information over CCID and reselects PIV
-// before any follow-up APDU. Firmware 5.4+ encodes FIPS in the form factor.
-// The PIV bit in either FIPS capability mask also identifies the variant.
-func readPIVFIPSIdentity(client *piv.Client) (fips bool, err error) {
+// ErrDeviceInfoUnavailable means the PIV connection has no qualified path to
+// Management device information. No applet selection was attempted.
+var ErrDeviceInfoUnavailable = errors.New("yubikey: device information unavailable from PIV")
+
+// ReadDeviceInfo reads Management device information from a live connection
+// with PIV already selected. It reserves the connection for the entire read
+// and restore. The switch requires a direct PIV GET VERSION response of
+// 04 02 08 and status 9000. Open Secure Messaging and other versions return
+// ErrDeviceInfoUnavailable before any applet selection. This gate was
+// tested on an ordinary YubiKey 4 with physical firmware and PIV version
+// 4.2.8 over USB CCID on basic channel 0. The gate observes the applet
+// response alone. DeviceInfo reports hardware facts from Management.
+//
+// A Management SELECT attempt is followed by a PIV SELECT before End. The
+// switch can clear existing PIN and management-key authentication, even on
+// failure. After ErrPIVRestore or a transaction end error, discard the
+// connection before starting more work. This method presents no credential and
+// makes no persistent changes.
+func (a *Adapter) ReadDeviceInfo(ctx context.Context, session *adapters.Session) (DeviceInfo, error) {
+	if err := requireSessionClient(session); err != nil {
+		return DeviceInfo{}, err
+	}
+	var info DeviceInfo
+	var attemptedManagementSelect bool
+	err := session.Client.WithTransaction(ctx, func(client *piv.Client) error {
+		secure, err := client.SecureMessagingActive()
+		if err != nil {
+			return err
+		}
+		if secure {
+			return fmt.Errorf("%w: PIV Secure Messaging is active", ErrDeviceInfoUnavailable)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		version, err := client.ExecuteSingle(&iso7816.Command{Ins: yubiKeyInsGetVersion, Le: -1})
+		if err != nil {
+			// A wrapped parse diagnostic may belong to a transport failure.
+			if _, malformed := err.(*iso7816.ResponseTooShortError); malformed {
+				return fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
+			}
+			return fmt.Errorf("read YubiKey PIV version for device information: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if version.HasMoreData() {
+			return fmt.Errorf("%w: PIV GET VERSION requires a continuation", ErrDeviceInfoUnavailable)
+		}
+		if err := version.Err(); err != nil {
+			switch version.StatusWord() {
+			case iso7816.SwInsNotSupported, iso7816.SwClaNotSupported, 0x6A81: // Function not supported.
+				return fmt.Errorf("%w: PIV GET VERSION: %w", ErrDeviceInfoUnavailable, err)
+			}
+			return fmt.Errorf("read YubiKey PIV version for device information: %w", err)
+		}
+		if !bytes.Equal(version.Data, []byte{4, 2, 8}) {
+			return fmt.Errorf("%w: unqualified PIV GET VERSION response %X", ErrDeviceInfoUnavailable, version.Data)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attemptedManagementSelect = true
+		return withManagementApplet(ctx, client, func(selected []byte) error {
+			info, err = readDeviceInformation(ctx, client, selected, false)
+			info.PIVVersion = formatDeviceVersion(version.Data)
+			return err
+		})
+	})
+	if attemptedManagementSelect {
+		err = withPIVRestoreContext(ctx, err)
+	}
+	if err != nil {
+		return DeviceInfo{}, err
+	}
+	return info, nil
+}
+
+func withManagementApplet(ctx context.Context, client *piv.Client, read func([]byte) error) (err error) {
+	// Even a failed SELECT may have switched the applet. Keep restoration
+	// within the same transaction and use only its original transport.
 	defer func() {
 		if restoreErr := client.Select(); restoreErr != nil {
-			fips = false
 			err = errors.Join(err, fmt.Errorf("%w: %w", ErrPIVRestore, restoreErr))
 		}
+		err = withPIVRestoreContext(ctx, err)
 	}()
 	selected, err := client.Execute(&iso7816.Command{
 		Cla: 0x00, Ins: 0xA4, P1: 0x04, P2: 0x00, Data: managementAID, Le: 256,
@@ -37,67 +109,77 @@ func readPIVFIPSIdentity(client *piv.Client) (fips bool, err error) {
 		err = selected.Err()
 	}
 	if err != nil {
-		return false, fmt.Errorf("select YubiKey management applet: %w", err)
+		return fmt.Errorf("select YubiKey management applet: %w", err)
 	}
-	return readDeviceInformationFIPS(client)
+	return read(selected.Data)
 }
 
-func readDeviceInformationFIPS(client *piv.Client) (bool, error) {
-	var identified, fips bool
-	seen := make(map[uint]bool)
+func withPIVRestoreContext(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if !errors.Is(err, ctxErr) {
+			err = errors.Join(err, ctxErr)
+		}
+		if !errors.Is(err, ErrPIVRestore) {
+			err = errors.Join(err, ErrPIVRestore)
+		}
+	}
+	return err
+}
+
+// readPIVFIPSIdentity uses the caller's transaction and its existing firmware
+// applicability rules. A FIPS assertion can come from the form factor or the
+// PIV bit in either FIPS mask. Disproving it requires known capability data.
+func readPIVFIPSIdentity(client *piv.Client) (bool, error) {
+	ctx := context.Background()
+	var fips bool
+	err := withManagementApplet(ctx, client, func(selected []byte) error {
+		info, err := readDeviceInformation(ctx, client, selected, true)
+		if err != nil {
+			return err
+		}
+		fips, err = info.pivFIPSIdentity()
+		return err
+	})
+	return fips && err == nil, err
+}
+
+func readDeviceInformation(ctx context.Context, client *piv.Client, selected []byte, strictIdentity bool) (DeviceInfo, error) {
+	decoder := newDeviceInfoDecoder()
 	for page := 0; page <= 0xFF; page++ {
+		if err := ctx.Err(); err != nil {
+			return DeviceInfo{}, err
+		}
 		res, err := client.Execute(&iso7816.Command{Cla: 0x00, Ins: insGetDeviceInformation, P1: byte(page), Le: -1})
 		if err == nil {
 			err = res.Err()
 		}
 		if err != nil {
-			return false, fmt.Errorf("read YubiKey device information page %d: %w", page, err)
+			return DeviceInfo{}, fmt.Errorf("read YubiKey device information page %d: %w", page, err)
 		}
 		data := res.Data
 		if len(data) == 0 || int(data[0]) != len(data)-1 {
-			return false, fmt.Errorf("yubikey: invalid device information frame length")
+			return DeviceInfo{}, fmt.Errorf("yubikey: invalid device information frame length")
 		}
-		tlvs, err := iso7816.ParseAllTLV(data[1:])
+		tlvs, err := parseDeviceInfoPage(data[1:])
 		if err != nil {
-			return false, fmt.Errorf("yubikey: parse device information: %w", err)
+			return DeviceInfo{}, err
 		}
 		var paginated, moreData bool
 		for _, tlv := range tlvs {
-			switch tlv.Tag {
-			case deviceTagMoreData:
+			if tlv.Tag == deviceTagMoreData {
 				if paginated || len(tlv.Value) != 1 || tlv.Value[0] > 1 {
-					return false, fmt.Errorf("yubikey: invalid device information pagination")
+					return DeviceInfo{}, fmt.Errorf("yubikey: invalid device information pagination")
 				}
 				paginated, moreData = true, tlv.Value[0] != 0
-			case deviceTagFormFactor, deviceTagFIPSCapable, deviceTagFIPSApproved:
-				if seen[tlv.Tag] {
-					return false, fmt.Errorf("yubikey: duplicate device information identity tag 0x%02X", tlv.Tag)
-				}
-				seen[tlv.Tag] = true
-				if tlv.Tag == deviceTagFormFactor {
-					if len(tlv.Value) != 1 {
-						return false, fmt.Errorf("yubikey: invalid device information form factor")
-					}
-					value := tlv.Value[0]
-					formFactor := value & 0x0F
-					identified = identified || formFactor >= 1 && formFactor <= 7
-					fips = fips || value&deviceFormFactorFIPS != 0
-				} else {
-					if len(tlv.Value) == 0 {
-						return false, fmt.Errorf("yubikey: invalid device information FIPS mask")
-					}
-					identified = identified || tlv.Tag == deviceTagFIPSCapable
-					// The bit mask is encoded most significant byte first.
-					fips = fips || tlv.Value[len(tlv.Value)-1]&deviceFIPSPIVBit != 0
-				}
+				continue
+			}
+			if err := decoder.add(tlv); err != nil && strictIdentity && isDeviceFIPSIdentityTag(tlv.Tag) {
+				return DeviceInfo{}, err
 			}
 		}
 		if !moreData {
-			if fips || identified {
-				return fips, nil
-			}
-			return false, fmt.Errorf("yubikey: device information did not identify the PIV FIPS variant")
+			return decoder.info(selected), nil
 		}
 	}
-	return false, fmt.Errorf("yubikey: device information pagination exceeded 256 pages")
+	return DeviceInfo{}, fmt.Errorf("yubikey: device information pagination exceeded 256 pages")
 }

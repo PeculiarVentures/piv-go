@@ -73,8 +73,7 @@ func (a *Adapter) preflightKeyMutation(session *adapters.Session, slot piv.Slot,
 		return fmt.Errorf("%w: algorithm 0x%02X requires PQC-capable firmware (%s)", ErrKeyMutationUnsupported, algorithm, deviceVersion)
 	}
 	if fipsSensitive {
-		// The vendor SDK identifies YubiKey 4 FIPS by its 4.4.x firmware.
-		fips := major == 4 && minor == 4
+		fips := isYubiKey4FIPS(major, minor)
 		if major > 5 || major == 5 && minor >= 7 {
 			fips, err = readPIVFIPSIdentity(session.Client)
 			if err != nil {

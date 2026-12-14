@@ -240,6 +240,7 @@ func (c *Client) OpenSecureMessaging(opts SecureMessagingOptions) (*Client, erro
 	if err != nil {
 		return nil, err
 	}
+	c.transaction.secureChannel = channel
 	secure := *c
 	secure.card = channel
 	return &secure, nil

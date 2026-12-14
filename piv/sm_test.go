@@ -119,9 +119,20 @@ func TestSecureMessagingClientKeepsTransactionScope(t *testing.T) {
 		if !secure.InTransaction() {
 			t.Fatal("secure client lost the active scope")
 		}
-		return secure.WithTransaction(ctx, func(nested *Client) error {
+		if err := secure.WithTransaction(ctx, func(nested *Client) error {
 			return nested.VerifyPairingCode(tr.PairingCode)
-		})
+		}); err != nil {
+			return err
+		}
+		if active, err := scoped.SecureMessagingActive(); !active || err != nil {
+			t.Fatalf("plain sibling secure messaging state = %t, %v", active, err)
+		}
+		// Replay requires this exchange to be plain even though an active
+		// protected sibling completed the previous exchange.
+		card.tr.Exchanges[card.next].Command = "00fd0000"
+		card.tr.Exchanges[card.next].Response = "0402089000"
+		_, err = scoped.ExecuteSingle(&iso7816.Command{Ins: 0xFD, Le: -1})
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

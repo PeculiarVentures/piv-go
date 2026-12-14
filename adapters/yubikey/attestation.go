@@ -43,6 +43,9 @@ const attestationMinVersion = "4.3.0"
 // firmware 4.3.0 or later). The returned bytes are the raw DER-encoded X.509
 // certificate without verification, mirroring yubikit's attest_key transport
 // (00 F9 <slot> 00) while leaving chain validation to the caller.
+// The outer transaction can reselect PIV. If the PIV version is below the
+// attestation minimum, a capability check can also switch to OTP and back.
+// Either selection can clear PIV authentication.
 func (a *Adapter) AttestKey(session *adapters.Session, slot piv.Slot) ([]byte, error) {
 	if err := requireSessionClient(session); err != nil {
 		return nil, err

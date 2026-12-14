@@ -1,6 +1,9 @@
 package iso7816
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestParseResponse_Success(t *testing.T) {
 	raw := []byte{0x01, 0x02, 0x90, 0x00}
@@ -46,8 +49,9 @@ func TestParseResponse_Error(t *testing.T) {
 
 func TestParseResponse_TooShort(t *testing.T) {
 	_, err := ParseResponse([]byte{0x90})
-	if err == nil {
-		t.Fatal("expected error for short response")
+	var short *ResponseTooShortError
+	if !errors.As(err, &short) || short.Length != 1 || err.Error() != "iso7816: response too short (1 bytes)" {
+		t.Fatalf("parse error = %v, want one-byte short response", err)
 	}
 }
 

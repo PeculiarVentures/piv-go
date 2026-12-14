@@ -58,6 +58,8 @@ func (a *Adapter) Version(session *adapters.Session) (string, error) {
 }
 
 // PIVVersion explicitly names the source of the version returned by Version.
+// It reads GET VERSION from the selected PIV applet without reselecting it
+// or affecting PIN and management-key authentication.
 func (a *Adapter) PIVVersion(session *adapters.Session) (string, error) {
 	if err := requireSessionClient(session); err != nil {
 		return "", err
