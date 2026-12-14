@@ -100,6 +100,8 @@ func validateRSARequest(algorithm byte, publicKey *rsa.PublicKey, input []byte, 
 // trusted higher-layer verifier before accepting the result. A response error
 // can occur after the private operation; callers must not automatically retry it.
 // An incorrect signature width wraps ErrInvalidSignatureResponse.
+// On a shared connection use the scoped client from WithTransaction to keep
+// any command fragments together.
 // Existing Sign callers can migrate by choosing digest or exact-payload options
 // explicitly; Sign and RSASignHashNone retain their original behavior.
 func (c *Client) SignRSA(algorithm byte, slot Slot, publicKey *rsa.PublicKey, input []byte, options RSASignOptions) ([]byte, error) {

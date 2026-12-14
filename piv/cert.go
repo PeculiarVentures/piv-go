@@ -29,6 +29,8 @@ func (c *Client) ReadPublicKey(slot Slot) (crypto.PublicKey, error) {
 // unchecked APDU primitive does not parse certData, compare it with the slot key,
 // or preserve vendor-managed public key objects. Use a managed certificate adapter
 // for a checked installation.
+// Large objects use command chaining. On a shared connection use the scoped
+// client from WithTransaction to keep the fragments together.
 func (c *Client) PutCertificate(slot Slot, certData []byte) error {
 	// Build certificate object: 0x70 = cert, 0x71 = cert info (uncompressed), 0xFE = error detection
 	certObj := iso7816.EncodeTLV(0x70, certData)
@@ -352,6 +354,8 @@ func (c *Client) ReadStoredPublicKey(slot Slot) (crypto.PublicKey, error) {
 }
 
 // PutData writes a TLV payload to the specified PIV or vendor-specific object tag.
+// Large payloads use command chaining. On a shared connection use the scoped
+// client from WithTransaction to keep the fragments together.
 func (c *Client) PutData(tag uint, value []byte) error {
 	tagTLV := iso7816.EncodeTLV(0x5C, iso7816.EncodeTag(tag))
 	data := append(tagTLV, value...)
@@ -360,13 +364,14 @@ func (c *Client) PutData(tag uint, value []byte) error {
 	}
 
 	const maxChunkSize = 216
-	for len(data) > maxChunkSize {
-		if err := c.putDataChunk(0x10, data[:maxChunkSize], false); err != nil {
-			return err
+	offset := 0
+	for len(data)-offset > maxChunkSize {
+		if err := c.putDataChunk(0x10, data[offset:offset+maxChunkSize], false); err != nil {
+			return c.commandChainError(err, offset != 0)
 		}
-		data = data[maxChunkSize:]
+		offset += maxChunkSize
 	}
-	return c.putDataChunk(0x00, data, true)
+	return c.commandChainError(c.putDataChunk(0x00, data[offset:], true), true)
 }
 
 func (c *Client) putDataChunk(cla byte, data []byte, final bool) error {

@@ -1,23 +1,35 @@
 package piv
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
-// Client provides high-level PIV operations on a smart card.
+// Client provides high-level PIV operations on a smart card. Clients sharing a
+// ConnectionCoordinator serialize individual exchanges, including GET RESPONSE.
+// Use WithTransaction to reserve that connection for a multi-command sequence.
 type Client struct {
-	card            Card
-	transactionGate chan struct{}
-	transaction     *atomic.Bool
+	card        Card
+	coordinator *ConnectionCoordinator
+	transaction *transactionScope
 }
 
 // NewClient creates a new PIV Client using the provided card transport.
 func NewClient(card Card) *Client {
-	return &Client{card: card, transactionGate: make(chan struct{}, 1)}
+	return NewClientWithCoordinator(card, nil)
+}
+
+// NewClientWithCoordinator creates a client that coordinates access to the
+// card connection with other clients using coordinator. A nil coordinator
+// gives the client its own coordinator, as NewClient does.
+func NewClientWithCoordinator(card Card, coordinator *ConnectionCoordinator) *Client {
+	if coordinator == nil {
+		coordinator = new(ConnectionCoordinator)
+	}
+	return &Client{card: card, coordinator: coordinator}
 }
 
 // Select sends the SELECT command to activate the PIV application on the card.
@@ -95,6 +107,8 @@ const (
 // message without padding, X25519 cannot sign and
 // rejects with "x25519 cannot sign: use ECDH"; ML-KEM has no sign flow and
 // gap-rejects without sending an APDU.
+// RSA-1024/2048 can use several command fragments. With a shared connection,
+// use the scoped client from WithTransaction to keep the fragments together.
 func (c *Client) Sign(alg byte, slot Slot, data []byte, hashMode RSASignHashMode) ([]byte, error) {
 	if alg == AlgX25519 {
 		return nil, x25519SignError(fmt.Sprintf("slot %s", slot))
@@ -165,37 +179,42 @@ func (c *Client) sendAuthenticate(cmd *iso7816.Command) (*iso7816.Response, erro
 		return c.sendCommand(cmd)
 	}
 	const maxChunkSize = 216
-	data := cmd.Data
-	for len(data) > maxChunkSize {
+	offset := 0
+	for len(cmd.Data)-offset > maxChunkSize {
 		chunk := &iso7816.Command{
 			Cla:  0x10,
 			Ins:  cmd.Ins,
 			P1:   cmd.P1,
 			P2:   cmd.P2,
-			Data: data[:maxChunkSize],
+			Data: cmd.Data[offset : offset+maxChunkSize],
 			Le:   -1,
 		}
 		resp, err := c.sendCommand(chunk)
 		if err != nil {
-			return nil, err
+			return nil, c.commandChainError(err, offset != 0)
 		}
 		if err := resp.Err(); err != nil {
 			return nil, err
 		}
-		data = data[maxChunkSize:]
+		offset += maxChunkSize
 	}
 	final := &iso7816.Command{
 		Cla:  cmd.Cla,
 		Ins:  cmd.Ins,
 		P1:   cmd.P1,
 		P2:   cmd.P2,
-		Data: data,
+		Data: cmd.Data[offset:],
 		Le:   cmd.Le,
 	}
-	return c.sendCommand(final)
+	resp, err := c.sendCommand(final)
+	return resp, c.commandChainError(err, true)
 }
 
 // Execute sends an arbitrary ISO 7816 command through the client transport.
+// An error matches iso7816.ErrNotTransmitted only when the first exchange
+// was rejected before transmission.
+// To send a chain of commands on a shared connection, use Execute on the
+// scoped client supplied by WithTransaction.
 func (c *Client) Execute(cmd *iso7816.Command) (*iso7816.Response, error) {
 	return c.sendCommand(cmd)
 }
@@ -409,18 +428,31 @@ func (c *Client) sendCommand(cmd *iso7816.Command) (*iso7816.Response, error) {
 	return resp, err
 }
 
+// Allow responses split into many small chunks while bounding a repeated
+// continuation status from a faulty card.
+const maxResponseContinuations = 1024
+
+var errTooManyResponseContinuations = errors.New("piv: too many GET RESPONSE continuations")
+
+func getResponseCommand(resp *iso7816.Response) *iso7816.Command {
+	le := int(resp.SW2)
+	if le == 0 {
+		le = 256
+	}
+	return &iso7816.Command{Ins: 0xC0, Le: le}
+}
+
 func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Response, uint16, error) {
-	if c == nil || c.card == nil {
-		return nil, 0, fmt.Errorf("piv: card transport is required")
+	release, err := c.acquireExchange()
+	if err != nil {
+		return nil, 0, err
 	}
-	if c.transaction == nil {
-		c.transactionGate <- struct{}{}
-		defer func() { <-c.transactionGate }()
-	} else if !c.InTransaction() {
-		return nil, 0, errTransactionEnded
-	}
+	defer release()
 	raw, err := c.card.Transmit(cmd.Bytes())
 	if err != nil {
+		if len(raw) > 0 {
+			err = withoutNotTransmitted(err)
+		}
 		return nil, 0, err
 	}
 	resp, err := iso7816.ParseResponse(raw)
@@ -432,21 +464,13 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 	// Handle response chaining: SW1=0x61 means more data is available.
 	// Send GET RESPONSE (INS=0xC0) to retrieve remaining chunks.
 	data := resp.Data
-	for resp.HasMoreData() {
-		le := int(resp.SW2)
-		if le == 0 {
-			le = 256
+	for continuations := 0; resp.HasMoreData(); continuations++ {
+		if continuations == maxResponseContinuations {
+			return nil, initialStatus, errTooManyResponseContinuations
 		}
-		getResp := &iso7816.Command{
-			Cla: 0x00,
-			Ins: 0xC0, // GET RESPONSE
-			P1:  0x00,
-			P2:  0x00,
-			Le:  le,
-		}
-		raw, err = c.card.Transmit(getResp.Bytes())
+		raw, err = c.card.Transmit(getResponseCommand(resp).Bytes())
 		if err != nil {
-			return nil, initialStatus, err
+			return nil, initialStatus, withoutNotTransmitted(err)
 		}
 		resp, err = iso7816.ParseResponse(raw)
 		if err != nil {
@@ -457,4 +481,22 @@ func (c *Client) sendCommandWithInitialStatus(cmd *iso7816.Command) (*iso7816.Re
 	resp.Data = data
 
 	return resp, initialStatus, nil
+}
+
+// acquireExchange protects one command and its response continuation. A
+// scoped client already owns the connection for the whole transaction.
+func (c *Client) acquireExchange() (func(), error) {
+	if c == nil || c.card == nil {
+		return nil, fmt.Errorf("piv: card transport is required")
+	}
+	if scope := c.transaction; scope != nil {
+		if err := scope.acquireExchange(); err != nil {
+			return nil, err
+		}
+		return scope.exchange.Unlock, nil
+	}
+	if err := c.coordinator.acquire(context.Background()); err != nil {
+		return nil, err
+	}
+	return c.coordinator.release, nil
 }

@@ -78,6 +78,9 @@ func (c *LoggedCard) Transmit(command []byte) ([]byte, error) {
 	c.logger.LogAPDU(APDUEvent{Direction: "->", Payload: append([]byte(nil), command...)})
 	response, err := c.inner.Transmit(command)
 	if err != nil {
+		if len(response) > 0 {
+			return nil, withoutNotTransmitted(err)
+		}
 		return nil, err
 	}
 	c.logger.LogAPDU(APDUEvent{Direction: "<-", Payload: append([]byte(nil), response...)})

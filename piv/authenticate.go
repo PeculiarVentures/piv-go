@@ -13,6 +13,8 @@ import (
 // the short-APDU limit go out as chained short APDUs (CLA 0x10), exactly
 // like Sign, so legacy firmware without extended-APDU support answers
 // instead of rejecting with 6700; the challenge padding itself is untouched.
+// On a shared connection use the scoped client from WithTransaction to keep
+// all command fragments together.
 func (c *Client) Authenticate(algorithm byte, slot Slot, challenge []byte) ([]byte, error) {
 	if algorithm == AlgX25519 {
 		return nil, x25519SignError(fmt.Sprintf("slot %s", slot))

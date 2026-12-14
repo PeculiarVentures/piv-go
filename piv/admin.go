@@ -17,6 +17,8 @@ import (
 
 // AuthenticateManagementKey authenticates to the card using the provided
 // management key. The algorithm is inferred from the key length.
+// On a shared connection, use the scoped client from WithTransaction to
+// keep the challenge and answer together.
 func (c *Client) AuthenticateManagementKey(key []byte) error {
 	algorithm, err := managementAlgorithmFromKey(key)
 	if err != nil {
@@ -28,6 +30,8 @@ func (c *Client) AuthenticateManagementKey(key []byte) error {
 // AuthenticateManagementKeyWithAlgorithm authenticates to the card using the
 // provided management key and explicit algorithm. The card may establish
 // authentication or consume a retry.
+// On a shared connection, use the scoped client from WithTransaction to
+// keep the challenge and answer together.
 func (c *Client) AuthenticateManagementKeyWithAlgorithm(algorithm byte, key []byte) error {
 	block, err := managementCipher(algorithm, key)
 	if err != nil {

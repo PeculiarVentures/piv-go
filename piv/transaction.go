@@ -4,10 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 )
 
 var errTransactionEnded = errors.New("piv: scoped transaction has ended")
+
+type transactionScope struct {
+	active   atomic.Bool
+	exchange sync.Mutex
+}
+
+func (s *transactionScope) acquireExchange() error {
+	if !s.active.Load() {
+		return errTransactionEnded
+	}
+	s.exchange.Lock()
+	if !s.active.Load() {
+		s.exchange.Unlock()
+		return errTransactionEnded
+	}
+	return nil
+}
+
+func (s *transactionScope) expire() {
+	s.active.Store(false)
+	// Wait for any command already admitted before ending the transaction.
+	s.exchange.Lock()
+	s.exchange.Unlock()
+}
 
 // TransactionEndError reports a failure releasing an acquired transaction.
 // CallbackSucceeded reports that the callback returned nil. CallbackError
@@ -42,22 +67,25 @@ func (e *TransactionEndError) Unwrap() []error {
 // InTransaction reports whether this client is a scoped view of an active
 // transaction. A root client always returns false.
 func (c *Client) InTransaction() bool {
-	return c != nil && c.transaction != nil && c.transaction.Load()
+	return c != nil && c.transaction != nil && c.transaction.active.Load()
 }
 
 // SelectForTransaction selects PIV while preserving an already established
 // secure messaging channel. Call this after acquiring a new transaction.
 func (c *Client) SelectForTransaction() error {
-	if c == nil || c.card == nil {
-		return fmt.Errorf("piv: card transport is required")
-	}
-	if c.transaction != nil && !c.InTransaction() {
-		return errTransactionEnded
-	}
-	if selected, err := preservePIVSelection(c.card); selected || err != nil {
+	if selected, err := c.preservePIVSelection(); selected || err != nil {
 		return err
 	}
 	return c.Select()
+}
+
+func (c *Client) preservePIVSelection() (bool, error) {
+	release, err := c.acquireExchange()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return preservePIVSelection(c.card)
 }
 
 func preservePIVSelection(card Card) (bool, error) {
@@ -67,13 +95,12 @@ func preservePIVSelection(card Card) (bool, error) {
 	return false, nil
 }
 
-// WithTransaction serializes transaction scopes on this client and runs fn
-// with a scoped client. Calls on the scoped client reuse the transaction.
-// Use the scoped client for all commands in fn and finish them before fn returns.
-// Calling a method that acquires the original client's lock from fn can
-// deadlock because the transaction holds that lock until fn returns.
+// WithTransaction reserves the connection and runs fn with a scoped client.
+// Use that client for all commands and nested transactions in fn, and finish
+// them before fn returns. Root clients using this coordinator wait until the
+// scope ends. Commands on an expired scoped client are rejected.
 // The callback controls applet selection and manages its own cancellation.
-// Context always controls waiting for the client lock. Canceling an in-flight
+// Context always controls waiting for the coordinator. Canceling an in-flight
 // transport acquisition requires support from the underlying card.
 func (c *Client) WithTransaction(ctx context.Context, fn func(*Client) error) (resultErr error) {
 	if c == nil || c.card == nil {
@@ -92,12 +119,10 @@ func (c *Client) WithTransaction(ctx context.Context, fn func(*Client) error) (r
 		return fn(c)
 	}
 
-	select {
-	case c.transactionGate <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := c.coordinator.acquire(ctx); err != nil {
+		return err
 	}
-	defer func() { <-c.transactionGate }()
+	defer c.coordinator.release()
 	if err := beginCardTransaction(ctx, c.card); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 			return errors.Join(ctxErr, err)
@@ -105,11 +130,11 @@ func (c *Client) WithTransaction(ctx context.Context, fn func(*Client) error) (r
 		return err
 	}
 
-	scope := &atomic.Bool{}
-	scope.Store(true)
+	scope := new(transactionScope)
+	scope.active.Store(true)
 	callbackSucceeded := false
 	defer func() {
-		scope.Store(false)
+		scope.expire()
 		if endErr := c.card.End(); endErr != nil {
 			resultErr = &TransactionEndError{CallbackSucceeded: callbackSucceeded, CallbackError: resultErr, Err: endErr}
 		}
@@ -117,7 +142,9 @@ func (c *Client) WithTransaction(ctx context.Context, fn func(*Client) error) (r
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	resultErr = fn(&Client{card: c.card, transaction: scope})
+	scoped := *c
+	scoped.transaction = scope
+	resultErr = fn(&scoped)
 	callbackSucceeded = resultErr == nil
 	return resultErr
 }
