@@ -15,7 +15,7 @@ func dispatchYubiKey(p profile.Profile, serial uint32, applet string, cmd apdu.C
 		return modelResponse{Data: binary.BigEndian.AppendUint32(nil, serial), SW: swOK}, nil
 	}
 	if applet == profile.Management && cmd.INS == 0x1d && cmd.P1 == 0x00 && cmd.P2 == 0x00 && !cmd.HasLe {
-		return yubiKeyReadConfig(serial), nil
+		return yubiKeyReadConfig(serial, p.YubiKeyUSBMask), nil
 	}
 	if applet != profile.PIV {
 		return modelResponse{}, ErrUnmodeled
@@ -30,6 +30,8 @@ func dispatchYubiKey(p profile.Profile, serial uint32, applet string, cmd apdu.C
 		return responseStatus(p.YubiKeySerialSW), nil
 	case cmd.INS == 0xf7 && cmd.P1 == 0x00 && yubiKeyMetadataReference(cmd.P2):
 		return responseStatus(p.YubiKeyMetadataSW), nil
+	case cmd.INS == 0xf7 && cmd.P1 == 0x00 && cmd.P2 == 0x96 && p.YubiKeyOCCMetadataSW != 0:
+		return responseStatus(p.YubiKeyOCCMetadataSW), nil
 	case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x81 && !cmd.HasLe:
 		return responseStatus(p.YubiKeyPUKStatusSW), nil
 	default:
@@ -37,13 +39,13 @@ func dispatchYubiKey(p profile.Profile, serial uint32, applet string, cmd apdu.C
 	}
 }
 
-func yubiKeyReadConfig(serial uint32) modelResponse {
-	// The legacy page uses one-byte USB masks. Use the PIV bit for both
-	// masks and the generated serial in place of physical identity data.
-	const pivCapability = 0x10
-	data := []byte{0, 0x01, 1, pivCapability, 0x02, 4}
+func yubiKeyReadConfig(serial uint32, usbMask byte) modelResponse {
+	if usbMask == 0 {
+		usbMask = 0x10 // PIV capability in the original profile.
+	}
+	data := []byte{0, 0x01, 1, usbMask, 0x02, 4}
 	data = binary.BigEndian.AppendUint32(data, serial)
-	data = append(data, 0x03, 1, pivCapability)
+	data = append(data, 0x03, 1, usbMask)
 	data[0] = byte(len(data) - 1)
 	return modelResponse{Data: data, SW: swOK}
 }

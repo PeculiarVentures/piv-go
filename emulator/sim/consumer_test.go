@@ -19,7 +19,7 @@ import (
 )
 
 func TestOfflinePIVConsumer(t *testing.T) {
-	for _, imageID := range []string{"fusion-public@1", "neo-public@1", "yubikey4-public@1"} {
+	for _, imageID := range []string{"fusion-public@1", "neo-public@1", "neo-public@2", "yubikey4-public@1", "yubikey4-public@2"} {
 		for _, backend := range []string{"memory", "filesystem"} {
 			t.Run(imageID+"/"+backend, func(t *testing.T) {
 				t.Parallel()

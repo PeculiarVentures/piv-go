@@ -77,12 +77,45 @@ encrypted and it makes no guarantee about sudden power loss.
 | --- | --- | --- |
 | `fusion-public@1` | PIV and SafeNet channels; label, serial, slots, CHUID and credential metadata; shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, writes to modeled public objects |
 | `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | Same command family as Fusion, with independent cells |
-| `neo-public@1` | PIV and OTP selection, version, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification and changes |
-| `yubikey4-public@1` | Ordinary YubiKey 4, device firmware and PIV applet `4.2.8`; PIV and Management selection, synthetic identity data, slots, CHUID, and passive PIN status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
+| `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
+| `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
+
+Use the `@2` images for new comparisons with these physical models. The
+original `@1` images and saved instances retain their original APDU behavior.
+To switch an existing lab to the new profile, create another instance from
+the `@2` image with a new ID.
+
+### Hardware-qualified YubiKey profiles
+
+The USB CCID comparisons on 15 December 2026 used the same catalog CHUID and
+certificate on both physical cards and their paired emulators. Both cards
+returned the PIN counter on empty VERIFY immediately after a successful PIN
+verification or change. The `@2` profiles return the same counter, so the
+SDK reports `Verified=false`. The empty probe does not establish signing
+authorization. PUK counters remain unknown to the SDK on both models.
+
+Both cards returned `63C2 → 63C1 → 6983` on successive wrong attempts
+during PIN verification, PIN change, PUK change, and PIN unblock. NEO also
+accepted a valid PUK change and a PIN unblock with the new PUK.
+
+Both cards returned `6D00` on PIV GET SERIAL and OCC GET METADATA. For the
+serial, the adapter selects OTP, reads a four-byte number, and reselects PIV.
+The profile uses the instance's synthetic serial and a synthetic OTP status
+with the observed response length and firmware prefix. The PIV SELECT response
+includes the two AID components observed in the physical FCI. See the
+[Yubico OTP status format](https://docs.yubico.com/yesdk/users-manual/application-otp/otp-commands.html).
+
+For the 501-byte certificate object, the measured payload lengths and status
+words were:
+
+| Model | Initial `Le=00` | Initial `Le=10` (16 bytes) |
+| --- | --- | --- |
+| NEO | 253 / `61F8` → 248 / `9000` | 253 / `61F8` → 248 / `9000` |
+| YubiKey 4 | 254 / `61F7` → 247 / `9000` | 16 / `61FF` → 255 / `61E6` → 230 / `9000` |
 
 ### YubiKey 4 credential refusals
 
-The `yubikey4-4-2-8@1` profile exercises the adapter's qualified refusal path
+The YubiKey 4 profiles exercise the adapter's qualified refusal path
 on the basic channel. A credential mutation with the wrong current PIN or PUK
 and three attempts remaining returns `63C2`. The adapter checks the direct
 `04 02 08` version response in the same transaction and can report `piv.Refused`. The
@@ -91,14 +124,10 @@ attempt. Inspect retry counters before making another attempt. The passive
 PUK probe reports unknown even though a simulator instance tracks the PUK
 counter internally. See the [hardware qualification](releases/v0.9.0.md#qualification).
 
-A hardware credential check on 11 December 2026 recorded `63C2`, `63C1`,
-then `6983` on successive wrong attempts for VERIFY PIN and CHANGE PUK. The
-profile also uses `6983` on exhaustion in the other modeled credential paths
-as a simulation assumption.
-
-The same profile exercises the qualified `ReadDeviceInfo` round trip through
-the Management applet. The single modeled READ CONFIG page carries a synthetic
-serial and USB masks. The version is available from the Management SELECT
+The YubiKey 4 also exercises the qualified `ReadDeviceInfo` round trip through
+the Management applet. The single modeled READ CONFIG page carries the same
+synthetic serial as OTP and the one-byte `3F` USB masks observed on the
+`@2` reference card. The version is available from the Management SELECT
 banner, and the PIV applet version comes from PIV GET VERSION. The sample
 contains no form-factor or FIPS masks. Reselecting PIV clears the session's
 authorization. See the [device information qualification](architecture.md#device-information-qualification).
@@ -107,13 +136,13 @@ authorization. See the [device information qualification](architecture.md#device
 
 | Exchange | Fusion and split SafeNet | NEO | YubiKey 4.2.8 |
 | --- | --- | --- | --- |
-| SELECT (`A4`) | PIV; admin on channel 1; vendor selection on channel 2 | PIV and OTP | PIV and Management |
+| SELECT (`A4`) | PIV; admin on channel 1; vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
 | GET DATA (`CB`) | Bound public objects and mirrors, CHUID, label and admin metadata | Bound public objects and CHUID | Bound public objects and CHUID |
-| Vendor identity | SafeNet serial (`82 CA 01 04`) | PIV version (`FD`); OTP serial fallback (`00 01 10 00`) | PIV version (`FD`), synthetic PIV serial (`F8`), and Management READ CONFIG (`1D`) |
-| Metadata | SafeNet admin selectors `FF8180`, `FF8181`, and `FF840B` | PIV metadata (`F7`) reports unsupported | PIV metadata (`F7`) reports unsupported |
+| Vendor identity | SafeNet serial (`82 CA 01 04`) | PIV version (`FD`); OTP serial fallback (`00 01 10 00`) | PIV version (`FD`), OTP serial fallback, and Management READ CONFIG (`1D`) |
+| Metadata | SafeNet admin selectors `FF8180`, `FF8181`, and `FF840B` | PIV and OCC metadata (`F7`) report unsupported | PIV and OCC metadata (`F7`) report unsupported |
 | VERIFY (`20`) | Card PIN and passive counter | Card PIN and passive counter; passive PUK reports unavailable | Card PIN and passive counter; passive PUK gives `6A80` |
-| CHANGE REFERENCE (`24`) | PIN and PUK | PIN | PIN and PUK |
-| RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | | PIN unblock with test PUK |
+| CHANGE REFERENCE (`24`) | PIN and PUK | PIN and PUK | PIN and PUK |
+| RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
 | GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response | | |
 | PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |

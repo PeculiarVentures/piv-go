@@ -11,19 +11,22 @@ import (
 )
 
 const (
-	FusionID   = "fusion-lab@1"
-	SplitID    = "safenet-split-lab@1"
-	NEOID      = "neo-lab@1"
-	YubiKey4ID = "yubikey4-4-2-8@1"
+	FusionID            = "fusion-lab@1"
+	SplitID             = "safenet-split-lab@1"
+	NEOID               = "neo-lab@1"
+	YubiKey4ID          = "yubikey4-4-2-8@1"
+	QualifiedNEOID      = "neo-lab@2"
+	QualifiedYubiKey4ID = "yubikey4-4-2-8@2"
 
 	CHUIDArtifact       = "chuid-synthetic@1"
 	CertificateArtifact = "certificate-synthetic@1"
 	PublicKeyArtifact   = "public-key-synthetic@1"
 
-	specRef               = "docs/emulator.md#modeled-apdus"
-	fusionDoc             = "docs/safenet-fusion.md"
-	deviceInfoDoc         = "docs/architecture.md#device-information-qualification"
-	yubiKey4Qualification = "docs/releases/v0.9.0.md#qualification"
+	specRef                    = "docs/emulator.md#modeled-apdus"
+	fusionDoc                  = "docs/safenet-fusion.md"
+	deviceInfoDoc              = "docs/architecture.md#device-information-qualification"
+	yubiKey4Qualification      = "docs/releases/v0.9.0.md#qualification"
+	legacyYubiKeyQualification = "docs/emulator.md#hardware-qualified-yubikey-profiles"
 )
 
 var (
@@ -59,10 +62,12 @@ var (
 		{0x9e, "5FC101", "FFF301"},
 	}
 	profiles = map[string]Profile{
-		FusionID:   safeNetProfile(false),
-		SplitID:    safeNetProfile(true),
-		NEOID:      neoProfile(),
-		YubiKey4ID: yubiKey4Profile(),
+		FusionID:            safeNetProfile(false),
+		SplitID:             safeNetProfile(true),
+		NEOID:               neoProfile(),
+		YubiKey4ID:          yubiKey4Profile(),
+		QualifiedNEOID:      qualifiedNEOProfile(),
+		QualifiedYubiKey4ID: qualifiedYubiKey4Profile(),
 	}
 	images = map[string]Image{
 		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
@@ -84,6 +89,12 @@ var (
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
 		"yubikey4-public@1": image("yubikey4-public@1", YubiKey4ID, "YubiKey 4 (4.2.8) with a synthetic certificate in slot 9C", map[string]CellSpec{
+			"slot9c-cert": {ArtifactID: CertificateArtifact},
+		}),
+		"neo-public@2": image("neo-public@2", QualifiedNEOID, "Hardware-qualified YubiKey NEO with a synthetic certificate in slot 9C", map[string]CellSpec{
+			"slot9c-cert": {ArtifactID: CertificateArtifact},
+		}),
+		"yubikey4-public@2": image("yubikey4-public@2", QualifiedYubiKey4ID, "Hardware-qualified YubiKey 4 (4.2.8) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
 	}
@@ -206,6 +217,49 @@ func yubiKey4Profile() Profile {
 		FCI:    []byte("Simulated YubiKey Select 4.2.8"),
 		Source: Source{"derived", deviceInfoDoc},
 	})
+	return p
+}
+
+func qualifiedNEOProfile() Profile {
+	p := neoProfile()
+	p.ID = QualifiedNEOID
+	p.Le = "ignore"
+	p.MaxResponse = 253
+	p.PIN.BlockOnLastFailure = true
+	p.PIN.Source = hardware(legacyYubiKeyQualification)
+	p.PUK = p.PIN
+	p.Applets = p.Applets[:1]
+	return qualifyLegacyYubiKey(p)
+}
+
+func qualifiedYubiKey4Profile() Profile {
+	p := yubiKey4Profile()
+	p.ID = QualifiedYubiKey4ID
+	p.MaxResponse = 254
+	p.MaxContinuationResponse = 255
+	p.SaturateResponseHint = true
+	p.YubiKeyUSBMask = 0x3f
+	p.PIN.Source = hardware(legacyYubiKeyQualification)
+	p.PUK.Source = p.PIN.Source
+	return qualifyLegacyYubiKey(p)
+}
+
+func qualifyLegacyYubiKey(p Profile) Profile {
+	p.Source = hardware(legacyYubiKeyQualification)
+	p.PINStatusAlwaysCounter = true
+	p.YubiKeyOCCMetadataSW = 0x6d00
+	p.YubiKeySerialSW = 0x6d00
+	p.OTPSerial = true
+	// The two AIDs in the physical FCI are the RID and PIX of the PIV AID.
+	p.Applets[0].FCI = iso7816.EncodeTLV(0x61, append(
+		iso7816.EncodeTLV(0x4f, pivAID[5:]),
+		iso7816.EncodeTLV(0x79, iso7816.EncodeTLV(0x4f, pivAID[:5]))...,
+	))
+	p.Applets[0].Source = p.Source
+	// Match the observed ten-byte shape and firmware prefix with synthetic OTP status.
+	otpFCI := make([]byte, 10)
+	copy(otpFCI, p.Firmware[:])
+	p.Applets = append(p.Applets, Applet{Name: OTP, AID: otpAID, ResetAuth: true, FCI: otpFCI, Source: Source{"derived", legacyYubiKeyQualification}})
 	return p
 }
 

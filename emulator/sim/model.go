@@ -54,7 +54,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 		case cmd.INS == 0xcb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
 			return readPublicData(p, state, cmd)
 		case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
-			return verifyPIN(p.PIN, &state.PIN, session, cmd), nil
+			return verifyPIN(p.PIN, &state.PIN, session, cmd, p.PINStatusAlwaysCounter), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			response := changeReference(p.PIN, &state.PIN, cmd)
 			session.updatePIN(p.PIN, response.SW)
@@ -138,7 +138,7 @@ func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (
 	return modelResponse{}, ErrUnmodeled
 }
 
-func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
+func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command, alwaysCounter bool) modelResponse {
 	if cmd.HasLe || len(cmd.Data) != 0 && len(cmd.Data) != 8 {
 		// The profiles assume a malformed presentation with 6700 clears
 		// session authorization without spending an attempt.
@@ -151,7 +151,7 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 		switch {
 		case retry.Blocked:
 			return responseStatus(limits.BlockedSW)
-		case session.pin:
+		case session.pin && !alwaysCounter:
 			return responseStatus(swOK)
 		default:
 			return responseStatus(retrySW(retry.Left))

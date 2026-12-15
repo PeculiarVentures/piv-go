@@ -120,6 +120,15 @@ type Profile struct {
 	PUK                  RetryLimits
 	MGM                  RetryLimits
 	Source               Source
+
+	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
+	// rather than 00, when more than 255 bytes remain.
+	MaxContinuationResponse int  `json:",omitempty"`
+	SaturateResponseHint    bool `json:",omitempty"`
+	// Some cards report the counter on empty VERIFY even after authentication.
+	PINStatusAlwaysCounter bool   `json:",omitempty"`
+	YubiKeyOCCMetadataSW   uint16 `json:",omitempty"`
+	YubiKeyUSBMask         byte   `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {

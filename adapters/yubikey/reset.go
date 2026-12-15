@@ -117,8 +117,8 @@ func resetPINRetries(session *adapters.Session) (int, error) {
 		return 0, fmt.Errorf("yubikey: read PIN retry status: %w", err)
 	}
 	if statusFallback.Verified || statusFallback.RetriesLeft < 0 {
-		// On NEO a verified PIN answers 9000 without a retry count. Make one
-		// invalid attempt to obtain a count; this does not mean PIN is blocked.
+		// A successful status without a count requires an invalid attempt
+		// to read the remaining retries before blocking the PIN.
 		return 1, nil
 	}
 	return statusFallback.RetriesLeft, nil
