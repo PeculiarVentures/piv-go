@@ -282,6 +282,9 @@ func validateDefinition(p Profile) error {
 	if p.PIN.Max == 0 {
 		return errors.New("profile does not define PIN retries")
 	}
+	if p.MGM.BlockOnLastFailure {
+		return errors.New("profile MGM cannot return a blocked status on the last attempt")
+	}
 	switch p.Driver {
 	case FusionDriver:
 		if p.AdapterKey != "safenet" || p.PUK.Max == 0 || p.MGM.Max == 0 ||
@@ -290,9 +293,10 @@ func validateDefinition(p Profile) error {
 			return errors.New("SafeNet profile capabilities are invalid")
 		}
 	case YubiKeyDriver:
-		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.PUK.Max != 0 || p.MGM.Max != 0 ||
+		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 ||
 			p.PUTDataChaining || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
-			!validFailureSW(p.YubiKeyMetadataSW) || !validFailureSW(p.YubiKeySerialSW) || !validFailureSW(p.YubiKeyPUKStatusSW) {
+			!validFailureSW(p.YubiKeyMetadataSW) || (p.YubiKeySerialSW != iso7816.SwSuccess && !validFailureSW(p.YubiKeySerialSW)) ||
+			!validFailureSW(p.YubiKeyPUKStatusSW) {
 			return errors.New("YubiKey profile capabilities are invalid")
 		}
 	}
@@ -327,6 +331,10 @@ func validateApplets(p Profile) (map[string]string, error) {
 		case OTP:
 			if p.Driver != YubiKeyDriver || app.Channel != 0 || len(app.AID) == 0 {
 				return nil, errors.New("profile.Applets has an invalid OTP applet")
+			}
+		case Management:
+			if p.Driver != YubiKeyDriver || app.Channel != 0 || len(app.AID) == 0 {
+				return nil, errors.New("profile.Applets has an invalid YubiKey Management applet")
 			}
 		case Admin:
 			if p.Driver != FusionDriver || app.Channel != 1 || len(app.AID) == 0 {

@@ -10,10 +10,11 @@ const (
 	FusionDriver  = "safenet-fusion@1"
 	YubiKeyDriver = "yubikey@1"
 
-	PIV    = "piv"
-	Admin  = "admin"
-	Vendor = "vendor"
-	OTP    = "otp"
+	PIV        = "piv"
+	Admin      = "admin"
+	Vendor     = "vendor"
+	OTP        = "otp"
+	Management = "management"
 
 	PIVData         = "piv.data"
 	SafeNetMetadata = "safenet.metadata"
@@ -41,6 +42,8 @@ type RetryLimits struct {
 	Default   int
 	BlockedSW uint16
 	Source    Source
+	// BlockOnLastFailure returns BlockedSW on the attempt that exhausts retries.
+	BlockOnLastFailure bool `json:",omitempty"`
 }
 
 type Applet struct {

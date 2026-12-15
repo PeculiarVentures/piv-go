@@ -11,17 +11,19 @@ import (
 )
 
 const (
-	FusionID = "fusion-lab@1"
-	SplitID  = "safenet-split-lab@1"
-	NEOID    = "neo-lab@1"
+	FusionID   = "fusion-lab@1"
+	SplitID    = "safenet-split-lab@1"
+	NEOID      = "neo-lab@1"
+	YubiKey4ID = "yubikey4-4-2-8@1"
 
 	CHUIDArtifact       = "chuid-synthetic@1"
 	CertificateArtifact = "certificate-synthetic@1"
 	PublicKeyArtifact   = "public-key-synthetic@1"
 
-	specRef   = "docs/emulator.md#modeled-apdus"
-	fusionDoc = "docs/safenet-fusion.md"
-	neoDoc    = "docs/architecture.md#device-information-qualification"
+	specRef               = "docs/emulator.md#modeled-apdus"
+	fusionDoc             = "docs/safenet-fusion.md"
+	deviceInfoDoc         = "docs/architecture.md#device-information-qualification"
+	yubiKey4Qualification = "docs/releases/v0.9.0.md#qualification"
 )
 
 var (
@@ -42,10 +44,11 @@ var (
 		CertificateArtifact: {ID: CertificateArtifact, Format: CertificateDER, Data: certificate, Source: synthetic("self-signed P-256 offline emulator fixture")},
 		PublicKeyArtifact:   {ID: PublicKeyArtifact, Format: PIV53, Data: publicKey, Source: synthetic("7F49 template of the offline emulator fixture P-256 public key")},
 	}
-	pivAID    = []byte{0xa0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00}
-	adminAID  = []byte{0xa0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x02, 0x00}
-	otpAID    = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x20, 0x01}
-	mainSlots = [...]struct {
+	pivAID        = []byte{0xa0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00}
+	adminAID      = []byte{0xa0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x02, 0x00}
+	otpAID        = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x20, 0x01}
+	managementAID = []byte{0xa0, 0x00, 0x00, 0x05, 0x27, 0x47, 0x11, 0x17}
+	mainSlots     = [...]struct {
 		slot   byte
 		cert   string
 		mirror string
@@ -56,9 +59,10 @@ var (
 		{0x9e, "5FC101", "FFF301"},
 	}
 	profiles = map[string]Profile{
-		FusionID: safeNetProfile(false),
-		SplitID:  safeNetProfile(true),
-		NEOID:    neoProfile(),
+		FusionID:   safeNetProfile(false),
+		SplitID:    safeNetProfile(true),
+		NEOID:      neoProfile(),
+		YubiKey4ID: yubiKey4Profile(),
 	}
 	images = map[string]Image{
 		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
@@ -77,6 +81,9 @@ var (
 			"slot9c-cert-mirror": {ArtifactID: PublicKeyArtifact},
 		}),
 		"neo-public@1": image("neo-public@1", NEOID, "YubiKey NEO with a certificate in slot 9C", map[string]CellSpec{
+			"slot9c-cert": {ArtifactID: CertificateArtifact},
+		}),
+		"yubikey4-public@1": image("yubikey4-public@1", YubiKey4ID, "YubiKey 4 (4.2.8) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
 	}
@@ -109,9 +116,9 @@ func safeNetProfile(split bool) Profile {
 	p.UnselectedAdminSW = 0x6881
 	p.ManagementRejectedSW = 0x6985
 	p.Source = hardware(fusionDoc)
-	p.PIN = RetryLimits{1, 15, 5, 0x6983, assumed(fusionDoc + "#reset-and-credential-hardware-checks")}
-	p.PUK = RetryLimits{1, 15, 5, 0x6983, assumed(fusionDoc + "#reset-and-credential-hardware-checks")}
-	p.MGM = RetryLimits{1, 16, 16, 0x6983, assumed(fusionDoc + "#wrong-management-key-on-the-tested-fusion-piv")}
+	p.PIN = RetryLimits{Min: 1, Max: 15, Default: 5, BlockedSW: 0x6983, Source: assumed(fusionDoc + "#reset-and-credential-hardware-checks")}
+	p.PUK = p.PIN
+	p.MGM = RetryLimits{Min: 1, Max: 16, Default: 16, BlockedSW: 0x6983, Source: assumed(fusionDoc + "#wrong-management-key-on-the-tested-fusion-piv")}
 	p.Applets = append(p.Applets,
 		Applet{Name: Admin, AID: adminAID, Channel: 1, Initial: !split, Source: assumed(specRef)},
 		Applet{Name: Vendor, Channel: 2, AcceptEmpty: true, Source: assumed(specRef)},
@@ -149,28 +156,56 @@ func safeNetProfile(split bool) Profile {
 	return p
 }
 
-func neoProfile() Profile {
+func commonYubiKeyProfile(publicObjects Source) Profile {
 	p := commonProfile()
-	p.ID = NEOID
 	p.Driver = YubiKeyDriver
-	p.ReaderName = "YubiKey NEO (emulated)"
 	p.AdapterKey = "yubikey"
 	p.Le = "chunk61"
 	p.YubiKeyMetadataSW = 0x6d00
-	p.YubiKeySerialSW = 0x6d00
-	p.YubiKeyPUKStatusSW = 0x6a88
-	p.OTPSerial = true
-	p.Source = Source{"report", neoDoc}
-	p.Firmware = &Version{3, 4, 9}
-	p.PIVVersion = &Version{1, 0, 4}
-	p.PIN = RetryLimits{1, 15, 3, 0x6983, assumed(neoDoc)}
-	p.Applets = append(p.Applets, Applet{Name: OTP, AID: otpAID, ResetAuth: true, Source: Source{"report", neoDoc}})
 	p.Applets[0].FCI = iso7816.EncodeTLV(0x61, iso7816.EncodeTLV(0x4f, pivAID))
 	p.addCell("chuid", "5FC102", CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, false, synthetic(specRef))
 	for _, slot := range mainSlots {
-		p.addCell(fmt.Sprintf("slot%02x-cert", slot.slot), slot.cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, false, assumed(neoDoc))
-		p.addCell(fmt.Sprintf("slot%02x-key", slot.slot), fmt.Sprintf("5FFF%02X", slot.slot), CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, false, assumed(neoDoc))
+		p.addCell(fmt.Sprintf("slot%02x-cert", slot.slot), slot.cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, false, publicObjects)
+		p.addCell(fmt.Sprintf("slot%02x-key", slot.slot), fmt.Sprintf("5FFF%02X", slot.slot), CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, false, publicObjects)
 	}
+	return p
+}
+
+func neoProfile() Profile {
+	p := commonYubiKeyProfile(assumed(deviceInfoDoc))
+	p.ID = NEOID
+	p.ReaderName = "YubiKey NEO (emulated)"
+	p.YubiKeySerialSW = 0x6d00
+	p.YubiKeyPUKStatusSW = 0x6a88
+	p.OTPSerial = true
+	p.Source = Source{"report", deviceInfoDoc}
+	p.Firmware = &Version{3, 4, 9}
+	p.PIVVersion = &Version{1, 0, 4}
+	p.PIN = RetryLimits{Min: 1, Max: 15, Default: 3, BlockedSW: 0x6983, Source: assumed(deviceInfoDoc)}
+	p.Applets = append(p.Applets, Applet{Name: OTP, AID: otpAID, ResetAuth: true, Source: p.Source})
+	return p
+}
+
+func yubiKey4Profile() Profile {
+	p := commonYubiKeyProfile(assumed(yubiKey4Qualification))
+	p.ID = YubiKey4ID
+	p.ReaderName = "YubiKey 4 (emulated)"
+	// F8 is a synthetic identity path using the same generated serial as READ CONFIG.
+	p.YubiKeySerialSW = iso7816.SwSuccess
+	p.YubiKeyPUKStatusSW = 0x6a80
+	p.Source = hardware(yubiKey4Qualification)
+	p.Firmware = &Version{4, 2, 8}
+	p.PIVVersion = &Version{4, 2, 8}
+	p.PIN = RetryLimits{
+		Min: 1, Max: 15, Default: 3, BlockedSW: 0x6983,
+		Source: assumed("docs/emulator.md#yubikey-4-credential-refusals"), BlockOnLastFailure: true,
+	}
+	p.PUK = p.PIN
+	p.Applets = append(p.Applets, Applet{
+		Name: Management, AID: managementAID, ResetAuth: true,
+		FCI:    []byte("Simulated YubiKey Select 4.2.8"),
+		Source: Source{"derived", deviceInfoDoc},
+	})
 	return p
 }
 

@@ -57,8 +57,12 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 			return verifyPIN(p.PIN, &state.PIN, session, cmd), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			response := changeReference(p.PIN, &state.PIN, cmd)
-			session.updatePIN(response.SW)
+			session.updatePIN(p.PIN, response.SW)
 			return response, nil
+		case p.PUK.Max != 0 && cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x81:
+			return changeReference(p.PUK, &state.PUK, cmd), nil
+		case p.PUK.Max != 0 && cmd.INS == 0x2c && cmd.P1 == 0x00 && cmd.P2 == 0x80:
+			return resetRetry(p, state, session, cmd), nil
 		}
 	}
 
@@ -158,14 +162,14 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 		return responseStatus(swWrongData)
 	}
 	status := checkReference(limits, retry, value)
-	session.updatePIN(status)
+	session.updatePIN(limits, status)
 	return responseStatus(status)
 }
 
-func (s *cardSession) updatePIN(status uint16) {
+func (s *cardSession) updatePIN(limits profile.RetryLimits, status uint16) {
 	if status == swOK {
 		s.pin = true
-	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected {
+	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected || (limits.BlockOnLastFailure && status == limits.BlockedSW) {
 		s.pin = false
 	}
 }
@@ -178,6 +182,23 @@ func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.
 	status = checkReference(limits, retry, current)
 	if status == swOK {
 		retry.Value = bytes.Clone(next)
+	}
+	return responseStatus(status)
+}
+
+func resetRetry(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) modelResponse {
+	puk, nextPIN, status := referencePair(cmd)
+	if status != swOK {
+		return responseStatus(status)
+	}
+	wasBlocked := state.PUK.Blocked
+	status = checkReference(p.PUK, &state.PUK, puk)
+	if status == swOK {
+		state.PIN.Value = bytes.Clone(nextPIN)
+		state.PIN.Left = state.PIN.Max
+		state.PIN.Blocked = false
+	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected || (!wasBlocked && state.PUK.Blocked) {
+		session.pin = false
 	}
 	return responseStatus(status)
 }
@@ -210,6 +231,9 @@ func checkReference(limits profile.RetryLimits, retry *profile.Retry, value []by
 		return swOK
 	}
 	useAttempt(retry)
+	if retry.Blocked && limits.BlockOnLastFailure {
+		return limits.BlockedSW
+	}
 	return retrySW(retry.Left)
 }
 
