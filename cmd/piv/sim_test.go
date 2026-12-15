@@ -1,0 +1,123 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/PeculiarVentures/piv-go/internal/cli/app"
+)
+
+type forbiddenPhysicalFactory struct{ calls atomic.Int32 }
+
+func (f *forbiddenPhysicalFactory) NewContext() (app.CardContext, error) {
+	f.calls.Add(1)
+	return nil, errors.New("physical context called")
+}
+
+func TestVirtualCardCLI(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "lab")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	config, err := app.NewConfigStore(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(app.Config{DefaultReader: "configured physical reader", Adapter: "standard", Trace: "all"}); err != nil {
+		t.Fatal(err)
+	}
+	physical := &forbiddenPhysicalFactory{}
+	targets := app.NewTargetResolver(physical, nil, nil, nil)
+	t.Setenv("PIV_READER", "physical reader from environment")
+	t.Setenv("PIV_ADAPTER", "standard")
+	t.Setenv("PIV_TRACE", "all")
+	t.Setenv("PIV_PIN", "No!PIN")
+	t.Setenv("PIV_NEW_PIN", "No!NEW")
+
+	const (
+		initialPIN = "S!m543"
+		newPIN     = "T?m681"
+		puk        = "P#k12650"
+		mgm        = "a070f3b27f81e836d7bb52e0ade8f868"
+	)
+	check := func(input string, success bool, args ...string) (stdout string, stderr string) {
+		t.Helper()
+		cli, out, errOut := newTestCLIWithPath(t, configPath, targets, bytes.NewReader([]byte(input)))
+		err := executeCLI(cli, append(args, "--json")...)
+		if (err == nil) != success {
+			t.Fatalf("%v: err=%v, stdout=%s, stderr=%s", args, err, out, errOut)
+		}
+		if !json.Valid(out.Bytes()) {
+			t.Fatalf("%v: invalid JSON output: %s", args, out)
+		}
+		combined := out.String() + errOut.String()
+		for _, secret := range []string{initialPIN, newPIN, puk, mgm, "No!PIN", "No!NEW"} {
+			if strings.Contains(combined, secret) || strings.Contains(combined, base64.StdEncoding.EncodeToString([]byte(secret))) || strings.Contains(strings.ToLower(combined), hex.EncodeToString([]byte(secret))) {
+				t.Fatalf("%v: output contains a credential", args)
+			}
+		}
+		if strings.Contains(combined, "APDU ->") || strings.Contains(combined, "APDU <-") {
+			t.Fatalf("%v: raw APDU output", args)
+		}
+		return out.String(), errOut.String()
+	}
+	fusion := []string{"--sim-store", storePath, "--sim-id", "fusion-a"}
+	neo := []string{"--sim-store", storePath, "--sim-id", "neo-b"}
+	check("", true, "sim", "profiles")
+	check(initialPIN+"\n"+puk+"\n"+mgm+"\n", true, "sim", "create", "--store", storePath, "--id", "fusion-a", "--image", "fusion-public@1")
+	check("", true, "sim", "create", "--store", storePath, "--id", "neo-b", "--image", "neo-public@1", "--factory")
+	if out, _ := check("", true, "sim", "list", "--store", storePath); !strings.Contains(out, `"fusion-a"`) || !strings.Contains(out, `"neo-b"`) {
+		t.Fatalf("missing card ID: %s", out)
+	}
+	if out, diagnostics := check("", true, append(fusion, "devices")...); !strings.Contains(out, "Fusion") || !strings.Contains(diagnostics, "Emulator: fusion-a") || strings.Contains(out, "physical reader") {
+		t.Fatalf("expected explicitly marked virtual reader: %s %s", out, diagnostics)
+	}
+	for _, selected := range [][]string{fusion, neo} {
+		check("", true, append(selected, "pin", "status")...)
+		check("", true, append(selected, "slot", "list")...)
+	}
+	if out, _ := check("", true, append(fusion, "doctor")...); !strings.Contains(out, `"virtual-reader"`) || strings.Contains(out, `"pcsc"`) {
+		t.Fatalf("expected virtual diagnostics: %s", out)
+	}
+	for _, diagnostic := range [][]string{{"diag", "object", "list"}, {"diag", "object", "read", "0101"}} {
+		out, _ := check("", false, append(fusion, diagnostic...)...)
+		if !strings.Contains(out, "does not model") {
+			t.Fatalf("model gap was not distinguished from an absent object: %s", out)
+		}
+	}
+	check(initialPIN+"\n"+newPIN+"\n", true, append(fusion, "pin", "change", "--old-pin-stdin", "--new-pin-stdin")...)
+	check(newPIN+"\n", true, append(fusion, "pin", "verify", "--pin-stdin")...)
+	check("", true, "sim", "inspect", "--store", storePath, "--id", "fusion-a")
+	check("", false, "sim", "restore", "--store", storePath, "--id", "fusion-a", "--confirm-id", "neo-b")
+	check("", true, "sim", "restore", "--store", storePath, "--id", "fusion-a", "--confirm-id", "fusion-a")
+	check(initialPIN+"\n", true, append(fusion, "pin", "verify", "--pin-stdin")...)
+	check("", true, "sim", "delete", "--store", storePath, "--id", "neo-b", "--confirm-id", "neo-b")
+	check("", false, append(neo, "devices")...)
+	check("", false, "--sim-store=", "devices")
+	check("", false, "--sim-store", storePath, "devices")
+	check("", false, "devices", "--trace-file", "--sim-id=fusion-a")
+	check("", false, append(fusion, "devices", "--trace", "all")...)
+	check("", false, append(fusion, "pin", "verify", "--pin-env=PIV_PIN")...)
+	if err := os.WriteFile(configPath, []byte("adapter: unrecognized-physical-adapter\ntrace: unrecognized-physical-trace\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("", true, append(fusion, "devices")...)
+	if got := physical.calls.Load(); got != 0 {
+		t.Fatalf("virtual mode called the physical factory %d times", got)
+	}
+	if err := config.Save(app.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	check("", false, "devices")
+	if got := physical.calls.Load(); got != 1 {
+		t.Fatalf("explicitly non-virtual command opened the physical factory %d times", got)
+	}
+}

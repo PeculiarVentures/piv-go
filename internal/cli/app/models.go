@@ -19,6 +19,7 @@ const (
 
 // GlobalOptions contains the resolved process-wide execution settings.
 type GlobalOptions struct {
+	Virtual             bool
 	Reader              string
 	ReaderOrigin        string
 	Adapter             string

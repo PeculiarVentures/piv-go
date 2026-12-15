@@ -1,0 +1,211 @@
+package sim
+
+import (
+	"bytes"
+	"crypto/subtle"
+	"fmt"
+	"strings"
+
+	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+)
+
+const (
+	swOK             = 0x9000
+	swWrongLength    = 0x6700
+	swSecurityStatus = 0x6982
+	swConditions     = 0x6985
+	swWrongData      = 0x6a80
+)
+
+type modelResponse struct {
+	Data     []byte
+	SW       uint16
+	Selector string
+}
+
+type cardSession struct {
+	selected [4]string
+	pin      bool
+	mgm      bool
+}
+
+func newCardSession(p profile.Profile) cardSession {
+	var session cardSession
+	for _, app := range p.Applets {
+		if app.Initial {
+			session.selected[app.Channel] = app.Name
+		}
+	}
+	return session
+}
+
+func responseStatus(sw uint16) modelResponse { return modelResponse{SW: sw} }
+
+func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
+	if !cmd.Proprietary && cmd.INS == 0xa4 && cmd.P1 == 0x04 && cmd.P2 == 0x00 {
+		return selectApplet(p, session, challenge, cmd), nil
+	}
+
+	name := session.selected[cmd.Channel]
+	if name == profile.PIV && !cmd.Proprietary {
+		switch {
+		case cmd.INS == 0xcb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
+			return readPublicData(p, state, cmd)
+		case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
+			return verifyPIN(p.PIN, &state.PIN, session, cmd), nil
+		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
+			return changeReference(p.PIN, &state.PIN, cmd), nil
+		}
+	}
+
+	switch p.Driver {
+	case profile.FusionDriver:
+		return dispatchFusion(p, state, session, challenge, serial, cmd)
+	case profile.YubiKeyDriver:
+		return dispatchYubiKey(p, serial, name, cmd)
+	default:
+		return modelResponse{}, ErrUnmodeled
+	}
+}
+
+func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cmd apdu.Command) modelResponse {
+	for _, app := range p.Applets {
+		if app.Channel != cmd.Channel || !matchesApplet(app, cmd.Data) {
+			continue
+		}
+		session.selected[cmd.Channel] = app.Name
+		if app.ResetAuth {
+			session.pin = false
+			session.mgm = false
+			*challenge = nil
+		}
+		return modelResponse{Data: app.FCI, SW: swOK}
+	}
+	return responseStatus(p.SelectMissingSW)
+}
+
+func matchesApplet(app profile.Applet, aid []byte) bool {
+	if len(aid) == 0 {
+		return app.AcceptEmpty
+	}
+	return bytes.Equal(app.AID, aid) ||
+		app.PartialLength == len(aid) && bytes.HasPrefix(app.AID, aid)
+}
+
+func appletAddress(p profile.Profile, applet, namespace string, selector []byte) profile.Address {
+	app, _ := p.Applet(applet)
+	return profile.Address{AID: fmt.Sprintf("%X", app.AID), Namespace: namespace, Selector: fmt.Sprintf("%X", selector)}
+}
+
+func parseSelector(data []byte, expected byte) (profileSelector []byte, rest []byte, ok bool) {
+	if len(data) < 3 || data[0] != expected {
+		return nil, nil, false
+	}
+	length := int(data[1])
+	if length < 1 || length > 4 || len(data) < 2+length {
+		return nil, nil, false
+	}
+	return data[2 : 2+length], data[2+length:], true
+}
+
+func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (modelResponse, error) {
+	selector, rest, ok := parseSelector(cmd.Data, 0x5c)
+	if !ok || len(rest) != 0 {
+		return responseStatus(swWrongData), nil
+	}
+	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
+	if binding, ok := p.Binding(address); ok {
+		cell := state.Cells[binding.Cell]
+		if cell.Present {
+			return modelResponse{Data: cell.Data, SW: swOK, Selector: binding.Address.Selector}, nil
+		}
+		return modelResponse{SW: binding.AbsentSW, Selector: binding.Address.Selector}, nil
+	}
+	for _, rule := range p.Absence {
+		if rule.AID == address.AID && rule.Namespace == address.Namespace &&
+			len(selector) == rule.SelectorLen && strings.HasPrefix(address.Selector, rule.Prefix) {
+			return responseStatus(rule.SW), nil
+		}
+	}
+	return modelResponse{}, ErrUnmodeled
+}
+
+func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
+	if len(cmd.Data) != 0 {
+		session.pin = false
+	}
+	if cmd.HasLe {
+		return responseStatus(swWrongLength)
+	}
+	if len(cmd.Data) == 0 {
+		switch {
+		case retry.Blocked:
+			return responseStatus(limits.BlockedSW)
+		case session.pin:
+			return responseStatus(swOK)
+		default:
+			return responseStatus(retrySW(retry.Left))
+		}
+	}
+	if len(cmd.Data) != 8 {
+		return responseStatus(swWrongLength)
+	}
+	value, ok := decodeReference(cmd.Data)
+	if !ok {
+		return responseStatus(swWrongData)
+	}
+	status := checkReference(limits, retry, value)
+	session.pin = status == swOK
+	return responseStatus(status)
+}
+
+func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.Command) modelResponse {
+	current, next, status := referencePair(cmd)
+	if status != swOK {
+		return responseStatus(status)
+	}
+	status = checkReference(limits, retry, current)
+	if status == swOK {
+		retry.Value = bytes.Clone(next)
+	}
+	return responseStatus(status)
+}
+
+func referencePair(cmd apdu.Command) (current []byte, next []byte, sw uint16) {
+	if len(cmd.Data) != 16 || cmd.HasLe {
+		return nil, nil, swWrongLength
+	}
+	current, currentOK := decodeReference(cmd.Data[:8])
+	next, nextOK := decodeReference(cmd.Data[8:])
+	if !currentOK || !nextOK {
+		return nil, nil, swWrongData
+	}
+	return current, next, swOK
+}
+
+func decodeReference(data []byte) ([]byte, bool) {
+	for len(data) != 0 && data[len(data)-1] == 0xff {
+		data = data[:len(data)-1]
+	}
+	return data, profile.ValidReference(data)
+}
+
+func checkReference(limits profile.RetryLimits, retry *profile.Retry, value []byte) uint16 {
+	if retry.Blocked {
+		return limits.BlockedSW
+	}
+	if subtle.ConstantTimeCompare(retry.Value, value) == 1 {
+		retry.Left = retry.Max
+		return swOK
+	}
+	useAttempt(retry)
+	return retrySW(retry.Left)
+}
+
+func retrySW(left int) uint16 { return 0x63c0 | uint16(left) }
+
+func useAttempt(retry *profile.Retry) {
+	retry.Left--
+	retry.Blocked = retry.Left == 0
+}

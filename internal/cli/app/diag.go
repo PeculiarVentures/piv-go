@@ -57,7 +57,9 @@ func (s *DiagService) Doctor(ctx context.Context, request DoctorRequest) (Respon
 	}
 	checks := make([]DoctorCheck, 0, 6)
 	readyReaders := make([]string, 0)
-	if len(devices) == 0 {
+	if request.Global.Virtual {
+		checks = append(checks, DoctorCheck{Name: "virtual-reader", Status: "pass", Message: fmt.Sprintf("detected %d virtual reader(s)", len(devices))})
+	} else if len(devices) == 0 {
 		checks = append(checks, DoctorCheck{Name: "pcsc", Status: "fail", Message: "no PC/SC readers are available", Hint: "connect a reader and rerun piv devices"})
 	} else {
 		checks = append(checks, DoctorCheck{Name: "pcsc", Status: "pass", Message: fmt.Sprintf("detected %d PC/SC reader(s)", len(devices))})

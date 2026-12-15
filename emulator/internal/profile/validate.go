@@ -1,0 +1,438 @@
+package profile
+
+import (
+	"bytes"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/PeculiarVentures/piv-go/iso7816"
+)
+
+var versionedID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$`)
+
+func ValidVersionedID(id string) bool { return versionedID.MatchString(id) }
+
+// Resolve validates and materializes an image before credentials are supplied.
+func Resolve(spec Spec) (Profile, State, error) {
+	if !ValidVersionedID(spec.ID) {
+		return Profile{}, State{}, errors.New("image.ID must be a versioned identifier")
+	}
+	p, ok := Lookup(spec.ProfileID)
+	if !ok {
+		return Profile{}, State{}, errors.New("image.ProfileID is unknown")
+	}
+	if err := validateDefinition(p); err != nil {
+		return Profile{}, State{}, err
+	}
+	s := State{Cells: make(map[string]Cell, len(p.Cells)), Slots: make(map[byte]Slot, len(mainSlots))}
+	for id := range p.Cells {
+		s.Cells[id] = Cell{}
+	}
+	for id, input := range spec.Cells {
+		rule, ok := p.Cells[id]
+		if !ok {
+			return Profile{}, State{}, errors.New("image.Cells contains an unknown cell ID")
+		}
+		value, err := materialize(input, rule)
+		if err != nil {
+			return Profile{}, State{}, fmt.Errorf("image.Cells[%s]: %w", id, err)
+		}
+		s.Cells[id] = value
+	}
+	for _, slot := range mainSlots {
+		s.Slots[slot.slot] = Slot{PrivateKey: "unknown"}
+	}
+	if err := initializeCounters(p, spec.Retries, &s); err != nil {
+		return Profile{}, State{}, err
+	}
+	if err := validateCells(p, s); err != nil {
+		return Profile{}, State{}, err
+	}
+	if err := validateImageSize(p, s); err != nil {
+		return Profile{}, State{}, err
+	}
+	return p, s, nil
+}
+
+func validateImageSize(p Profile, s State) error {
+	// Account for both encoded copies of the cells and allow space for the
+	// snapshot envelope, maximum-length credentials, and generated identity.
+	const envelopeAllowance = 512
+	encodedProfile, err := json.Marshal(p)
+	if err != nil {
+		return errors.New("cannot encode image profile")
+	}
+	encodedState, err := json.Marshal(s)
+	if err != nil || len(encodedProfile)+2*len(encodedState)+envelopeAllowance > MaxSnapshotBytes {
+		return errors.New("encoded image exceeds snapshot size limit")
+	}
+	return nil
+}
+
+func materialize(input CellSpec, rule CellRule) (Cell, error) {
+	format, data := input.Format, input.Data
+	if input.ArtifactID != "" {
+		if format != "" || data != nil {
+			return Cell{}, errors.New("artifact and inline data are mutually exclusive")
+		}
+		a, ok := LookupArtifact(input.ArtifactID)
+		if !ok || !validSource(a.Source) || !versionedID.MatchString(a.ID) {
+			return Cell{}, errors.New("artifact is unknown")
+		}
+		format, data = a.Format, a.Data
+	}
+	if format == Absent {
+		if data != nil {
+			return Cell{}, errors.New("absent cell has data")
+		}
+		return Cell{}, nil
+	}
+	if len(data) > rule.MaxSize {
+		return Cell{}, errors.New("cell exceeds its size limit")
+	}
+	v := Cell{Present: true, Data: bytes.Clone(data)}
+	switch format {
+	case Malformed:
+		v.Malformed = true
+	case CertificateDER:
+		if !rule.WrapDER || rule.Format != PIV53 {
+			return Cell{}, errors.New("certificate DER is unsupported for this cell")
+		}
+		if _, err := x509.ParseCertificate(data); err != nil {
+			return Cell{}, errors.New("invalid certificate DER")
+		}
+		payload := iso7816.EncodeTLV(0x70, data)
+		payload = append(payload, 0x71, 0x01, 0x00, 0xfe, 0x00)
+		v.Data = iso7816.EncodeTLV(0x53, payload)
+	case rule.Format:
+	default:
+		return Cell{}, errors.New("cell format is incompatible with its bindings")
+	}
+	if err := validateCell(rule, v); err != nil {
+		return Cell{}, err
+	}
+	return v, nil
+}
+
+func initializeCounters(p Profile, r RetrySpec, state *State) error {
+	for _, field := range []struct {
+		name   string
+		limits RetryLimits
+		init   *RetryInit
+		target *Retry
+	}{
+		{"PIN", p.PIN, r.PIN, &state.PIN},
+		{"PUK", p.PUK, r.PUK, &state.PUK},
+		{"MGM", p.MGM, r.MGM, &state.MGM},
+	} {
+		if field.init == nil {
+			field.target.Max = field.limits.Default
+			field.target.Left = field.limits.Default
+			continue
+		}
+		if field.limits.Max == 0 || field.init.Max < field.limits.Min || field.init.Max > field.limits.Max ||
+			field.init.Left < 0 || field.init.Left > field.init.Max {
+			return fmt.Errorf("image.Retries.%s is outside profile limits", field.name)
+		}
+		field.target.Max = field.init.Max
+		field.target.Left = field.init.Left
+		field.target.Blocked = field.init.Left == 0
+	}
+	return nil
+}
+
+// Validate checks a resolved profile and snapshot without consulting the catalog.
+func Validate(p Profile, s State) error {
+	if err := validateDefinition(p); err != nil {
+		return err
+	}
+	if err := validateCells(p, s); err != nil {
+		return err
+	}
+	for _, field := range []struct {
+		name   string
+		limits RetryLimits
+		value  Retry
+	}{
+		{"PIN", p.PIN, s.PIN},
+		{"PUK", p.PUK, s.PUK},
+		{"MGM", p.MGM, s.MGM},
+	} {
+		if !validRetry(field.name, field.limits, field.value) {
+			return fmt.Errorf("state.%s is invalid", field.name)
+		}
+	}
+	return nil
+}
+
+func validRetry(name string, limits RetryLimits, retry Retry) bool {
+	if limits.Max == 0 {
+		return retry.Value == nil && retry.Max == 0 && retry.Left == 0 && !retry.Blocked
+	}
+	if retry.Max < limits.Min || retry.Max > limits.Max || retry.Left < 0 || retry.Left > retry.Max || retry.Blocked != (retry.Left == 0) {
+		return false
+	}
+	if name == "MGM" {
+		return len(retry.Value) == 16
+	}
+	return ValidReference(retry.Value)
+}
+
+func ValidReference(value []byte) bool {
+	return len(value) >= 1 && len(value) <= 8 && !bytes.Contains(value, []byte{0xff})
+}
+
+func validateCells(p Profile, s State) error {
+	if len(s.Cells) != len(p.Cells) || len(s.Slots) != len(mainSlots) {
+		return errors.New("state cells or slots do not match profile")
+	}
+	total := 0
+	for id, rule := range p.Cells {
+		cell, ok := s.Cells[id]
+		if !ok {
+			return errors.New("state.Cells is missing a defined cell")
+		}
+		if err := validateCell(rule, cell); err != nil {
+			return fmt.Errorf("state.Cells[%s]: %w", id, err)
+		}
+		total += len(cell.Data)
+		if total > MaxSnapshotBytes/2 {
+			return errors.New("state.Cells exceeds image size limit")
+		}
+	}
+	for _, slot := range mainSlots {
+		if s.Slots[slot.slot].PrivateKey != "unknown" {
+			return errors.New("state.Slots has invalid private key state")
+		}
+	}
+	return nil
+}
+
+func validateCell(rule CellRule, cell Cell) error {
+	if !cell.Present && (cell.Data != nil || cell.Malformed) {
+		return errors.New("absent cell has content")
+	}
+	if len(cell.Data) > rule.MaxSize {
+		return errors.New("cell exceeds its size limit")
+	}
+	if cell.Present && rule.Format == PIV53 && !cell.Malformed && !ValidPIV53(cell.Data) {
+		return errors.New("cell must contain one complete 53 TLV")
+	}
+	return nil
+}
+
+// ValidPIV53 recognizes a single complete, canonical BER-TLV data object.
+// The enclosed content is supplied by the binding and can be opaque.
+func ValidPIV53(data []byte) bool {
+	_, ok := FixedTLV(data, 0x53)
+	return ok
+}
+
+// FixedTLV accepts a single TLV with the given one-byte tag and canonical
+// definite lengths up to 65535. The returned value borrows the input bytes.
+func FixedTLV(data []byte, tag byte) ([]byte, bool) {
+	if len(data) < 2 || data[0] != tag {
+		return nil, false
+	}
+	switch length := data[1]; {
+	case length < 0x80:
+		if len(data)-2 == int(length) {
+			return data[2:], true
+		}
+	case length == 0x81:
+		if len(data) >= 3 && data[2] >= 0x80 && len(data)-3 == int(data[2]) {
+			return data[3:], true
+		}
+	case length == 0x82:
+		if len(data) >= 4 && data[2] != 0 && len(data)-4 == int(binary.BigEndian.Uint16(data[2:4])) {
+			return data[4:], true
+		}
+	}
+	return nil, false
+}
+
+func validateDefinition(p Profile) error {
+	if !versionedID.MatchString(p.ID) || !SupportedDriver(p.Driver) ||
+		p.ReaderName == "" || len(p.ReaderName) > 128 || len(p.ATR) < 2 || len(p.ATR) > 33 ||
+		p.MaxCommand < 1 || p.MaxCommand > 65535 || p.MaxResponse < 1 || p.MaxResponse > 256 ||
+		!validSource(p.Source) || !validFailureSW(p.SelectMissingSW) {
+		return errors.New("profile identity or limits are invalid")
+	}
+	switch p.Le {
+	case "ignore", "chunk61", "strict6C":
+	default:
+		return errors.New("profile.Le is invalid")
+	}
+	for _, limits := range []struct {
+		value RetryLimits
+		cap   int
+	}{{p.PIN, 15}, {p.PUK, 15}, {p.MGM, 255}} {
+		l := limits.value
+		if l != (RetryLimits{}) && (l.Min < 1 || l.Max > limits.cap || l.Default < l.Min || l.Default > l.Max ||
+			!validFailureSW(l.BlockedSW) || !validSource(l.Source)) {
+			return errors.New("profile retry limits are invalid")
+		}
+	}
+	if p.PIN.Max == 0 {
+		return errors.New("profile does not define PIN retries")
+	}
+	switch p.Driver {
+	case FusionDriver:
+		if p.AdapterKey != "safenet" || p.PUK.Max == 0 || p.MGM.Max == 0 ||
+			!validFailureSW(p.UnselectedAdminSW) || !validFailureSW(p.ManagementRejectedSW) ||
+			p.YubiKeyMetadataSW != 0 || p.YubiKeySerialSW != 0 || p.YubiKeyPUKStatusSW != 0 || p.OTPSerial {
+			return errors.New("SafeNet profile capabilities are invalid")
+		}
+	case YubiKeyDriver:
+		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.PUK.Max != 0 || p.MGM.Max != 0 ||
+			p.PUTDataChaining || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
+			!validFailureSW(p.YubiKeyMetadataSW) || !validFailureSW(p.YubiKeySerialSW) || !validFailureSW(p.YubiKeyPUKStatusSW) {
+			return errors.New("YubiKey profile capabilities are invalid")
+		}
+	}
+
+	aids, err := validateApplets(p)
+	if err != nil {
+		return err
+	}
+	return validateBindings(p, aids)
+}
+
+func validateApplets(p Profile) (map[string]string, error) {
+	names := make(map[string]bool)
+	aids := make(map[string]string)
+	var initial, empty [4]bool
+	for _, app := range p.Applets {
+		aid := hexBytes(app.AID)
+		if names[app.Name] || app.Channel > 3 || !validSource(app.Source) ||
+			len(app.AID) > 16 || (len(app.AID) == 0 && !app.AcceptEmpty) ||
+			(app.PartialLength != 0 && (app.PartialLength < 5 || app.PartialLength >= len(app.AID))) ||
+			len(app.FCI) > p.MaxResponse {
+			return nil, errors.New("profile.Applets contains an invalid applet")
+		}
+		if (app.Initial && initial[app.Channel]) || (app.AcceptEmpty && empty[app.Channel]) {
+			return nil, errors.New("profile.Applets contains ambiguous selection rules")
+		}
+		switch app.Name {
+		case PIV:
+			if app.Channel != 0 || len(app.AID) == 0 {
+				return nil, errors.New("profile.Applets has an invalid PIV applet")
+			}
+		case OTP:
+			if p.Driver != YubiKeyDriver || app.Channel != 0 || len(app.AID) == 0 {
+				return nil, errors.New("profile.Applets has an invalid OTP applet")
+			}
+		case Admin:
+			if p.Driver != FusionDriver || app.Channel != 1 || len(app.AID) == 0 {
+				return nil, errors.New("profile.Applets has an invalid SafeNet admin applet")
+			}
+		case Vendor:
+			if p.Driver != FusionDriver || app.Channel != 2 || !app.AcceptEmpty {
+				return nil, errors.New("profile.Applets has an invalid SafeNet applet")
+			}
+		default:
+			return nil, errors.New("profile.Applets has an unknown applet")
+		}
+		if _, exists := aids[aid]; exists {
+			return nil, errors.New("profile.Applets contains duplicate AIDs")
+		}
+		names[app.Name], aids[aid] = true, app.Name
+		initial[app.Channel] = initial[app.Channel] || app.Initial
+		empty[app.Channel] = empty[app.Channel] || app.AcceptEmpty
+	}
+	if !names[PIV] {
+		return nil, errors.New("profile.Applets is missing the PIV applet")
+	}
+	if p.OTPSerial && !names[OTP] {
+		return nil, errors.New("profile.Applets is missing the OTP applet")
+	}
+	if p.Driver == FusionDriver && (!names[Admin] || !names[Vendor]) {
+		return nil, errors.New("profile.Applets is missing a SafeNet applet")
+	}
+	return aids, nil
+}
+
+func validateBindings(p Profile, aids map[string]string) error {
+	addresses := make(map[Address]bool)
+	bound := make(map[string]bool)
+	for _, b := range p.Bindings {
+		a := b.Address
+		if addresses[a] || !validHex(a.Selector, 1, 4) || !validSource(b.Source) {
+			return errors.New("profile.Bindings has an invalid or duplicate address")
+		}
+		addresses[a] = true
+		if b.Kind == Computed {
+			if aids[a.AID] != Admin || a.Namespace != SafeNetMetadata || b.Cell != "" ||
+				b.WriteMGM || b.ClearEmpty || b.AbsentSW != 0 ||
+				(b.Property != "pin" && b.Property != "puk" && b.Property != "mgm") {
+				return errors.New("profile.Bindings has an invalid computed binding")
+			}
+			continue
+		}
+		cell, exists := p.Cells[b.Cell]
+		if !exists || aids[a.AID] != PIV || a.Namespace != PIVData || b.Kind != cell.Format ||
+			!validFailureSW(b.AbsentSW) || b.Property != "" ||
+			(b.WriteMGM && (b.Kind != PIV53 || p.MGM.Max == 0)) || (b.ClearEmpty && !b.WriteMGM) {
+			return errors.New("profile.Bindings is incompatible with its cell or applet")
+		}
+		bound[b.Cell] = true
+	}
+	for id, cell := range p.Cells {
+		if !bound[id] || !validCellID(id) || cell.MaxSize < 1 || cell.MaxSize > 65535 ||
+			(cell.Format != PIV53 && (cell.Format != Raw || cell.WrapDER)) {
+			return errors.New("profile.Cells contains an invalid or unbound cell")
+		}
+	}
+	for i, rule := range p.Absence {
+		if aids[rule.AID] != PIV || rule.Namespace != PIVData || !validHex(rule.Prefix, 1, rule.SelectorLen) ||
+			rule.SelectorLen < 1 || rule.SelectorLen > 4 || !validFailureSW(rule.SW) || !validSource(rule.Source) {
+			return errors.New("profile.Absence contains an invalid rule")
+		}
+		for _, earlier := range p.Absence[:i] {
+			if earlier.AID == rule.AID && earlier.Namespace == rule.Namespace && earlier.SelectorLen == rule.SelectorLen &&
+				(strings.HasPrefix(earlier.Prefix, rule.Prefix) || strings.HasPrefix(rule.Prefix, earlier.Prefix)) {
+				return errors.New("profile.Absence contains overlapping rules")
+			}
+		}
+	}
+	return nil
+}
+
+func validHex(value string, minLen, maxLen int) bool {
+	b, err := hex.DecodeString(value)
+	return err == nil && minLen <= len(b) && len(b) <= maxLen && value == hexBytes(b)
+}
+
+func validCellID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func validFailureSW(sw uint16) bool {
+	return sw >= 0x6200 && sw < 0x7000
+}
+
+func validSource(s Source) bool {
+	if s.Ref == "" || len(s.Ref) > 512 {
+		return false
+	}
+	switch s.Kind {
+	case "hardware", "report", "derived", "assumed", "synthetic":
+		return true
+	default:
+		return false
+	}
+}

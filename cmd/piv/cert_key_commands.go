@@ -46,7 +46,7 @@ func (c *cli) newCertCommand() *cobra.Command {
 				return c.mutations.CertImport(ctx, app.CertImportRequest{
 					Global: global, Slot: slot, Path: args[1], Raw: importRawCert,
 					TrustInstalledCertificateKey: trustInstalledCertificateKey,
-					ManagementKey:                secretRequest("management key", "Enter management key: ", importMGMEnv, "PIV_MANAGEMENT_KEY", importMGMStdin),
+					ManagementKey:                c.secretRequest("management key", "Enter management key: ", importMGMEnv, "PIV_MANAGEMENT_KEY", importMGMStdin),
 				})
 			})
 		},
@@ -70,7 +70,7 @@ func (c *cli) newCertCommand() *cobra.Command {
 				if err != nil {
 					return app.Response{}, err
 				}
-				return c.mutations.CertDelete(ctx, app.DeleteRequest{Global: global, Slot: slot, Yes: deleteYes, DryRun: deleteDryRun, ManagementKey: secretRequest("management key", "Enter management key: ", deleteMGMEnv, "PIV_MANAGEMENT_KEY", deleteMGMStdin)})
+				return c.mutations.CertDelete(ctx, app.DeleteRequest{Global: global, Slot: slot, Yes: deleteYes, DryRun: deleteDryRun, ManagementKey: c.secretRequest("management key", "Enter management key: ", deleteMGMEnv, "PIV_MANAGEMENT_KEY", deleteMGMStdin)})
 			})
 		},
 	}
@@ -121,7 +121,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 					AlgorithmName: algorithmName,
 					PinPolicy:     pinPolicy,
 					TouchPolicy:   touchPolicy,
-					ManagementKey: secretRequest("management key", "Enter management key: ", generateMGMEnv, "PIV_MANAGEMENT_KEY", generateMGMStdin),
+					ManagementKey: c.secretRequest("management key", "Enter management key: ", generateMGMEnv, "PIV_MANAGEMENT_KEY", generateMGMStdin),
 					DryRun:        generateDryRun,
 				})
 			})
@@ -192,7 +192,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 					Global: global, Slot: slot, Yes: deleteYes,
 					DryRun: deleteDryRun, AllowReplacement: deleteAllowReplacement,
 				}
-				return c.mutations.KeyDelete(ctx, request, secretRequest("management key", "Enter management key: ", deleteMGMEnv, "PIV_MANAGEMENT_KEY", deleteMGMStdin))
+				return c.mutations.KeyDelete(ctx, request, c.secretRequest("management key", "Enter management key: ", deleteMGMEnv, "PIV_MANAGEMENT_KEY", deleteMGMStdin))
 			})
 		},
 	}
@@ -213,7 +213,6 @@ func (c *cli) newKeyCommand() *cobra.Command {
 		Short: "Sign input data with a slot key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			usePIN := secretSourceUsed(signPINEnv, "PIV_PIN", signPINStdin)
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				slot, err := app.ParseSlotForMutation(args[0])
 				if err != nil {
@@ -226,8 +225,8 @@ func (c *cli) newKeyCommand() *cobra.Command {
 					Hash:      signHash,
 					Encoding:  signEncoding,
 					Out:       signOut,
-					PIN:       secretRequest("PIN", "Enter PIN: ", signPINEnv, "PIV_PIN", signPINStdin),
-					UsePIN:    usePIN,
+					PIN:       c.secretRequest("PIN", "Enter PIN: ", signPINEnv, "PIV_PIN", signPINStdin),
+					UsePIN:    c.secretSourceUsed(signPINEnv, "PIV_PIN", signPINStdin),
 				})
 			})
 		},
@@ -250,7 +249,6 @@ func (c *cli) newKeyCommand() *cobra.Command {
 		Short: "Run GENERAL AUTHENTICATE with a supplied challenge (X25519 slots perform ECDH, ML-KEM slots decapsulate)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			usePIN := secretSourceUsed(challengePINEnv, "PIV_PIN", challengePINStdin)
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				slot, err := app.ParseSlotForMutation(args[0])
 				if err != nil {
@@ -262,8 +260,8 @@ func (c *cli) newKeyCommand() *cobra.Command {
 					ChallengeHex: challengeHex,
 					Encoding:     challengeEncoding,
 					Out:          challengeOut,
-					PIN:          secretRequest("PIN", "Enter PIN: ", challengePINEnv, "PIV_PIN", challengePINStdin),
-					UsePIN:       usePIN,
+					PIN:          c.secretRequest("PIN", "Enter PIN: ", challengePINEnv, "PIV_PIN", challengePINStdin),
+					UsePIN:       c.secretSourceUsed(challengePINEnv, "PIV_PIN", challengePINStdin),
 				})
 			})
 		},
@@ -312,7 +310,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 					Path:          importPath,
 					PinPolicy:     pinPolicy,
 					TouchPolicy:   touchPolicy,
-					ManagementKey: secretRequest("management key", "Enter management key: ", importMGMEnv, "PIV_MANAGEMENT_KEY", importMGMStdin),
+					ManagementKey: c.secretRequest("management key", "Enter management key: ", importMGMEnv, "PIV_MANAGEMENT_KEY", importMGMStdin),
 					DryRun:        importDryRun,
 				})
 			})
