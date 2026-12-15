@@ -1,0 +1,233 @@
+// Package profile defines materialized card profiles and their synthetic fixtures.
+package profile
+
+import (
+	"bytes"
+	"maps"
+)
+
+const (
+	FusionDriver  = "safenet-fusion@1"
+	YubiKeyDriver = "yubikey@1"
+
+	PIV    = "piv"
+	Admin  = "admin"
+	Vendor = "vendor"
+	OTP    = "otp"
+
+	PIVData         = "piv.data"
+	SafeNetMetadata = "safenet.metadata"
+
+	PIV53          = "piv-53"
+	Raw            = "raw"
+	Computed       = "computed"
+	CertificateDER = "certificate-der"
+	Absent         = "absent"
+	Malformed      = "malformed"
+
+	MaxSnapshotBytes = 1 << 20
+)
+
+type Source struct {
+	Kind string
+	Ref  string
+}
+
+type Version [3]byte
+
+type RetryLimits struct {
+	Min       int
+	Max       int
+	Default   int
+	BlockedSW uint16
+	Source    Source
+}
+
+type Applet struct {
+	Name          string
+	AID           []byte
+	Channel       uint8
+	Initial       bool
+	AcceptEmpty   bool
+	PartialLength int
+	ResetAuth     bool
+	FCI           []byte
+	Source        Source
+}
+
+// Address preserves the original byte lengths through uppercase hex identifiers.
+type Address struct {
+	AID       string
+	Namespace string
+	Selector  string
+}
+
+type Binding struct {
+	Address    Address
+	Cell       string
+	Kind       string
+	Property   string
+	AbsentSW   uint16
+	WriteMGM   bool
+	ClearEmpty bool
+	Source     Source
+}
+
+type CellRule struct {
+	Format  string
+	WrapDER bool
+	MaxSize int
+}
+
+type AbsenceRule struct {
+	AID         string
+	Namespace   string
+	Prefix      string
+	SelectorLen int
+	SW          uint16
+	Source      Source
+}
+
+// Profile is the resolved definition saved with each card.
+type Profile struct {
+	ID                   string
+	Driver               string
+	ReaderName           string
+	AdapterKey           string
+	ATR                  []byte
+	Firmware             *Version
+	PIVVersion           *Version
+	Extended             bool
+	MaxCommand           int
+	MaxResponse          int
+	Le                   string
+	PUTDataChaining      bool
+	SelectMissingSW      uint16
+	UnselectedAdminSW    uint16
+	ManagementRejectedSW uint16
+	YubiKeyMetadataSW    uint16
+	YubiKeySerialSW      uint16
+	YubiKeyPUKStatusSW   uint16
+	OTPSerial            bool
+	Applets              []Applet
+	Cells                map[string]CellRule
+	Bindings             []Binding
+	Absence              []AbsenceRule
+	PIN                  RetryLimits
+	PUK                  RetryLimits
+	MGM                  RetryLimits
+	Source               Source
+}
+
+func (p Profile) Clone() Profile {
+	p.ATR = bytes.Clone(p.ATR)
+	if p.Firmware != nil {
+		v := *p.Firmware
+		p.Firmware = &v
+	}
+	if p.PIVVersion != nil {
+		v := *p.PIVVersion
+		p.PIVVersion = &v
+	}
+	p.Applets = append([]Applet(nil), p.Applets...)
+	for i := range p.Applets {
+		p.Applets[i].AID = bytes.Clone(p.Applets[i].AID)
+		p.Applets[i].FCI = bytes.Clone(p.Applets[i].FCI)
+	}
+	p.Cells = maps.Clone(p.Cells)
+	p.Bindings = append([]Binding(nil), p.Bindings...)
+	p.Absence = append([]AbsenceRule(nil), p.Absence...)
+	return p
+}
+
+func (p Profile) Applet(name string) (Applet, bool) {
+	for _, applet := range p.Applets {
+		if applet.Name == name {
+			return applet, true
+		}
+	}
+	return Applet{}, false
+}
+
+func (p Profile) Binding(address Address) (Binding, bool) {
+	for _, binding := range p.Bindings {
+		if binding.Address == address {
+			return binding, true
+		}
+	}
+	return Binding{}, false
+}
+
+type Cell struct {
+	Present   bool
+	Data      []byte
+	Malformed bool
+}
+
+type Slot struct {
+	PrivateKey string
+}
+
+type Retry struct {
+	Value   []byte
+	Max     int
+	Left    int
+	Blocked bool
+}
+
+type State struct {
+	Cells map[string]Cell
+	Slots map[byte]Slot
+	PIN   Retry
+	PUK   Retry
+	MGM   Retry
+}
+
+func (s State) Clone() State {
+	s.Cells = maps.Clone(s.Cells)
+	for key, cell := range s.Cells {
+		cell.Data = bytes.Clone(cell.Data)
+		s.Cells[key] = cell
+	}
+	s.Slots = maps.Clone(s.Slots)
+	s.PIN.Value = bytes.Clone(s.PIN.Value)
+	s.PUK.Value = bytes.Clone(s.PUK.Value)
+	s.MGM.Value = bytes.Clone(s.MGM.Value)
+	return s
+}
+
+// Spec is an image composed from named cells and optional initial retry overrides.
+type Spec struct {
+	ID        string
+	ProfileID string
+	Cells     map[string]CellSpec
+	Retries   RetrySpec
+}
+
+// CellSpec supplies either an artifact reference or bytes in the named format.
+// An omitted cell and the Absent format both initialize an absent value.
+type CellSpec struct {
+	ArtifactID string
+	Format     string
+	Data       []byte
+}
+
+// RetrySpec overrides the profile's default counters. A nil field keeps the default.
+type RetrySpec struct {
+	PIN *RetryInit
+	PUK *RetryInit
+	MGM *RetryInit
+}
+
+// RetryInit records the configured limit and the initial number of attempts left.
+type RetryInit struct {
+	Max  int
+	Left int
+}
+
+type Artifact struct {
+	ID     string
+	Format string
+	Data   []byte
+	Source Source
+}

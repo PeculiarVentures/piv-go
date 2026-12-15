@@ -148,7 +148,6 @@ func isCHUIDNotFound(adapter adapters.Adapter, err error) bool {
 }
 
 func formatSerial(adapter adapters.Adapter, serial []byte) string {
-	serial = bytes.Trim(serial, "\x00")
 	if adapter != nil && strings.EqualFold(adapter.Name(), "yubikey") {
 		return new(big.Int).SetBytes(serial).String()
 	}

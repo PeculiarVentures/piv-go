@@ -30,7 +30,7 @@ func (c *cli) newPINCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				return c.mutations.PINVerify(ctx, app.PINVerifyRequest{Global: global, PIN: secretRequest("PIN", "Enter PIN: ", verifyPINEnv, "PIV_PIN", verifyPINStdin)})
+				return c.mutations.PINVerify(ctx, app.PINVerifyRequest{Global: global, PIN: c.secretRequest("PIN", "Enter PIN: ", verifyPINEnv, "PIV_PIN", verifyPINStdin)})
 			})
 		},
 	}
@@ -49,8 +49,8 @@ func (c *cli) newPINCommand() *cobra.Command {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				return c.mutations.PINChange(ctx, app.PINChangeRequest{
 					Global: global,
-					OldPIN: secretRequest("current PIN", "Enter current PIN: ", oldPINEnv, "PIV_PIN", oldPINStdin),
-					NewPIN: secretRequest("new PIN", "Enter new PIN: ", newPINEnv, "PIV_NEW_PIN", newPINStdin),
+					OldPIN: c.secretRequest("current PIN", "Enter current PIN: ", oldPINEnv, "PIV_PIN", oldPINStdin),
+					NewPIN: c.secretRequest("new PIN", "Enter new PIN: ", newPINEnv, "PIV_NEW_PIN", newPINStdin),
 				})
 			})
 		},
@@ -72,8 +72,8 @@ func (c *cli) newPINCommand() *cobra.Command {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				return c.mutations.PINUnblock(ctx, app.PINUnblockRequest{
 					Global: global,
-					PUK:    secretRequest("PUK", "Enter PUK: ", unblockPUKEnv, "PIV_PUK", unblockPUKStdin),
-					NewPIN: secretRequest("new PIN", "Enter new PIN: ", unblockNewPINEnv, "PIV_NEW_PIN", unblockNewPINStdin),
+					PUK:    c.secretRequest("PUK", "Enter PUK: ", unblockPUKEnv, "PIV_PUK", unblockPUKStdin),
+					NewPIN: c.secretRequest("new PIN", "Enter new PIN: ", unblockNewPINEnv, "PIV_NEW_PIN", unblockNewPINStdin),
 				})
 			})
 		},
@@ -111,8 +111,8 @@ func (c *cli) newPUKCommand() *cobra.Command {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				return c.mutations.PUKChange(ctx, app.PUKChangeRequest{
 					Global: global,
-					OldPUK: secretRequest("current PUK", "Enter current PUK: ", oldPUKEnv, "PIV_PUK", oldPUKStdin),
-					NewPUK: secretRequest("new PUK", "Enter new PUK: ", newPUKEnv, "PIV_NEW_PUK", newPUKStdin),
+					OldPUK: c.secretRequest("current PUK", "Enter current PUK: ", oldPUKEnv, "PIV_PUK", oldPUKStdin),
+					NewPUK: c.secretRequest("new PUK", "Enter new PUK: ", newPUKEnv, "PIV_NEW_PUK", newPUKStdin),
 				})
 			})
 		},
@@ -142,7 +142,7 @@ func (c *cli) newManagementCommand() *cobra.Command {
 				}
 				return c.mutations.MGMVerify(ctx, app.MGMVerifyRequest{
 					Global:        global,
-					Key:           secretRequest("management key", "Enter management key: ", verifyEnv, "PIV_MANAGEMENT_KEY", verifyStdin),
+					Key:           c.secretRequest("management key", "Enter management key: ", verifyEnv, "PIV_MANAGEMENT_KEY", verifyStdin),
 					Algorithm:     algorithm,
 					AlgorithmName: algorithmName,
 				})
@@ -178,8 +178,8 @@ func (c *cli) newManagementCommand() *cobra.Command {
 				}
 				return c.mutations.MGMRotate(ctx, app.MGMRotateRequest{
 					Global:           global,
-					CurrentKey:       secretRequest("current management key", "Enter current management key: ", rotateCurrentEnv, "PIV_MANAGEMENT_KEY", rotateCurrentStdin),
-					NewKey:           secretRequest("new management key", "Enter new management key: ", rotateNewEnv, "PIV_NEW_MANAGEMENT_KEY", rotateNewStdin),
+					CurrentKey:       c.secretRequest("current management key", "Enter current management key: ", rotateCurrentEnv, "PIV_MANAGEMENT_KEY", rotateCurrentStdin),
+					NewKey:           c.secretRequest("new management key", "Enter new management key: ", rotateNewEnv, "PIV_NEW_MANAGEMENT_KEY", rotateNewStdin),
 					Algorithm:        algorithm,
 					AlgorithmName:    algorithmName,
 					NewAlgorithm:     newAlgorithm,
@@ -231,7 +231,7 @@ func (c *cli) newSetupCommand() *cobra.Command {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				return c.mutations.SetupInit(ctx, app.SetupInitRequest{
 					Global:        global,
-					ManagementKey: secretRequest("management key", "Enter management key: ", initMGMEnv, "PIV_MANAGEMENT_KEY", initMGMStdin),
+					ManagementKey: c.secretRequest("management key", "Enter management key: ", initMGMEnv, "PIV_MANAGEMENT_KEY", initMGMStdin),
 					Yes:           initYes,
 					DryRun:        initDryRun,
 				})
@@ -257,8 +257,8 @@ func (c *cli) newSetupCommand() *cobra.Command {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
 				return c.mutations.SetupReset(ctx, app.SetupResetRequest{
 					Global:        global,
-					ManagementKey: secretRequest("management key", "Enter management key: ", resetMGMEnv, "PIV_MANAGEMENT_KEY", resetMGMStdin),
-					PUK:           secretRequest("PUK", "Enter PUK: ", resetPUKEnv, "PIV_PUK", resetPUKStdin),
+					ManagementKey: c.secretRequest("management key", "Enter management key: ", resetMGMEnv, "PIV_MANAGEMENT_KEY", resetMGMStdin),
+					PUK:           c.secretRequest("PUK", "Enter PUK: ", resetPUKEnv, "PIV_PUK", resetPUKStdin),
 					Yes:           resetYes,
 					DryRun:        resetDryRun,
 				})
@@ -288,7 +288,7 @@ func (c *cli) newSetupCommand() *cobra.Command {
 				}
 				return c.mutations.SetupResetSlot(ctx, app.SetupResetSlotRequest{
 					Global:        global,
-					ManagementKey: secretRequest("management key", "Enter management key: ", resetSlotMGMEnv, "PIV_MANAGEMENT_KEY", resetSlotMGMStdin),
+					ManagementKey: c.secretRequest("management key", "Enter management key: ", resetSlotMGMEnv, "PIV_MANAGEMENT_KEY", resetSlotMGMStdin),
 					Slot:          slot,
 					Yes:           resetSlotYes,
 					DryRun:        resetSlotDryRun,

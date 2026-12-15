@@ -57,6 +57,17 @@ jobs:
         if: runner.os == 'Linux' && matrix.primary
         run: go test -race ./...
 
+      - name: Check offline emulator packages without cgo
+        if: matrix.primary
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test ./emulator/... ./internal/cli/simcmd
+          imports=$(go list -deps ./emulator/... ./internal/cli/simcmd)
+          if printf '%s\n' "$imports" | grep -E '/(pcsc|scard|adapters)(/|$)'; then
+            exit 1
+          fi
+
       - name: Vet
         if: runner.os == 'Linux' && matrix.primary
         run: go vet ./...

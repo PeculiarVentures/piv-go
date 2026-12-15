@@ -53,6 +53,16 @@ func (s *ConfigStore) Path() string {
 
 // Load reads the config file. A missing file returns an empty config.
 func (s *ConfigStore) Load() (Config, error) {
+	return s.load(false)
+}
+
+// LoadForVirtualCard loads shared formatting and timeout preferences without
+// applying or validating the physical target and trace settings.
+func (s *ConfigStore) LoadForVirtualCard() (Config, error) {
+	return s.load(true)
+}
+
+func (s *ConfigStore) load(virtual bool) (Config, error) {
 	if s == nil {
 		return Config{}, InternalError("configuration store is not initialized", "retry the command", nil)
 	}
@@ -66,6 +76,9 @@ func (s *ConfigStore) Load() (Config, error) {
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return Config{}, IOError(fmt.Sprintf("unable to parse %s", s.path), "fix the YAML syntax or remove the invalid config file", err)
+	}
+	if virtual {
+		cfg.DefaultReader, cfg.Adapter, cfg.Trace = "", "", ""
 	}
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, err

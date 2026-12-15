@@ -33,15 +33,21 @@ func main() {
 // Errors already rendered by c.execute pass through untouched, and a
 // *CLIError that escapes RunE keeps the existing defense-in-depth mapping.
 func runCLI(cli *cli, args []string) error {
+	cli.simRequested = simulationMentioned(args)
 	root := cli.rootCommand()
 	root.SetArgs(args)
-	err := root.Execute()
+	command, err := root.ExecuteC()
 	if err == nil {
 		return nil
 	}
 	var exitErr *app.ExitError
 	if errors.As(err, &exitErr) {
 		return err
+	}
+	if command != nil && command.Parent() != nil && command.Parent().Name() == "sim" {
+		if mapped := simulatedManagementError(err); mapped != nil {
+			err = mapped
+		}
 	}
 	var cliErr *app.CLIError
 	if errors.As(err, &cliErr) {
@@ -60,6 +66,19 @@ func runCLI(cli *cli, args []string) error {
 	usage := app.UsageError(err.Error(), "run with --help to inspect command usage")
 	_ = cli.formatter.WriteError(cli.stdout, cli.stderr, usage, wantsJSON(cli, args))
 	return &app.ExitError{Code: 1}
+}
+
+func simulationMentioned(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--sim-store" || name == "--sim-id" {
+			return true
+		}
+	}
+	return false
 }
 
 // wantsJSON reports whether error output must use the JSON envelope. The
