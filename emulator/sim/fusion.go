@@ -26,10 +26,6 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 	}
 
 	switch {
-	case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x81:
-		return changeReference(p.PUK, &state.PUK, cmd), nil
-	case cmd.INS == 0x2c && cmd.P1 == 0x00 && cmd.P2 == 0x80:
-		return fusionResetRetry(p, state, session, cmd), nil
 	case cmd.INS == 0x87 && cmd.P1 == 0x08 && cmd.P2 == 0x9b:
 		return fusionAuthenticate(p, &state.MGM, session, challenge, cmd)
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
@@ -65,22 +61,6 @@ func fusionMetadata(p profile.Profile, state *profile.State, session *cardSessio
 	}
 	data := []byte{0x9a, 0x01, byte(retry.Max), 0x9b, 0x01, byte(retry.Left)}
 	return modelResponse{Data: data, SW: swOK, Selector: binding.Address.Selector}, nil
-}
-
-func fusionResetRetry(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) modelResponse {
-	puk, nextPIN, status := referencePair(cmd)
-	if status != swOK {
-		return responseStatus(status)
-	}
-	status = checkReference(p.PUK, &state.PUK, puk)
-	if status == swOK {
-		state.PIN.Value = bytes.Clone(nextPIN)
-		state.PIN.Left = state.PIN.Max
-		state.PIN.Blocked = false
-	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected {
-		session.pin = false
-	}
-	return responseStatus(status)
 }
 
 func fusionAuthStep(data []byte) byte {

@@ -54,11 +54,15 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 		case cmd.INS == 0xcb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
 			return readPublicData(p, state, cmd)
 		case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
-			return verifyPIN(p.PIN, &state.PIN, session, cmd), nil
+			return verifyPIN(p.PIN, &state.PIN, session, cmd, p.PINStatusAlwaysCounter), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			response := changeReference(p.PIN, &state.PIN, cmd)
-			session.updatePIN(response.SW)
+			session.updatePIN(p.PIN, response.SW)
 			return response, nil
+		case p.PUK.Max != 0 && cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x81:
+			return changeReference(p.PUK, &state.PUK, cmd), nil
+		case p.PUK.Max != 0 && cmd.INS == 0x2c && cmd.P1 == 0x00 && cmd.P2 == 0x80:
+			return resetRetry(p, state, session, cmd), nil
 		}
 	}
 
@@ -134,7 +138,7 @@ func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (
 	return modelResponse{}, ErrUnmodeled
 }
 
-func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
+func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command, alwaysCounter bool) modelResponse {
 	if cmd.HasLe || len(cmd.Data) != 0 && len(cmd.Data) != 8 {
 		// The profiles assume a malformed presentation with 6700 clears
 		// session authorization without spending an attempt.
@@ -147,7 +151,7 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 		switch {
 		case retry.Blocked:
 			return responseStatus(limits.BlockedSW)
-		case session.pin:
+		case session.pin && !alwaysCounter:
 			return responseStatus(swOK)
 		default:
 			return responseStatus(retrySW(retry.Left))
@@ -158,14 +162,14 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 		return responseStatus(swWrongData)
 	}
 	status := checkReference(limits, retry, value)
-	session.updatePIN(status)
+	session.updatePIN(limits, status)
 	return responseStatus(status)
 }
 
-func (s *cardSession) updatePIN(status uint16) {
+func (s *cardSession) updatePIN(limits profile.RetryLimits, status uint16) {
 	if status == swOK {
 		s.pin = true
-	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected {
+	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected || (limits.BlockOnLastFailure && status == limits.BlockedSW) {
 		s.pin = false
 	}
 }
@@ -178,6 +182,23 @@ func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.
 	status = checkReference(limits, retry, current)
 	if status == swOK {
 		retry.Value = bytes.Clone(next)
+	}
+	return responseStatus(status)
+}
+
+func resetRetry(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) modelResponse {
+	puk, nextPIN, status := referencePair(cmd)
+	if status != swOK {
+		return responseStatus(status)
+	}
+	wasBlocked := state.PUK.Blocked
+	status = checkReference(p.PUK, &state.PUK, puk)
+	if status == swOK {
+		state.PIN.Value = bytes.Clone(nextPIN)
+		state.PIN.Left = state.PIN.Max
+		state.PIN.Blocked = false
+	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected || (!wasBlocked && state.PUK.Blocked) {
+		session.pin = false
 	}
 	return responseStatus(status)
 }
@@ -210,6 +231,9 @@ func checkReference(limits profile.RetryLimits, retry *profile.Retry, value []by
 		return swOK
 	}
 	useAttempt(retry)
+	if retry.Blocked && limits.BlockOnLastFailure {
+		return limits.BlockedSW
+	}
 	return retrySW(retry.Left)
 }
 

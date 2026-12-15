@@ -50,7 +50,7 @@ protected by local filesystem permissions.
 ```sh
 piv sim profiles
 piv sim create --store "$LAB" --id fusion-a --image fusion-public@1
-piv sim create --store "$LAB" --id neo-b --image neo-public@1 --factory
+piv sim create --store "$LAB" --id neo-b --image neo-public@2 --factory
 piv sim list --store "$LAB"
 piv --sim-store "$LAB" --sim-id fusion-a devices
 piv --sim-store "$LAB" --sim-id fusion-a pin status
@@ -78,6 +78,17 @@ by passing `--confirm-id`.
 If a save has an unknown outcome, the command reports `partial-failure`
 (exit code 7). Check `piv sim list` and the saved revision in `piv sim inspect`
 before repeating the operation.
+
+To test a qualified YubiKey 4 credential refusal, create a card from
+`yubikey4-public@2` and supply an incorrect synthetic current PIN when prompted.
+Read the remaining attempts after the command and restore the image between
+test runs as needed.
+
+```sh
+piv sim create --store "$LAB" --id yk4 --image yubikey4-public@2 --factory
+piv --sim-store "$LAB" --sim-id yk4 pin change
+piv --sim-store "$LAB" --sim-id yk4 pin status
+```
 
 The profiles cover public objects and credential workflows. Firmware-specific
 details apply to the modeled scenarios. Virtual cards do not provide signing,
