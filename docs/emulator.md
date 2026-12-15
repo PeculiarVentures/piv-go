@@ -83,7 +83,8 @@ encrypted and it makes no guarantee about sudden power loss.
 Use the `@2` images for new comparisons with these physical models. The
 original `@1` images and saved instances retain their original APDU behavior.
 To switch an existing lab to the new profile, create another instance from
-the `@2` image with a new ID.
+the `@2` image with a new ID. Open these snapshots with a build that supports
+`@2`. An older build may report a valid `@2` snapshot as corrupt.
 
 ### Hardware-qualified YubiKey profiles
 
@@ -94,9 +95,10 @@ verification or change. The `@2` profiles return the same counter, so the
 SDK reports `Verified=false`. The empty probe does not establish signing
 authorization. PUK counters remain unknown to the SDK on both models.
 
-Both cards returned `63C2 → 63C1 → 6983` on successive wrong attempts
-during PIN verification, PIN change, PUK change, and PIN unblock. NEO also
-accepted a valid PUK change and a PIN unblock with the new PUK.
+Both cards returned `63C2 → 63C1 → 6983` on successive attempts with
+well-formed wrong PIN or PUK values during PIN verification, PIN change, PUK
+change, and PIN unblock. NEO also accepted a valid PUK change and a PIN
+unblock with the new PUK.
 
 Both cards returned `6D00` on PIV GET SERIAL and OCC GET METADATA. For the
 serial, the adapter selects OTP, reads a four-byte number, and reselects PIV.
@@ -124,17 +126,17 @@ attempt. Inspect retry counters before making another attempt. The passive
 PUK probe reports unknown even though a simulator instance tracks the PUK
 counter internally. See the [hardware qualification](releases/v0.9.0.md#qualification).
 
-The YubiKey 4 also exercises the qualified `ReadDeviceInfo` round trip through
-the Management applet. The single modeled READ CONFIG page carries the same
-synthetic serial as OTP and the one-byte `3F` USB masks observed on the
-`@2` reference card. The version is available from the Management SELECT
-banner, and the PIV applet version comes from PIV GET VERSION. The sample
-contains no form-factor or FIPS masks. Reselecting PIV clears the session's
-authorization. See the [device information qualification](architecture.md#device-information-qualification).
+Both YubiKey 4 profiles exercise the qualified `ReadDeviceInfo` round trip
+through the Management applet. In `@2`, READ CONFIG carries the same synthetic
+serial as OTP and the one-byte `3F` USB masks observed on the physical card.
+The firmware version comes from the Management SELECT banner and the PIV
+applet version comes from PIV GET VERSION. The sample contains no form-factor
+or FIPS masks. Reselecting PIV clears the session's authorization. See the
+[device information qualification](architecture.md#device-information-qualification).
 
 ### Modeled APDUs
 
-| Exchange | Fusion and split SafeNet | NEO | YubiKey 4.2.8 |
+| Exchange | Fusion and split SafeNet | NEO `@2` | YubiKey 4.2.8 `@2` |
 | --- | --- | --- | --- |
 | SELECT (`A4`) | PIV; admin on channel 1; vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
 | GET DATA (`CB`) | Bound public objects and mirrors, CHUID, label and admin metadata | Bound public objects and CHUID | Bound public objects and CHUID |
@@ -147,6 +149,10 @@ authorization. See the [device information qualification](architecture.md#device
 | PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
+Use `piv sim restore` to restore a virtual card's initial objects and
+credentials. PIV RESET (`FB`) and the YubiKey adapter's all-`FF` blocking
+presentations require a physical card. See [Work with a virtual card](CLI.md#work-with-a-virtual-card).
+
 The built-in profiles record the source of each modeled behavior. Status and
 counter details outside the documented device observations are assumptions for
 the named profile. This includes paired retired certificate views on Fusion.
@@ -156,12 +162,15 @@ The split profile models the same response. Other selectors require explicit
 profile coverage, so an unrecognized selector in the standard PIV tag range
 still returns a simulator error. [Fusion observation](safenet-fusion.md#empty-public-objects-during-reset).
 
-The PIN session follows the status of the command. A successful VERIFY or
-CHANGE PIN establishes authorization, and `63Cx` clears it. A successful
-RESET RETRY preserves the previous authorization, and `63Cx` clears it while
-spending a PUK attempt. A `6A80` format rejection preserves both authorization
-and retry counts. The modeled profiles assume that a data-carrying VERIFY
-rejected with `6700` clears authorization without spending an attempt.
+In the simulator, VERIFY with a valid PIN and successful CHANGE PIN
+establish authorization. A rejected PIN presentation clears it when the
+response is `63Cx` or when it exhausts retries with `6983`. Empty VERIFY
+leaves authorization and retry counts intact. A successful RESET RETRY
+preserves the previous authorization. A rejected RESET RETRY clears it
+when the command spends a PUK attempt. A `6A80` format
+rejection preserves both authorization and retry counts. The modeled
+profiles assume that a data-carrying VERIFY rejected with `6700` clears
+authorization without spending an attempt.
 Chained PUT DATA accepts both the standard final APDU with no `Le` and the
 form emitted by the PIV client with `Le`. [NIST SP 800-73-5 Part 2, §§3.2–3.3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf#page=23).
 
