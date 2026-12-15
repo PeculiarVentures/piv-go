@@ -141,7 +141,11 @@ func safeNetProfile(split bool) Profile {
 		Binding{Address: Address{hexBytes(adminAID), SafeNetMetadata, "FF8181"}, Kind: Computed, Property: "puk", Source: hardware(fusionDoc)},
 		Binding{Address: Address{hexBytes(adminAID), SafeNetMetadata, "FF840B"}, Kind: Computed, Property: "mgm", Source: hardware(fusionDoc)},
 	)
-	p.Absence = []AbsenceRule{{hexBytes(pivAID), PIVData, "5FC1", 3, 0x6a82, assumed(specRef)}}
+	cccSource := hardware(fusionDoc + "#empty-public-objects-during-reset")
+	if split {
+		cccSource = p.Source
+	}
+	p.Absence = []AbsenceRule{{hexBytes(pivAID), PIVData, "5FC107", 3, 0x6a80, cccSource}}
 	return p
 }
 
@@ -167,7 +171,6 @@ func neoProfile() Profile {
 		p.addCell(fmt.Sprintf("slot%02x-cert", slot.slot), slot.cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, false, assumed(neoDoc))
 		p.addCell(fmt.Sprintf("slot%02x-key", slot.slot), fmt.Sprintf("5FFF%02X", slot.slot), CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, false, assumed(neoDoc))
 	}
-	p.Absence = []AbsenceRule{{hexBytes(pivAID), PIVData, "5FC1", 3, 0x6a82, assumed(specRef)}}
 	return p
 }
 

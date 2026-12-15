@@ -222,7 +222,50 @@ func (d *Dir) lock(ctx context.Context, id string) (*dirLease, error) {
 		_ = lease.Close()
 		return nil, err
 	}
+	d.removeAbandonedSnapshots(id)
 	return lease, nil
+}
+
+// A publisher holds the same instance lock throughout its temporary file's
+// lifetime. Once this lease is acquired, matching files are abandoned.
+func (d *Dir) removeAbandonedSnapshots(id string) {
+	directory, err := d.root.Open(".")
+	if err != nil {
+		return
+	}
+	defer directory.Close()
+	prefix := "." + id + "."
+	for {
+		entries, readErr := directory.ReadDir(128)
+		for _, entry := range entries {
+			name := entry.Name()
+			part, hasPrefix := strings.CutPrefix(name, prefix)
+			token, hasSuffix := strings.CutSuffix(part, ".tmp")
+			if !hasPrefix || !hasSuffix || !snapshotToken(token) {
+				continue
+			}
+			if _, err := d.statFile(name); err == nil {
+				_ = d.root.Remove(name)
+			}
+		}
+		if readErr != nil {
+			return
+		}
+	}
+}
+
+func snapshotToken(token string) bool {
+	// rand.Text uses at least 26 characters from the base32 alphabet.
+	if len(token) < 26 {
+		return false
+	}
+	for i := range len(token) {
+		ch := token[i]
+		if (ch < 'A' || ch > 'Z') && (ch < '2' || ch > '7') {
+			return false
+		}
+	}
+	return true
 }
 
 // Create publishes a revision-one snapshot and returns its exclusive lease.

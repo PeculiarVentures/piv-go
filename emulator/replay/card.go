@@ -43,7 +43,7 @@ func (c *Card) Transmit(request []byte) ([]byte, error) {
 	r := c.cursor
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.closed {
+	if c.closed || r.active != c {
 		return nil, errors.Join(iso7816.ErrNotTransmitted, ErrClosed)
 	}
 	step, err := r.expect(exchange)
@@ -82,7 +82,7 @@ func (c *Card) transaction(kind stepKind) error {
 	r := c.cursor
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.closed {
+	if c.closed || r.active != c {
 		return ErrClosed
 	}
 	if !r.script.hasTransactions {

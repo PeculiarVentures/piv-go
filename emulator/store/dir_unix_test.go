@@ -96,18 +96,59 @@ func TestDirLockAndCrashRecovery(t *testing.T) {
 			if !slices.Equal(ids, []string{"different", "target"}) {
 				t.Fatalf("List during publication = %v", ids)
 			}
+			if tc.stage == "before-rename" {
+				matches, err := filepath.Glob(filepath.Join(root, ".target.*.tmp"))
+				checkError(t, err, nil)
+				if len(matches) != 1 {
+					t.Fatalf("active publisher's temporary snapshots = %q, want one", matches)
+				}
+			}
 			stop()
 
 			reopened, err := other.Open(ctx, "target")
 			checkError(t, err, nil)
 			checkLoad(t, reopened, tc.wantRevision, tc.wantState)
 			checkError(t, reopened.Close(), nil)
+			matches, err := filepath.Glob(filepath.Join(root, ".target.*.tmp"))
+			checkError(t, err, nil)
+			if len(matches) != 0 {
+				t.Fatalf("abandoned temporary snapshots after reopen = %q", matches)
+			}
 			ids, err = first.List(ctx)
 			checkError(t, err, nil)
 			if !slices.Equal(ids, []string{"different", "target"}) {
 				t.Fatalf("List after interruption = %v", ids)
 			}
 		})
+	}
+}
+
+func TestDirCleanupTouchesOnlyOwnedSnapshotTempsForTheLeasedID(t *testing.T) {
+	const suffix = ".AAAAAAAAAAAAAAAAAAAAAAAAAA.tmp"
+	root := filepath.Join(t.TempDir(), "lab")
+	d := openTestDir(t, root)
+	lease := create(t, d, "target", []byte("active"))
+	checkError(t, lease.Close(), nil)
+	const stale = ".target" + suffix
+	for _, file := range []string{stale, ".target-other" + suffix, ".target.other.tmp", ".target.AAAAAAAAAAAAAAAAAAAAAAAAAB.tmp"} {
+		checkError(t, os.WriteFile(filepath.Join(root, file), []byte("temp"), 0600), nil)
+	}
+	linkName := ".target.BAAAAAAAAAAAAAAAAAAAAAAAAA.tmp"
+	checkError(t, os.Symlink("target.json", filepath.Join(root, linkName)), nil)
+	foreignMode := ".target.CAAAAAAAAAAAAAAAAAAAAAAAAA.tmp"
+	checkError(t, os.WriteFile(filepath.Join(root, foreignMode), []byte("temp"), 0644), nil)
+	checkError(t, os.Chmod(filepath.Join(root, foreignMode), 0644), nil)
+	lease, err := d.Open(context.Background(), "target")
+	checkError(t, err, nil)
+	checkError(t, lease.Close(), nil)
+	for _, file := range []string{stale, ".target.AAAAAAAAAAAAAAAAAAAAAAAAAB.tmp"} {
+		if _, err := os.Lstat(filepath.Join(root, file)); !os.IsNotExist(err) {
+			t.Fatalf("abandoned snapshot %q remained: %v", file, err)
+		}
+	}
+	for _, file := range []string{".target-other" + suffix, ".target.other.tmp", "target.lock", "target.json", linkName, foreignMode} {
+		_, err := os.Lstat(filepath.Join(root, file))
+		checkError(t, err, nil)
 	}
 }
 

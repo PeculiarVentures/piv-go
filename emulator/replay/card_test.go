@@ -182,6 +182,45 @@ func TestReplayLifecycle(t *testing.T) {
 	}
 }
 
+func TestCopiedReplayHandleCannotAdvanceCursor(t *testing.T) {
+	const trace = "begin\nAPDU -> 00 84 00 00\nAPDU <- 90 00\nend\nreconnect\n" +
+		"APDU -> 00 84 00 00\nAPDU <- 90 00"
+	card := replay.New(parse(t, trace))
+	copied := *card
+	request := frame(t, "00 84 00 00")
+	assertClosed := func() {
+		t.Helper()
+		if response, err := copied.Transmit(request); response != nil || !errors.Is(err, replay.ErrClosed) || !errors.Is(err, iso7816.ErrNotTransmitted) {
+			t.Fatalf("copied Transmit = %X, %v", response, err)
+		}
+		if err := copied.Begin(); !errors.Is(err, replay.ErrClosed) {
+			t.Fatalf("copied Begin = %v", err)
+		}
+		if err := copied.End(); !errors.Is(err, replay.ErrClosed) {
+			t.Fatalf("copied End = %v", err)
+		}
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertClosed()
+	check(card.Begin())
+	_, err := card.Transmit(request)
+	check(err)
+	check(card.End())
+	check(card.Close())
+	assertClosed()
+	next, err := card.Reconnect()
+	check(err)
+	assertClosed()
+	_, err = next.Transmit(request)
+	check(err)
+	check(card.Verify())
+}
+
 func TestReplayMasksDiagnostics(t *testing.T) {
 	response := "52 65 70 6c 61 79 53 57"
 	request := "00 20 00 80 06 61 62 63 64 65 66"

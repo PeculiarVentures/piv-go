@@ -174,7 +174,10 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	}
 
 	before := d.snapshot.Current
-	next := before.Clone()
+	// Counters are values. Model handlers replace credential byte slices
+	// and copy the cell map before replacing an object, so reads can share
+	// the persisted state without changing it or copying its payloads.
+	next := before
 	session := d.session
 	challenge := slices.Clone(c.challenge)
 	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd)

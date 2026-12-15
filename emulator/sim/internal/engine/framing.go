@@ -54,7 +54,7 @@ func (f *Framing) Prepare(cmd apdu.Command, allowChain bool, maxCommand, maxResp
 	}
 	if f.chain != nil {
 		chain := f.chain
-		if len(cmd.Data) == 0 || !cmd.Chain && !cmd.HasLe || len(chain.Data) > maxCommand-len(cmd.Data) {
+		if len(cmd.Data) == 0 || len(chain.Data) > maxCommand-len(cmd.Data) {
 			f.chain = nil
 			return cmd, nil, ErrFraming
 		}

@@ -75,6 +75,10 @@ the command's `--*-stdin` flags for credentials. Raw APDU commands and tracing
 are disabled. Confirm a restore or deletion by typing the virtual card ID or
 by passing `--confirm-id`.
 
+If a save has an unknown outcome, the command reports `partial-failure`
+(exit code 7). Check `piv sim list` and the saved revision in `piv sim inspect`
+before repeating the operation.
+
 The profiles cover public objects and credential workflows. Firmware-specific
 details apply to the modeled scenarios. Virtual cards do not provide signing,
 key generation, attestation, or Secure Messaging in this release.

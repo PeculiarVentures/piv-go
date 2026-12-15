@@ -36,13 +36,18 @@ func runCLI(cli *cli, args []string) error {
 	cli.simRequested = simulationMentioned(args)
 	root := cli.rootCommand()
 	root.SetArgs(args)
-	err := root.Execute()
+	command, err := root.ExecuteC()
 	if err == nil {
 		return nil
 	}
 	var exitErr *app.ExitError
 	if errors.As(err, &exitErr) {
 		return err
+	}
+	if command != nil && command.Parent() != nil && command.Parent().Name() == "sim" {
+		if mapped := simulatedManagementError(err); mapped != nil {
+			err = mapped
+		}
 	}
 	var cliErr *app.CLIError
 	if errors.As(err, &cliErr) {

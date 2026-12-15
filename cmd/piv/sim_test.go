@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
 )
 
@@ -22,6 +23,84 @@ type forbiddenPhysicalFactory struct{ calls atomic.Int32 }
 func (f *forbiddenPhysicalFactory) NewContext() (app.CardContext, error) {
 	f.calls.Add(1)
 	return nil, errors.New("physical context called")
+}
+
+func TestVirtualCardStoreErrorContract(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "lab")
+	dir, err := store.OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	lease, _, err := dir.Create(t.Context(), "held", []byte("test snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Close() })
+	if err := os.WriteFile(filepath.Join(root, "corrupt.json"), []byte("{invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	physical := &forbiddenPhysicalFactory{}
+	targets := app.NewTargetResolver(physical, nil, nil, nil)
+	for _, tc := range []struct {
+		name string
+		args []string
+		code string
+		exit int
+	}{
+		{"missing", []string{"sim", "inspect", "--store", root, "--id", "missing"}, "not-found", 5},
+		{"held", []string{"sim", "inspect", "--store", root, "--id", "held"}, "operation-refused", 6},
+		{"corrupt", []string{"sim", "inspect", "--store", root, "--id", "corrupt"}, "io-error", 8},
+		{"store-path", []string{"sim", "list", "--store", filepath.Join(root, "corrupt.json", "lab")}, "io-error", 8},
+		{"invalid-id", []string{"sim", "inspect", "--store", root, "--id", "../invalid"}, "usage-error", 1},
+		{"missing-flag", []string{"sim", "inspect", "--store", root}, "usage-error", 1},
+		{"selected-held", []string{"devices", "--sim-store", root, "--sim-id", "held"}, "operation-refused", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, jsonOutput := range []bool{true, false} {
+				args := bytes.NewReader(nil)
+				cli, stdout, stderr := newTestCLI(t, targets, args)
+				command := tc.args
+				if jsonOutput {
+					command = append(append([]string(nil), command...), "--json")
+				}
+				err := executeCLI(cli, command...)
+				var exitErr *app.ExitError
+				if !errors.As(err, &exitErr) || exitErr.Code != tc.exit {
+					t.Fatalf("exit = %v, want %d (stderr: %s)", err, tc.exit, stderr)
+				}
+				if jsonOutput {
+					var result struct{ Error app.CLIError }
+					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Error.Code != tc.code {
+						t.Fatalf("JSON error = %s, %v, want %s", stdout, err, tc.code)
+					}
+				} else if stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") {
+					t.Fatalf("human output = %q, %q", stdout, stderr)
+				}
+			}
+		})
+	}
+	if calls := physical.calls.Load(); calls != 0 {
+		t.Fatalf("store errors reached the physical backend %d times", calls)
+	}
+}
+
+func TestUnknownVirtualPublicationHasPriority(t *testing.T) {
+	err := errors.Join(store.ErrCorrupt, store.ErrCommitUnknown)
+	for _, got := range []error{simulatedStoreError(err), new(simExecution).resultError(err)} {
+		var cliErr *app.CLIError
+		if !errors.As(got, &cliErr) || cliErr.Code != "partial-failure" || cliErr.ExitCode != 7 || !errors.Is(got, store.ErrCommitUnknown) || !strings.Contains(cliErr.Hint, "before retrying") {
+			t.Fatalf("unknown publication was not preserved: %+v", got)
+		}
+	}
+}
+
+func TestVirtualCardPreservesNonStoreIOError(t *testing.T) {
+	pathErr := &os.PathError{Op: "open", Path: "certificate.pem", Err: os.ErrNotExist}
+	err := app.IOError("unable to read certificate input", "check the certificate path", pathErr)
+	if got := new(simExecution).resultError(err); got != err {
+		t.Fatalf("virtual operation error was replaced: %v", got)
+	}
 }
 
 func TestVirtualCardCLI(t *testing.T) {

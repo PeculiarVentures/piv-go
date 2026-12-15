@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"fmt"
+	"maps"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -76,6 +77,7 @@ func fusionResetRetry(p profile.Profile, state *profile.State, session *cardSess
 		state.PIN.Value = bytes.Clone(nextPIN)
 		state.PIN.Left = state.PIN.Max
 		state.PIN.Blocked = false
+	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected {
 		session.pin = false
 	}
 	return responseStatus(status)
@@ -170,6 +172,7 @@ func fusionPutData(p profile.Profile, state *profile.State, session *cardSession
 	if binding.ClearEmpty && bytes.Equal(value, []byte{0x53, 0x00}) {
 		cell = profile.Cell{}
 	}
+	state.Cells = maps.Clone(state.Cells)
 	state.Cells[binding.Cell] = cell
 	resp.SW = swOK
 	return resp, nil

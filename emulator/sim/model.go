@@ -8,6 +8,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
 const (
@@ -55,7 +56,9 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 		case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			return verifyPIN(p.PIN, &state.PIN, session, cmd), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
-			return changeReference(p.PIN, &state.PIN, cmd), nil
+			response := changeReference(p.PIN, &state.PIN, cmd)
+			session.updatePIN(response.SW)
+			return response, nil
 		}
 	}
 
@@ -132,10 +135,12 @@ func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (
 }
 
 func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
-	if len(cmd.Data) != 0 {
-		session.pin = false
-	}
-	if cmd.HasLe {
+	if cmd.HasLe || len(cmd.Data) != 0 && len(cmd.Data) != 8 {
+		// The profiles assume a malformed presentation with 6700 clears
+		// session authorization without spending an attempt.
+		if len(cmd.Data) != 0 {
+			session.pin = false
+		}
 		return responseStatus(swWrongLength)
 	}
 	if len(cmd.Data) == 0 {
@@ -148,16 +153,21 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 			return responseStatus(retrySW(retry.Left))
 		}
 	}
-	if len(cmd.Data) != 8 {
-		return responseStatus(swWrongLength)
-	}
 	value, ok := decodeReference(cmd.Data)
 	if !ok {
 		return responseStatus(swWrongData)
 	}
 	status := checkReference(limits, retry, value)
-	session.pin = status == swOK
+	session.updatePIN(status)
 	return responseStatus(status)
+}
+
+func (s *cardSession) updatePIN(status uint16) {
+	if status == swOK {
+		s.pin = true
+	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected {
+		s.pin = false
+	}
 }
 
 func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.Command) modelResponse {

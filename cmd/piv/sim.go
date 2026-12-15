@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strings"
 	"sync/atomic"
 
@@ -47,6 +48,9 @@ func (c *cli) validateSimulatedOptions(cmd *cobra.Command) error {
 type simExecution struct{ unmodeled atomic.Bool }
 
 func (s *simExecution) resultError(err error) error {
+	if mapped := simulatedStoreError(err); mapped != nil {
+		return mapped
+	}
 	if s.unmodeled.Load() || errors.Is(err, sim.ErrUnmodeled) {
 		return app.UnsupportedError("the command used an exchange this virtual card does not model", "see the emulator profile coverage", err)
 	}
@@ -75,6 +79,9 @@ type simContextFactory struct {
 func (f simContextFactory) NewContext() (app.CardContext, error) {
 	dir, err := store.OpenDir(f.root)
 	if err != nil {
+		if mapped := simulatedStoreError(err); mapped != nil {
+			return nil, mapped
+		}
 		return nil, app.IOError("unable to open simulator store", "check the simulator store directory", err)
 	}
 	device, err := sim.Open(f.ctx, dir, f.id)
@@ -94,16 +101,53 @@ func (f simContextFactory) NewContext() (app.CardContext, error) {
 }
 
 func simulatedOpenError(err error) error {
+	if mapped := simulatedStoreError(err); mapped != nil {
+		return mapped
+	}
+	return app.IOError("unable to open virtual card", "inspect the instance and check its profile version", err)
+}
+
+func simulatedStoreError(err error) *app.CLIError {
 	switch {
+	case errors.Is(err, store.ErrCommitUnknown):
+		return &app.CLIError{
+			Code: "partial-failure", ExitCode: 7, Cause: err,
+			Message: "the virtual card may have changed before the store reported an error",
+			Hint:    "check availability with piv sim list and the saved revision with piv sim inspect before retrying",
+		}
 	case errors.Is(err, store.ErrInvalidID):
 		return app.UsageError("invalid virtual card ID", "use piv sim list --store <directory> to list virtual cards")
 	case errors.Is(err, store.ErrNotFound):
 		return app.NotFoundError("virtual card was not found", "use piv sim list --store <directory> to list virtual cards", err)
 	case errors.Is(err, store.ErrBusy):
 		return app.RefusedError("virtual card is already open", "close the other virtual card session and retry", err)
-	default:
-		return app.IOError("unable to open virtual card", "inspect the instance and check its profile version", err)
+	case errors.Is(err, store.ErrExists):
+		return app.RefusedError("virtual card already exists", "choose another virtual card ID", err)
+	case errors.Is(err, store.ErrConflict):
+		return app.RefusedError("virtual card revision conflicts with the operation", "inspect the saved revision before retrying", err)
+	case errors.Is(err, store.ErrCorrupt):
+		return app.IOError("virtual card snapshot is corrupt or invalid", "preserve the snapshot and check the instance or create another virtual card", err)
+	case errors.Is(err, store.ErrUnsafeStorage):
+		return app.IOError("virtual card store is not a safe private directory", "check the store path, ownership, and permissions", err)
+	case errors.Is(err, store.ErrUnsupportedVersion):
+		return app.UnsupportedError("virtual card snapshot version is unsupported", "use a compatible version of piv or create another virtual card", err)
+	case errors.Is(err, store.ErrUnsupportedPlatform):
+		return app.UnsupportedError("the virtual card file store is unavailable on this platform", "use the file store on macOS or Linux", err)
+	case errors.Is(err, store.ErrClosed):
+		return app.IOError("virtual card store is closed", "open the instance again", err)
 	}
+	return nil
+}
+
+func simulatedManagementError(err error) *app.CLIError {
+	if mapped := simulatedStoreError(err); mapped != nil {
+		return mapped
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return app.IOError("unable to access the virtual card store", "check the store path and filesystem permissions", err)
+	}
+	return nil
 }
 
 type simCardContext struct {

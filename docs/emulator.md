@@ -98,6 +98,20 @@ The built-in profiles record the source of each modeled behavior. Status and
 counter details outside the documented device observations are assumptions for
 the named profile. This includes paired retired certificate views on Fusion.
 
+The Fusion profile reports the observed `6A80` for an empty CCC at `5FC107`.
+The split profile models the same response. Other selectors require explicit
+profile coverage, so an unrecognized selector in the standard PIV tag range
+still returns a simulator error. [Fusion observation](safenet-fusion.md#empty-public-objects-during-reset).
+
+The PIN session follows the status of the command. A successful VERIFY or
+CHANGE PIN establishes authorization, and `63Cx` clears it. A successful
+RESET RETRY preserves the previous authorization, and `63Cx` clears it while
+spending a PUK attempt. A `6A80` format rejection preserves both authorization
+and retry counts. The modeled profiles assume that a data-carrying VERIFY
+rejected with `6700` clears authorization without spending an attempt.
+Chained PUT DATA accepts both the standard final APDU with no `Le` and the
+form emitted by the PIV client with `Le`. [NIST SP 800-73-5 Part 2, §§3.2–3.3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf#page=23).
+
 Supported exchanges model specific observed or synthetic scenarios. Missing
 coverage produces a simulator error rather than a generic device response.
 Use the strict `emulator/replay` transport for exact, ordered APDU regression
