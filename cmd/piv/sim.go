@@ -135,6 +135,8 @@ func simulatedStoreError(err error) *app.CLIError {
 		return app.UnsupportedError("the virtual card file store is unavailable on this platform", "use the file store on macOS or Linux", err)
 	case errors.Is(err, store.ErrClosed):
 		return app.IOError("virtual card store is closed", "open the instance again", err)
+	case errors.Is(err, sim.ErrRepositoryIO):
+		return app.IOError("unable to access the virtual card store", "check the store path, filesystem permissions, and available space", err)
 	}
 	return nil
 }

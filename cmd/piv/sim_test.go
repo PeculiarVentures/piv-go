@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/PeculiarVentures/piv-go/emulator/catalog"
+	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
 )
@@ -40,6 +42,25 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "corrupt.json"), []byte("{invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	unreadable := filepath.Join(root, "unreadable.json")
+	image, err := catalog.Builtin().Image("neo-public@1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := sim.FactoryCredentials(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := sim.Create(t.Context(), dir, "unreadable", image, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0200); err != nil {
+		t.Fatal(err)
+	}
 	physical := &forbiddenPhysicalFactory{}
 	targets := app.NewTargetResolver(physical, nil, nil, nil)
 	for _, tc := range []struct {
@@ -51,12 +72,23 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 		{"missing", []string{"sim", "inspect", "--store", root, "--id", "missing"}, "not-found", 5},
 		{"held", []string{"sim", "inspect", "--store", root, "--id", "held"}, "operation-refused", 6},
 		{"corrupt", []string{"sim", "inspect", "--store", root, "--id", "corrupt"}, "io-error", 8},
+		{"unreadable", []string{"sim", "inspect", "--store", root, "--id", "unreadable"}, "io-error", 8},
 		{"store-path", []string{"sim", "list", "--store", filepath.Join(root, "corrupt.json", "lab")}, "io-error", 8},
 		{"invalid-id", []string{"sim", "inspect", "--store", root, "--id", "../invalid"}, "usage-error", 1},
 		{"missing-flag", []string{"sim", "inspect", "--store", root}, "usage-error", 1},
 		{"selected-held", []string{"devices", "--sim-store", root, "--sim-id", "held"}, "operation-refused", 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "unreadable" {
+				file, err := os.Open(unreadable)
+				if err == nil {
+					_ = file.Close()
+					t.Skip("process can still read the write-only snapshot")
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatal(err)
+				}
+			}
 			for _, jsonOutput := range []bool{true, false} {
 				args := bytes.NewReader(nil)
 				cli, stdout, stderr := newTestCLI(t, targets, args)
@@ -68,6 +100,9 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 				var exitErr *app.ExitError
 				if !errors.As(err, &exitErr) || exitErr.Code != tc.exit {
 					t.Fatalf("exit = %v, want %d (stderr: %s)", err, tc.exit, stderr)
+				}
+				if tc.name == "unreadable" && strings.Contains(stdout.String()+stderr.String(), unreadable) {
+					t.Fatal("repository error exposed the snapshot path")
 				}
 				if jsonOutput {
 					var result struct{ Error app.CLIError }
@@ -86,7 +121,7 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 }
 
 func TestUnknownVirtualPublicationHasPriority(t *testing.T) {
-	err := errors.Join(store.ErrCorrupt, store.ErrCommitUnknown)
+	err := errors.Join(store.ErrCorrupt, sim.ErrRepositoryIO, store.ErrCommitUnknown)
 	for _, got := range []error{simulatedStoreError(err), new(simExecution).resultError(err)} {
 		var cliErr *app.CLIError
 		if !errors.As(got, &cliErr) || cliErr.Code != "partial-failure" || cliErr.ExitCode != 7 || !errors.Is(got, store.ErrCommitUnknown) || !strings.Contains(cliErr.Hint, "before retrying") {

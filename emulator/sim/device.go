@@ -35,6 +35,10 @@ var (
 	ErrDurabilityDegraded = errors.New("sim: snapshot durability degraded")
 )
 
+// ErrRepositoryIO identifies repository failures without a more specific
+// public classification. The underlying diagnostics are kept private.
+var ErrRepositoryIO = errors.New("sim: repository I/O failure")
+
 // Info is a copy of the public metadata and diagnostic counters of a card.
 type Info struct {
 	ID                 string             `json:"id"`
@@ -389,9 +393,8 @@ func repositoryError(action string, err error) error {
 		context.Canceled, context.DeadlineExceeded,
 	} {
 		if errors.Is(err, kind) {
-			detail += ": " + kind.Error()
-			break
+			return repositoryFailure{detail + ": " + kind.Error(), err}
 		}
 	}
-	return repositoryFailure{detail, err}
+	return repositoryFailure{detail, errors.Join(ErrRepositoryIO, err)}
 }
