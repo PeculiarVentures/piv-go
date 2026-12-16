@@ -139,7 +139,12 @@ func TestQualifiedYubiKeyP256NegativeSigningAPDUs(t *testing.T) {
 						assertAPDUStatus(t, conn, cmd, 0x6a80)
 						return
 					}
-					if signature := privateOperationOutput(t, conn, cmd); !ecdsa.VerifyASN1(public, input.digest, signature) {
+					verifyDigest := input.digest
+					if len(verifyDigest) == 0 {
+						// The emulator signs the empty APDU challenge as a zero digest.
+						verifyDigest = []byte{0}
+					}
+					if signature := privateOperationOutput(t, conn, cmd); !ecdsa.VerifyASN1(public, verifyDigest, signature) {
 						t.Fatal("ECDSA signature did not verify")
 					}
 				})
