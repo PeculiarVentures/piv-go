@@ -89,6 +89,7 @@ func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cm
 		}
 		session.selected[cmd.Channel] = app.Name
 		if app.ResetAuth {
+			// Transmit has already consumed any fresh PIN Always authorization.
 			if !p.PreservePINOnSelect {
 				session.pin = false
 			}

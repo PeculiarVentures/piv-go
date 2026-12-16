@@ -5,7 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -129,6 +129,7 @@ func TestQualifiedRSA2048ResponseFragments(t *testing.T) {
 			if _, err := client.SignRSA(piv.AlgRSA2048, slot, public, digest[:], piv.RSAPKCS1v15DigestOptions{Hash: crypto.SHA256}); !iso7816.IsStatus(err, 0x6982) {
 				t.Fatalf("signature with unverified PIN: %v", err)
 			}
+			opts := piv.RSAPSSOptions{Hash: crypto.SHA256, MGF1Hash: crypto.SHA256, SaltLength: sha256.Size}
 			// Check every observed shape in the profile, then the start of the next cycle.
 			for i := range len(tc.traces) + 1 {
 				want := tc.traces[i%len(tc.traces)]
@@ -136,12 +137,11 @@ func TestQualifiedRSA2048ResponseFragments(t *testing.T) {
 				if err := client.VerifyPIN(kit.PIN()); err != nil {
 					t.Fatal(err)
 				}
-				opts := piv.RSAPSSOptions{Hash: crypto.SHA256, MGF1Hash: crypto.SHA256, SaltLength: sha256.Size}
 				sig, err := client.SignRSA(piv.AlgRSA2048, slot, public, digest[:], opts)
 				if err != nil || rsa.VerifyPSS(public, crypto.SHA256, digest[:], sig, &rsa.PSSOptions{SaltLength: sha256.Size}) != nil {
 					t.Fatalf("fragmented signature invalid: %v", err)
 				}
-				if !reflect.DeepEqual(want, recorder.fragments) {
+				if !slices.Equal(want, recorder.fragments) {
 					t.Fatalf("fragments = %v, want %v", recorder.fragments, want)
 				}
 			}
