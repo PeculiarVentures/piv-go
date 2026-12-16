@@ -85,10 +85,13 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey4-crypto@1` | YubiKey 4.2.8 with generated test keys and certificates in four primary slots | RSA and ECDSA signing with the slot's default PIN policy |
 | `yubikey5c-nfc-5-4-3-crypto@1` | Original 5.4.3 P-256 signing image | 5.4.3 credential and public object workflows, plus P-256 signing |
 | `yubikey5c-nfc-5-4-3-crypto@2` | 5.4.3 signing image with empty user slots | 5.4.3 key generation and certificate storage, plus RSA and ECDSA signing |
+| `neo-crypto@2` | NEO 3.4.9 with synthetic slot fixtures and PIN authorization that survives SELECT | RSA and ECDSA signing, P-256 ECDH and import, key generation and certificate writes in the four primary slots |
+| `yubikey4-crypto@2` | YubiKey 4.2.8 with synthetic slot fixtures | RSA and ECDSA signing, P-256/P-384 ECDH, P-256 import, key generation and certificate writes in primary and retired slots |
+| `yubikey5c-nfc-5-4-3-crypto@3` | 5.4.3 crypto image with empty slots | 5.4.3 signing and slot workflows, plus P-256/P-384 ECDH and P-256 import |
 | `yubikey5c-nfc-5-7-3-crypto@1` | Non-FIPS 5.7.3 signing image with empty user slots | 5.7.3 key generation, deletion and certificate storage, plus RSA, ECDSA and Ed25519 signing |
 
-For new comparisons with NEO and YubiKey 4, create an instance from the
-corresponding `@2` image. Open snapshots with a build that supports their
+For credential-only comparisons with NEO and YubiKey 4, use the public
+`@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
 profile. An older build may report a snapshot from a newer profile as corrupt.
 
 ### YubiKey 5C NFC profiles
@@ -182,6 +185,39 @@ Both repositories persist synthetic private keys as PKCS#8. File snapshots
 store these keys without encryption under the store's private directory
 and file permissions. Existing public snapshots and the original
 `yubikey5c-nfc-5-4-3-crypto@1` image keep their recorded profiles.
+
+### Hardware-qualified YubiKey crypto
+
+The 16 December 2026 comparison used NEO 3.4.9, YubiKey 4.2.8, and
+YubiKey 5C NFC 5.4.3 over USB. Create new instances from `neo-crypto@2`,
+`yubikey4-crypto@2`, or `yubikey5c-nfc-5-4-3-crypto@3` for the behaviors
+below. Existing instances keep their stored profile.
+
+- NEO retains PIN Once authorization across repeat SELECT PIV and a PIV →
+  OTP → PIV round trip. Reinsertion and image restore start a fresh session.
+- GENERAL AUTHENTICATE with a peer public point in tag `85` returns the
+  P-256 shared secret on all three models and P-384 on 4.2.8 and 5.4.3.
+- P-256 import uses the existing management authentication. The two legacy
+  images also support generation and certificate writes, reads and clears.
+  NEO uses four primary slots. YubiKey 4 includes retired slots. The SDK's
+  RSA-generation guard for YubiKey 4.2.8 still applies. Native key delete
+  returns `6D00` on all three profiles.
+  [Yubico key import reference](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/import-asym.html)
+
+  The legacy certificate comparison uses authenticated PIV PUT DATA. The
+  adapter can store a public-key template in the certificate object on these
+  profiles. Its higher-level certificate install path still requires independent
+  public-key evidence before replacing that template.
+- In the qualified P-256 profiles, a request with tag `81` and omitted
+  `82`, or with an empty `81`, returns `9000`. An empty `7C` returns
+  `6A80`. NEO also accepts a 33-byte digest. The traces qualify these
+  status words. The model emits an ordinary DER signature, treating an empty
+  digest as zero and taking the first 32 bytes of the 33-byte NEO digest.
+- For successful RSA-2048 operations, 4.2.8 and 5.4.3 cycle through
+  first-fragment sizes from the traces. The cycle starts on each connection
+  and covers one and two GET RESPONSE commands. It provides reproducible
+  coverage of observed fragment patterns. NEO retains fixed fragmentation.
+  The client reconstructs the same complete signature in every case.
 
 ### Hardware-qualified YubiKey profiles
 

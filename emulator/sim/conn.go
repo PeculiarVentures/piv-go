@@ -28,6 +28,7 @@ type Conn struct {
 	framing      engine.Framing
 	challenge    []byte
 	chainPIN     bool
+	rsa2048Chunk int
 }
 
 func (*Conn) String() string   { return "sim.Conn" }
@@ -208,7 +209,13 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		return nil, c.unmodeled(&e)
 	}
 	e.Selector = out.Selector
-	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, p.MaxResponse, p.SaturateResponseHint)
+	firstResponseLimit := p.MaxResponse
+	chunks := p.RSA2048FirstResponseChunks
+	variableRSA2048 := len(chunks) != 0 && out.SW == swOK && signChain && cmd.P1 == piv.AlgRSA2048 && cmd.Channel == 0
+	if variableRSA2048 {
+		firstResponseLimit = chunks[c.rsa2048Chunk]
+	}
+	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, firstResponseLimit, p.SaturateResponseHint)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}
@@ -224,6 +231,11 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		}
 		d.session = session
 		c.challenge = challenge
+		if variableRSA2048 {
+			// Cycle through recorded first-fragment sizes so regression runs
+			// exercise both one and two continuations deterministically.
+			c.rsa2048Chunk = (c.rsa2048Chunk + 1) % len(chunks)
+		}
 		if fault.Point == FaultDropAfterCommit {
 			e.Fault = fault.Point
 			c.damage()
@@ -299,6 +311,10 @@ func commandClass(p profile.Profile, c apdu.Command) CommandClass {
 	case 0x47:
 		if modernYubiKey {
 			return CommandGenerateKey
+		}
+	case piv.InsImportKey:
+		if p.YubiKeyQualifiedCrypto && !c.Proprietary {
+			return CommandImportKey
 		}
 	case 0x87:
 		if yubiKeySigningCommand(p, c) {

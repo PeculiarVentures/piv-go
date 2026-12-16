@@ -89,7 +89,9 @@ func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cm
 		}
 		session.selected[cmd.Channel] = app.Name
 		if app.ResetAuth {
-			session.pin = false
+			if !p.PreservePINOnSelect {
+				session.pin = false
+			}
 			session.mgm = false
 			*challenge = nil
 		}

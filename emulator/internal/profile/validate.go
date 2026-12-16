@@ -65,7 +65,7 @@ func Resolve(spec Spec) (Profile, State, error) {
 	if err := initializeCounters(p, spec.Retries, &s); err != nil {
 		return Profile{}, State{}, err
 	}
-	if err := validateCells(p, s); err != nil {
+	if err := validateCells(p, s, false); err != nil {
 		return Profile{}, State{}, err
 	}
 	if err := validateImageSize(p, s); err != nil {
@@ -168,20 +168,35 @@ func initializeCounters(p Profile, r RetrySpec, state *State) error {
 
 // Validate checks a resolved profile and snapshot without consulting the catalog.
 func Validate(p Profile, s State) error {
+	return validateState(p, s, false)
+}
+
+// ValidateInitial checks the saved state used to restore the original image.
+func ValidateInitial(p Profile, s State) error {
+	return validateState(p, s, true)
+}
+
+func validateState(p Profile, s State, initial bool) error {
 	if err := validateDefinition(p); err != nil {
 		return err
 	}
-	if err := validateCells(p, s); err != nil {
+	// Legacy signing-only images cannot mutate their fixture keys or certificates.
+	// In lifecycle-enabled images this relationship applies only to the initial state.
+	checkFixtures := initial || !p.UsesLegacyYubiKeyCrypto()
+	if err := validateCells(p, s, checkFixtures); err != nil {
 		return err
 	}
-	for reference := range p.InitialSigningKeys {
-		if s.Slots[reference].PrivateKey != "present" {
-			return errors.New("state is missing an initial signing key")
+	if checkFixtures {
+		for reference := range p.InitialSigningKeys {
+			if s.Slots[reference].PrivateKey != "present" {
+				return errors.New("state is missing an initial signing key")
+			}
 		}
 	}
 	size := ManagementKeySize(s.ManagementAlgorithm)
 	if len(p.YubiKeyAlgorithms) != 0 {
-		if size == 0 || len(s.ManagementKey) != size {
+		if size == 0 || len(s.ManagementKey) != size ||
+			p.UsesLegacyYubiKeyCrypto() && s.ManagementAlgorithm != piv.Alg3DES {
 			return errors.New("state management key is invalid")
 		}
 	} else if s.ManagementAlgorithm != 0 || s.ManagementKey != nil {
@@ -234,7 +249,7 @@ func (l RetryLimits) ValidReference(value []byte) bool {
 	return true
 }
 
-func validateCells(p Profile, s State) error {
+func validateCells(p Profile, s State, checkFixtures bool) error {
 	slots := p.userSlots()
 	if len(s.Cells) != len(p.Cells) || len(s.Slots) != len(slots) {
 		return errors.New("state cells or slots do not match profile")
@@ -254,7 +269,7 @@ func validateCells(p Profile, s State) error {
 		}
 	}
 	for _, slot := range slots {
-		if !validSlot(p, slot, s.Slots[slot], s.Cells) {
+		if !validSlot(p, slot, s.Slots[slot], s.Cells, checkFixtures) {
 			return errors.New("state.Slots has invalid private key state")
 		}
 	}
@@ -266,7 +281,7 @@ func (p Profile) userSlots() []byte {
 	for _, slot := range mainSlots {
 		slots = append(slots, slot.slot)
 	}
-	if len(p.YubiKeyAlgorithms) != 0 {
+	if len(p.YubiKeyAlgorithms) != 0 && !(p.UsesLegacyYubiKeyCrypto() && p.Firmware[0] == 3) {
 		for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
 			slots = append(slots, slot)
 		}
@@ -274,10 +289,11 @@ func (p Profile) userSlots() []byte {
 	return slots
 }
 
-func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell) bool {
+func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell, checkFixtures bool) bool {
 	if slot.PrivateKey == "present" {
 		initialAlgorithm, seeded := p.InitialSigningKeys[reference]
 		if !slices.Contains(p.YubiKeyAlgorithms, slot.Algorithm) && !(seeded && slot.Algorithm == initialAlgorithm) ||
+			slot.Imported && (!p.YubiKeyQualifiedCrypto || slot.Algorithm != piv.AlgECCP256) ||
 			slot.PINPolicy < piv.PinPolicyNever || slot.PINPolicy > piv.PinPolicyAlways ||
 			slot.TouchPolicy < piv.TouchPolicyNever || slot.TouchPolicy > piv.TouchPolicyCached {
 			return false
@@ -300,10 +316,11 @@ func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell) bool
 		if err != nil || !piv.PublicKeysEqual(key.Public(), public) {
 			return false
 		}
-		if !seeded {
+		if !seeded || !checkFixtures {
 			return true
 		}
-		if slot.PINPolicy != YubiKeyDefaultPINPolicy(piv.Slot(reference)) || slot.TouchPolicy != piv.TouchPolicyNever {
+		if slot.Imported || slot.Algorithm != initialAlgorithm || slot.PINPolicy != YubiKeyDefaultPINPolicy(piv.Slot(reference)) ||
+			slot.TouchPolicy != piv.TouchPolicyNever {
 			return false
 		}
 		cell := cells[fmt.Sprintf("slot%02x-cert", reference)]
@@ -322,7 +339,7 @@ func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell) bool
 		expected = Absent
 	}
 	return slot.PrivateKey == expected && slot.Algorithm == 0 && slot.PublicKey == nil &&
-		slot.PINPolicy == 0 && slot.TouchPolicy == 0 && slot.PrivateKeyPKCS8 == nil
+		slot.PINPolicy == 0 && slot.TouchPolicy == 0 && !slot.Imported && slot.PrivateKeyPKCS8 == nil
 }
 
 func validateCell(rule CellRule, cell Cell) error {
@@ -381,11 +398,15 @@ func validateDefinition(p Profile) error {
 	default:
 		return errors.New("profile.Le is invalid")
 	}
-	modern := len(p.YubiKeyAlgorithms) != 0
+	native := len(p.YubiKeyAlgorithms) != 0
+	legacyCrypto := p.UsesLegacyYubiKeyCrypto()
+	if err := validateQualifiedCrypto(p); err != nil {
+		return err
+	}
 	if !validYubiKeyAlgorithms(p.SigningAlgorithms) {
 		return errors.New("profile signing algorithms are invalid")
 	}
-	if len(p.InitialSigningKeys) != 0 && (modern || p.Driver != YubiKeyDriver) {
+	if len(p.InitialSigningKeys) != 0 && (native && !legacyCrypto || p.Driver != YubiKeyDriver) {
 		return errors.New("profile does not support initial signing keys")
 	}
 	for _, algorithm := range p.SigningAlgorithms {
@@ -396,12 +417,13 @@ func validateDefinition(p Profile) error {
 	}
 	for slot, algorithm := range p.InitialSigningKeys {
 		if !slices.Contains(p.userSlots(), slot) || !slices.Contains(p.SigningAlgorithms, algorithm) ||
-			!p.Cells[fmt.Sprintf("slot%02x-cert", slot)].WrapDER {
+			!p.Cells[fmt.Sprintf("slot%02x-cert", slot)].WrapDER ||
+			legacyCrypto && !slices.Contains(p.YubiKeyAlgorithms, algorithm) {
 			return errors.New("profile initial signing key has no compatible slot or certificate object")
 		}
 	}
 	referenceRetryCap := 15
-	if modern {
+	if native && !legacyCrypto {
 		referenceRetryCap = 255
 	}
 	for _, limits := range []struct {
@@ -420,7 +442,7 @@ func validateDefinition(p Profile) error {
 	if p.MGM.BlockOnLastFailure || p.MGM.ReferenceFormat != "" {
 		return errors.New("profile MGM cannot define a PIN or PUK policy")
 	}
-	if modern {
+	if native {
 		if p.Driver != YubiKeyDriver || p.Firmware == nil || p.PUK.Max == 0 ||
 			ManagementKeySize(p.YubiKeyManagementAlgorithm) == 0 || !validYubiKeyAlgorithms(p.YubiKeyAlgorithms) {
 			return errors.New("profile native YubiKey capabilities are invalid")
@@ -445,7 +467,7 @@ func validateDefinition(p Profile) error {
 		}
 	case YubiKeyDriver:
 		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 ||
-			(p.PUTDataChaining && !modern) || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
+			(p.PUTDataChaining && !native) || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
 			!validFailureSW(p.YubiKeyMetadataSW) || (p.YubiKeySerialSW != iso7816.SwSuccess && !validFailureSW(p.YubiKeySerialSW)) ||
 			!validFailureSW(p.YubiKeyPUKStatusSW) || (p.YubiKeyOCCMetadataSW != 0 && !validFailureSW(p.YubiKeyOCCMetadataSW)) {
 			return errors.New("YubiKey profile capabilities are invalid")
@@ -457,6 +479,35 @@ func validateDefinition(p Profile) error {
 		return err
 	}
 	return validateBindings(p, aids)
+}
+
+func validateQualifiedCrypto(p Profile) error {
+	if !p.YubiKeyQualifiedCrypto {
+		if p.PreservePINOnSelect || len(p.RSA2048FirstResponseChunks) != 0 {
+			return errors.New("profile has unsupported YubiKey crypto behavior")
+		}
+		return nil
+	}
+	if p.Driver != YubiKeyDriver || p.Firmware == nil || p.YubiKeyDeleteKey ||
+		!slices.Contains(p.YubiKeyAlgorithms, piv.AlgECCP256) ||
+		!slices.Contains(p.SigningAlgorithms, piv.AlgECCP256) {
+		return errors.New("profile qualified crypto capabilities are invalid")
+	}
+	switch *p.Firmware {
+	case Version{3, 4, 9}, Version{4, 2, 8}:
+		if p.YubiKeyMetadataSW != iso7816.SwInsNotSupported || p.YubiKeyManagementAlgorithm != piv.Alg3DES {
+			return errors.New("profile qualified legacy YubiKey capabilities are invalid")
+		}
+	case Version{5, 4, 3}:
+	default:
+		return errors.New("profile qualified crypto firmware is invalid")
+	}
+	neo := *p.Firmware == (Version{3, 4, 9})
+	if p.PreservePINOnSelect && !neo || neo && len(p.RSA2048FirstResponseChunks) != 0 ||
+		slices.ContainsFunc(p.RSA2048FirstResponseChunks, func(n int) bool { return n < 1 || n > 256 }) {
+		return errors.New("profile qualified crypto response behavior is invalid")
+	}
+	return nil
 }
 
 func validYubiKeyAlgorithms(algorithms []byte) bool {

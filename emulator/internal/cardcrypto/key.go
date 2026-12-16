@@ -32,7 +32,7 @@ const (
 	X25519    Algorithm = "x25519"
 )
 
-// Key holds emulator-generated private material. Its zero value has no key.
+// Key holds emulator private material. Its zero value has no key.
 type Key struct {
 	private crypto.PrivateKey
 }

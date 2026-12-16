@@ -22,7 +22,11 @@ func yubiKeySlotMetadata(slot profile.Slot, reference piv.Slot) (modelResponse, 
 	if err != nil || len(rest) != 0 || template.Tag != 0x7f49 {
 		return modelResponse{}, ErrUnmodeled
 	}
-	resp.Data = []byte{0x01, 1, slot.Algorithm, 0x02, 2, slot.PINPolicy, slot.TouchPolicy, 0x03, 1, 1}
+	origin := byte(1) // Generated on the card.
+	if slot.Imported {
+		origin = 2
+	}
+	resp.Data = []byte{0x01, 1, slot.Algorithm, 0x02, 2, slot.PINPolicy, slot.TouchPolicy, 0x03, 1, origin}
 	resp.Data = append(resp.Data, iso7816.EncodeTLV(0x04, template.Value)...)
 	resp.SW = swOK
 	return resp, nil
@@ -47,25 +51,72 @@ func yubiKeyGenerateKey(p profile.Profile, state *profile.State, session *cardSe
 	if err != nil {
 		return modelResponse{}, err
 	}
-	template, err := yubiKeyPublicTemplate(algorithm, key.Public())
+	slot := profile.Slot{Algorithm: algorithm, PINPolicy: pinPolicy, TouchPolicy: touchPolicy}
+	template, err := yubiKeyInstallKey(p, state, reference, slot, key)
 	if err != nil {
 		return modelResponse{}, err
 	}
-	slot := profile.Slot{
-		PrivateKey: "present", Algorithm: algorithm, PublicKey: template,
-		PINPolicy: pinPolicy, TouchPolicy: touchPolicy,
-	}
-	if slices.Contains(p.SigningAlgorithms, algorithm) {
-		slot.PrivateKeyPKCS8, err = key.MarshalPKCS8()
-		if err != nil {
-			return modelResponse{}, err
-		}
-	}
-	state.Slots = maps.Clone(state.Slots)
-	state.Slots[cmd.P2] = slot
 	resp.Data = template
 	resp.SW = swOK
 	return resp, nil
+}
+
+func yubiKeyImportKey(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
+	reference := piv.Slot(cmd.P2)
+	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
+	if _, ok := state.Slots[cmd.P2]; cmd.P1 != piv.AlgECCP256 || !ok {
+		return resp, nil
+	}
+	if !session.mgm {
+		resp.SW = swSecurityStatus
+		return resp, nil
+	}
+	if cmd.HasLe {
+		resp.SW = swWrongLength
+		return resp, nil
+	}
+	const scalarTLVSize = 34 // Tag 06, one length byte and a 32-byte scalar.
+	resp.SW = swWrongData
+	if len(cmd.Data) < scalarTLVSize || len(cmd.Data) > scalarTLVSize+6 {
+		return resp, nil
+	}
+	scalar, ok := profile.FixedTLV(cmd.Data[:scalarTLVSize], 0x06)
+	if !ok {
+		return resp, nil
+	}
+	fields, ok := yubiKeyKeyAttributes(cmd.Data[scalarTLVSize:])
+	if _, algorithmTag := fields[0x80]; !ok || algorithmTag {
+		return resp, nil
+	}
+	key, err := cardcrypto.ImportP256(scalar)
+	if err != nil {
+		return resp, nil
+	}
+	pin, touch := yubiKeyPolicies(reference, fields)
+	slot := profile.Slot{Algorithm: cmd.P1, PINPolicy: pin, TouchPolicy: touch, Imported: true}
+	if _, err := yubiKeyInstallKey(p, state, reference, slot, key); err != nil {
+		return modelResponse{}, err
+	}
+	resp.SW = swOK
+	return resp, nil
+}
+
+func yubiKeyInstallKey(p profile.Profile, state *profile.State, reference piv.Slot, slot profile.Slot, key cardcrypto.Key) ([]byte, error) {
+	template, err := yubiKeyPublicTemplate(slot.Algorithm, key.Public())
+	if err != nil {
+		return nil, err
+	}
+	slot.PrivateKey = "present"
+	slot.PublicKey = template
+	if slices.Contains(p.SigningAlgorithms, slot.Algorithm) {
+		slot.PrivateKeyPKCS8, err = key.MarshalPKCS8()
+		if err != nil {
+			return nil, err
+		}
+	}
+	state.Slots = maps.Clone(state.Slots)
+	state.Slots[byte(reference)] = slot
+	return template, nil
 }
 
 func yubiKeyGenerationParameters(reference piv.Slot, data []byte) (algorithm, pin, touch byte, ok bool) {
@@ -73,33 +124,46 @@ func yubiKeyGenerationParameters(reference piv.Slot, data []byte) (algorithm, pi
 	if !ok || len(inner) > 9 {
 		return 0, 0, 0, false
 	}
-	fields, err := iso7816.ParseAllTLV(inner)
-	if err != nil || len(inner) != 3*len(fields) {
+	fields, ok := yubiKeyKeyAttributes(inner)
+	if !ok {
 		return 0, 0, 0, false
+	}
+	algorithm, ok = fields[0x80]
+	if !ok {
+		return 0, 0, 0, false
+	}
+	pin, touch = yubiKeyPolicies(reference, fields)
+	return algorithm, pin, touch, true
+}
+
+func yubiKeyKeyAttributes(data []byte) (map[uint]byte, bool) {
+	fields, err := iso7816.ParseAllTLV(data)
+	if err != nil || len(data) != 3*len(fields) {
+		return nil, false
 	}
 	values := make(map[uint]byte, len(fields))
 	for _, field := range fields {
 		if len(field.Value) != 1 {
-			return 0, 0, 0, false
+			return nil, false
 		}
 		if _, duplicate := values[field.Tag]; duplicate {
-			return 0, 0, 0, false
+			return nil, false
 		}
 		switch field.Tag {
 		case 0x80:
 		case piv.TagPinPolicy, piv.TagTouchPolicy:
 			if field.Value[0] > 3 {
-				return 0, 0, 0, false
+				return nil, false
 			}
 		default:
-			return 0, 0, 0, false
+			return nil, false
 		}
 		values[field.Tag] = field.Value[0]
 	}
-	algorithm, ok = values[0x80]
-	if !ok {
-		return 0, 0, 0, false
-	}
+	return values, true
+}
+
+func yubiKeyPolicies(reference piv.Slot, values map[uint]byte) (pin, touch byte) {
 	pin, touch = values[piv.TagPinPolicy], values[piv.TagTouchPolicy]
 	if pin == piv.PinPolicyDefault {
 		pin = profile.YubiKeyDefaultPINPolicy(reference)
@@ -107,7 +171,7 @@ func yubiKeyGenerationParameters(reference piv.Slot, data []byte) (algorithm, pi
 	if touch == piv.TouchPolicyDefault {
 		touch = piv.TouchPolicyNever
 	}
-	return algorithm, pin, touch, true
+	return pin, touch
 }
 
 func yubiKeyDeleteKey(state *profile.State, session *cardSession, cmd apdu.Command) modelResponse {

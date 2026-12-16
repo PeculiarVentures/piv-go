@@ -145,15 +145,21 @@ type Profile struct {
 	YubiKeyAlgorithms          []byte `json:",omitempty"`
 	YubiKeyDeleteKey           bool   `json:",omitempty"`
 	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
+	YubiKeyQualifiedCrypto     bool   `json:",omitempty"`
+	// PreservePINOnSelect keeps PIN Once verified across successful SELECTs.
+	PreservePINOnSelect bool `json:",omitempty"`
+	// RSA2048FirstResponseChunks lists observed lengths for the first response frame.
+	RSA2048FirstResponseChunks []int `json:",omitempty"`
 	// SigningAlgorithms lists the PIV algorithms that retain private key material.
 	SigningAlgorithms []byte `json:",omitempty"`
-	// InitialSigningKeys provisions fixture keys for signing-only legacy cards.
+	// InitialSigningKeys provisions fixture keys for legacy crypto images.
 	InitialSigningKeys map[byte]byte `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
 	p.ATR = bytes.Clone(p.ATR)
 	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
+	p.RSA2048FirstResponseChunks = append([]int(nil), p.RSA2048FirstResponseChunks...)
 	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
 	p.InitialSigningKeys = maps.Clone(p.InitialSigningKeys)
 	if p.Firmware != nil {
@@ -173,6 +179,12 @@ func (p Profile) Clone() Profile {
 	p.Bindings = append([]Binding(nil), p.Bindings...)
 	p.Absence = append([]AbsenceRule(nil), p.Absence...)
 	return p
+}
+
+// UsesLegacyYubiKeyCrypto reports whether lifecycle commands are enabled on a
+// qualified YubiKey NEO or YubiKey 4, which lack native PIV metadata.
+func (p Profile) UsesLegacyYubiKeyCrypto() bool {
+	return p.YubiKeyQualifiedCrypto && p.Firmware != nil && p.Firmware[0] < 5
 }
 
 func (p Profile) Applet(name string) (Applet, bool) {
@@ -205,7 +217,8 @@ type Slot struct {
 	PublicKey   []byte `json:",omitempty"` // Complete 7F49 template.
 	PINPolicy   byte   `json:",omitempty"`
 	TouchPolicy byte   `json:",omitempty"`
-	// Only generated keys for modeled private operations include material.
+	Imported    bool   `json:",omitempty"`
+	// Only keys for modeled private operations include material.
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
 }
 

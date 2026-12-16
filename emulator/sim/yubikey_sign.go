@@ -30,26 +30,48 @@ func yubiKeySign(p profile.Profile, state *profile.State, cmd apdu.Command, pinV
 		return resp, nil
 	}
 
-	// Signing uses one complete 7C with an empty response field followed
-	// by the RSA representative, ECDSA digest, or Ed25519 message.
+	// The dynamic authentication template contains a response placeholder
+	// and either a signing challenge or an ECDH peer public key.
 	resp.SW = swWrongData
 	inner, ok := profile.FixedTLV(cmd.Data, 0x7c)
-	if !ok || len(inner) < 2 || inner[0] != 0x82 || inner[1] != 0x00 {
+	if !ok {
 		return resp, nil
 	}
-	input, ok := profile.FixedTLV(inner[2:], 0x81)
-	if !ok {
+	qualifiedP256 := p.YubiKeyQualifiedCrypto && cmd.P1 == piv.AlgECCP256
+	hasPlaceholder := len(inner) >= 2 && inner[0] == 0x82 && inner[1] == 0
+	if hasPlaceholder {
+		inner = inner[2:]
+	} else if !qualifiedP256 {
 		return resp, nil
 	}
 	var maxDigest int
 	switch cmd.P1 {
 	case piv.AlgECCP256:
 		maxDigest = 32
+		if qualifiedP256 && p.Firmware != nil && *p.Firmware == (profile.Version{3, 4, 9}) {
+			maxDigest = 33
+		}
 	case piv.AlgECCP384:
 		maxDigest = 48
 	}
-	if maxDigest != 0 && (len(input) == 0 || len(input) > maxDigest) {
+	inputTag := byte(0x81)
+	if p.YubiKeyQualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
+		inputTag = 0x85
+	}
+	input, ok := profile.FixedTLV(inner, inputTag)
+	if !ok {
 		return resp, nil
+	}
+	if inputTag == 0x81 && maxDigest != 0 {
+		if len(input) > maxDigest || len(input) == 0 && !qualifiedP256 {
+			return resp, nil
+		}
+		// Hardware traces confirm successful status and signature-sized data.
+		// Model the empty P-256 challenge as zero and use Go's ECDSA digest
+		// truncation for the NEO's 33-byte challenge.
+		if len(input) == 0 {
+			input = []byte{0}
+		}
 	}
 
 	pinAllowed := slot.PINPolicy == piv.PinPolicyNever ||
@@ -63,20 +85,23 @@ func yubiKeySign(p profile.Profile, state *profile.State, cmd apdu.Command, pinV
 	if err != nil {
 		return modelResponse{}, ErrUnmodeled
 	}
-	var signature []byte
-	if isYubiKeyRSA(cmd.P1) {
-		signature, err = key.ApplyRSARepresentative(input)
-		if errors.Is(err, cardcrypto.ErrInvalidRSARepresentative) {
-			return resp, nil
-		}
-	} else {
-		signature, err = key.Sign(input, nil)
+	var output []byte
+	switch {
+	case inputTag == 0x85:
+		output, err = key.AgreeECDH(input)
+	case isYubiKeyRSA(cmd.P1):
+		output, err = key.ApplyRSARepresentative(input)
+	default:
+		output, err = key.Sign(input, nil)
+	}
+	if errors.Is(err, cardcrypto.ErrInvalidECDHPeer) || errors.Is(err, cardcrypto.ErrInvalidRSARepresentative) {
+		return resp, nil
 	}
 	if err != nil {
 		return modelResponse{}, ErrUnmodeled
 	}
 	resp.SW = swOK
-	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, signature))
+	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))
 	return resp, nil
 }
 
