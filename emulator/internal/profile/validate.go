@@ -476,7 +476,7 @@ func validateDefinition(p Profile) error {
 			return errors.New("SafeNet profile capabilities are invalid")
 		}
 	case YubiKeyDriver:
-		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 ||
+		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 || p.FusionQualifiedReads ||
 			(p.PUTDataChaining && !native) || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
 			!validFailureSW(p.YubiKeyMetadataSW) || (p.YubiKeySerialSW != iso7816.SwSuccess && !validFailureSW(p.YubiKeySerialSW)) ||
 			!validFailureSW(p.YubiKeyPUKStatusSW) || (p.YubiKeyOCCMetadataSW != 0 && !validFailureSW(p.YubiKeyOCCMetadataSW)) {
@@ -621,9 +621,11 @@ func validateBindings(p Profile, aids map[string]string) error {
 		}
 		addresses[a] = true
 		if b.Kind == Computed {
-			if aids[a.AID] != Admin || a.Namespace != SafeNetMetadata || b.Cell != "" ||
-				b.WriteMGM || b.ClearEmpty || b.AbsentSW != 0 ||
-				(b.Property != "pin" && b.Property != "puk" && b.Property != "mgm") {
+			isRetry := aids[a.AID] == Admin && a.Namespace == SafeNetMetadata &&
+				(b.Property == "pin" || b.Property == "puk" || b.Property == "mgm")
+			isSerial := p.FusionQualifiedReads && aids[a.AID] == PIV && a.Namespace == PIVData &&
+				a.Selector == "FFF356" && b.Property == "serial"
+			if b.Cell != "" || b.WriteMGM || b.ClearEmpty || b.AbsentSW != 0 || (!isRetry && !isSerial) {
 				return errors.New("profile.Bindings has an invalid computed binding")
 			}
 			continue

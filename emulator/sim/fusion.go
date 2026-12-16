@@ -13,17 +13,21 @@ import (
 
 func dispatchFusion(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
 	switch {
+	case p.FusionQualifiedReads && cmd.Proprietary && cmd.Channel == 1 && cmd.INS == 0xcb && cmd.P1 == 0xdf && len(cmd.Data) == 0:
+		return fusionAdminInfo(p, session, cmd.P2)
 	case cmd.Proprietary && cmd.Channel == 1 && cmd.INS == 0xcb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
 		return fusionMetadata(p, state, session, cmd)
 	case cmd.Proprietary && session.selected[cmd.Channel] == profile.Vendor &&
 		cmd.INS == 0xca && cmd.P1 == 0x01 && cmd.P2 == 0x04 && len(cmd.Data) == 0:
-		data := []byte(fmt.Sprintf("SIM%010d", serial))
+		data := fusionSerial(p, serial)
 		return modelResponse{Data: append([]byte{0x01, 0x04, byte(len(data))}, data...), SW: swOK}, nil
 	case cmd.Proprietary || session.selected[cmd.Channel] != profile.PIV:
 		return modelResponse{}, ErrUnmodeled
 	}
 
 	switch {
+	case p.FusionQualifiedReads && cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x81 && fusionEmptyVerify(cmd):
+		return responseStatus(iso7816.SwReferencedDataNotFound), nil
 	case cmd.INS == 0x87 && cmd.P1 == 0x08 && cmd.P2 == 0x9b:
 		return fusionAuthenticate(p, &state.MGM, session, challenge, cmd)
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
@@ -31,6 +35,56 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 	default:
 		return modelResponse{}, ErrUnmodeled
 	}
+}
+
+func fusionSerial(p profile.Profile, serial uint32) []byte {
+	if p.FusionQualifiedReads {
+		return fmt.Appendf(nil, "%08X", serial)
+	}
+	return fmt.Appendf(nil, "SIM%010d", serial)
+}
+
+// DF35 lists generation tags in applet order independently of the image.
+var fusionGenerationTags = [...]uint{
+	0xff9023, 0xff9022, 0xff9021, 0xff9020, 0xff901f, 0xff901e, 0xff901d,
+	0xff901c, 0xff901b, 0xff901a, 0xff9019, 0xff9018, 0xff9017, 0xff9016,
+	0xff9015, 0xff9014, 0xff9013, 0xff9012, 0xff9011, 0xff9010, 0xff9004,
+	0xff840e, 0xff900e, 0xff900d, 0xff900c, 0xff840b, 0xff900a,
+}
+
+func fusionAdminInfo(p profile.Profile, session *cardSession, selector byte) (modelResponse, error) {
+	var data []byte
+	switch selector {
+	case 0x30:
+		data = iso7816.EncodeTLV(0xdf30, []byte("v4.00"))
+	case 0x34:
+		mirrors := profile.FusionMirrorSelectors()
+		data = make([]byte, 0, len(mirrors)*3)
+		for _, tag := range mirrors {
+			data = append(data, 0xff, 0xf3, tag)
+		}
+	case 0x35:
+		data = make([]byte, 0, len(fusionGenerationTags)*3)
+		for _, tag := range fusionGenerationTags {
+			data = append(data, iso7816.EncodeTag(tag)...)
+		}
+	case 0x39:
+		// DF39 has a four-byte response that can vary between captures.
+		data = []byte{0x00, 0x01, 0xac, 0xb8}
+	default:
+		return modelResponse{}, ErrUnmodeled
+	}
+	response := modelResponse{Data: data, SW: swOK, Selector: fmt.Sprintf("DF%02X", selector)}
+	if session.selected[1] != profile.Admin {
+		response.Data, response.SW = nil, p.UnselectedAdminSW
+	}
+	return response, nil
+}
+
+func fusionEmptyVerify(cmd apdu.Command) bool {
+	// A short Le of 00 is parsed as 256. Preserve the normal length checks
+	// for credential presentations and for other encodings.
+	return len(cmd.Data) == 0 && (!cmd.HasLe || (!cmd.Extended && cmd.Le == 256))
 }
 
 func fusionMetadata(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
@@ -58,7 +112,31 @@ func fusionMetadata(p profile.Profile, state *profile.State, session *cardSessio
 		return modelResponse{}, ErrUnmodeled
 	}
 	data := []byte{0x9a, 0x01, byte(retry.Max), 0x9b, 0x01, byte(retry.Left)}
+	if p.FusionQualifiedReads {
+		data = fusionRetryMetadata(binding.Property, data)
+	}
 	return modelResponse{Data: data, SW: swOK, Selector: binding.Address.Selector}, nil
+}
+
+func fusionRetryMetadata(property string, counters []byte) []byte {
+	if property == "mgm" {
+		descriptor := []byte{
+			0xa0, 0x0d, 0x8c, 0x05, 0, 0, 0, 0, 0, 0xa1, 0x04, 0xe0, 0, 0, 0,
+			0x83, 0x01, 0x9b, 0x8a, 0x01, 0x05,
+		}
+		data := append(iso7816.EncodeTLV(0xe2, descriptor), counters...)
+		return append(data, 0x99, 0x02, 0xff, 0xff, 0x9c, 0x02, 0xff, 0xff, 0x80, 0x01, 0x08)
+	}
+	descriptor := []byte{0xa0, 0x0b, 0x8c, 0x04, 0xf0, 0, 0, 0, 0xa1, 0x03, 0xe0, 0x07, 0x07, 0x83, 0x01, 0x80}
+	reference := byte(0x81)
+	if property == "puk" {
+		descriptor = []byte{0xa0, 0x0a, 0x8c, 0x03, 0xd0, 0, 0xff, 0xa1, 0x03, 0xe0, 0xff, 0xff, 0x83, 0x01, 0x81}
+		reference = 0xff
+	}
+	data := append(iso7816.EncodeTLV(0xe2, descriptor), counters...)
+	data = append(data, 0x99, 0x01, 0xff, 0x9c, 0x01, 0xff, 0x9d, 0x01, reference, 0x9e, 0x01, 0xa5)
+	// Preserve the opaque field's length using synthetic bytes.
+	return append(data, iso7816.EncodeTLV(0x91, make([]byte, 20))...)
 }
 
 func fusionAuthStep(data []byte) byte {

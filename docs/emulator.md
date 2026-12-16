@@ -75,7 +75,7 @@ encrypted and it makes no guarantee about sudden power loss.
 
 | Image | Selection and reads | Credential and object changes |
 | --- | --- | --- |
-| `fusion-public@1` | PIV and SafeNet channels; label, serial, slots, CHUID and credential metadata; shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, writes to modeled public objects |
+| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, writes to modeled public objects |
 | `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | Same command family as Fusion, with independent cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
@@ -95,6 +95,28 @@ encrypted and it makes no guarantee about sudden power loss.
 For credential-only comparisons with NEO and YubiKey 4, use the public
 `@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
 profile. An older build may report a snapshot from a newer profile as corrupt.
+
+### SafeNet eToken Fusion
+
+Create a new `fusion-public@1` card to start with empty certificate slots and
+no CHUID. The card has a synthetic label and serial for discovery. Initial
+retry counts are five for PIN and PUK and sixteen for the management key.
+Tests can supply certificates and CHUID through `ImageSpec.Cells` and seed
+normal or blocked credentials through `ImageSpec.Retries`.
+
+The updated Fusion profile reports the `v4.00` admin version, a representative
+four-byte DF39 status, the 70 mirror identifiers in DF34 and the 27 admin
+object identifiers in DF35.
+Mirror `FFF355` reads the label and `FFF356` reads the synthetic serial.
+The expanded credential metadata reads the current counters from the card
+state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
+`Le=00` reports the remaining PIN attempts,
+including `63C0` when blocked. Empty PUK VERIFY reports `6A88`. Empty
+`FFF323` reports `6A82`. These reads leave the saved counters intact.
+
+Previously saved Fusion instances retain their embedded profile and initial
+state. Create a new card to use the updated profile and the empty image. Use
+`RestoreImage` to return a saved instance to its own starting state.
 
 ### YubiKey 5C NFC profiles
 

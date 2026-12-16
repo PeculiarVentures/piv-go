@@ -132,6 +132,8 @@ type Profile struct {
 	PUK                  RetryLimits
 	MGM                  RetryLimits
 	Source               Source
+	// FusionQualifiedReads enables the Fusion wire forms added after the first snapshots.
+	FusionQualifiedReads bool `json:",omitempty"`
 
 	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
 	// rather than 00, when more than 255 bytes remain.

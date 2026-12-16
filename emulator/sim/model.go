@@ -54,7 +54,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 	if name == profile.PIV && !cmd.Proprietary {
 		switch {
 		case cmd.INS == 0xcb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
-			return readPublicData(p, state, cmd)
+			return readPublicData(p, state, serial, cmd)
 		case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			return verifyPIN(p, &state.PIN, session, cmd), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
@@ -125,13 +125,17 @@ func parseSelector(data []byte, expected byte) (profileSelector []byte, rest []b
 	return data[2 : 2+length], data[2+length:], true
 }
 
-func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (modelResponse, error) {
+func readPublicData(p profile.Profile, state *profile.State, serial uint32, cmd apdu.Command) (modelResponse, error) {
 	selector, rest, ok := parseSelector(cmd.Data, 0x5c)
 	if !ok || len(rest) != 0 {
 		return responseStatus(swWrongData), nil
 	}
 	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
 	if binding, ok := p.Binding(address); ok {
+		if binding.Kind == profile.Computed && binding.Property == "serial" {
+			data := iso7816.EncodeTLV(0x53, fusionSerial(p, serial))
+			return modelResponse{Data: data, SW: swOK, Selector: binding.Address.Selector}, nil
+		}
 		cell := state.Cells[binding.Cell]
 		if cell.Present {
 			return modelResponse{Data: cell.Data, SW: swOK, Selector: binding.Address.Selector}, nil
@@ -178,6 +182,9 @@ func writePublicData(p profile.Profile, state *profile.State, session *cardSessi
 
 func verifyPIN(p profile.Profile, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
 	limits := p.PIN
+	if p.FusionQualifiedReads && fusionEmptyVerify(cmd) && (cmd.HasLe || retry.Blocked) {
+		return responseStatus(retrySW(retry.Left))
+	}
 	tracksFreshPIN := p.HasPrivateKeyOperations()
 	if tracksFreshPIN && len(cmd.Data) != 0 {
 		session.pin = false

@@ -17,15 +17,16 @@ import (
 
 func createCard(t *testing.T, repo store.Repository, imageID string) (*sim.Device, *sim.Credentials) {
 	t.Helper()
-	image, err := catalog.Builtin().Image(imageID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return createCardFromSpec(t, repo, "card", testImage(t, imageID))
+}
+
+func createCardFromSpec(t *testing.T, repo store.Repository, id string, image catalog.ImageSpec) (*sim.Device, *sim.Credentials) {
+	t.Helper()
 	kit, err := sim.FactoryCredentials(image)
 	if err != nil {
 		t.Fatal(err)
 	}
-	device, err := sim.Create(t.Context(), repo, "card", image, kit)
+	device, err := sim.Create(t.Context(), repo, id, image, kit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +267,7 @@ func TestChainedWriteAndContinuation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := store.NewMemory()
-			d, kit := createCard(t, repo, "fusion-public@1")
+			d, kit := createCardFromSpec(t, repo, "card", populatedFusionImage(t))
 			_, client := selectedCard(t, d)
 			const object = 0x5FC102
 			old, err := client.GetData(object)

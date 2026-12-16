@@ -24,7 +24,11 @@ func TestOfflinePIVConsumer(t *testing.T) {
 			t.Run(imageID+"/"+backend, func(t *testing.T) {
 				t.Parallel()
 				repo := consumerRepository(t, backend)
-				device, kit := createTestCard(t, repo, imageID, "sample")
+				image := testImage(t, imageID)
+				if imageID == "fusion-public@1" {
+					image = populatedFusionImage(t)
+				}
+				device, kit := createTestCardFromSpec(t, repo, "sample", image)
 				client, rt, _ := selectTestCard(t, device)
 				identity, err := adapters.ReadTokenIdentity(rt)
 				if err != nil || len(identity.SerialNumber) == 0 || identity.SerialError != nil || identity.Label == "" || identity.LabelError != nil {
@@ -78,8 +82,8 @@ func TestOfflinePIVConsumer(t *testing.T) {
 
 func TestOfflinePublicObjectViews(t *testing.T) {
 	repo := store.NewMemory()
-	fusion, fusionKey := createTestCard(t, repo, "fusion-public@1", "fused")
-	other, _ := createTestCard(t, repo, "fusion-public@1", "untouched")
+	fusion, fusionKey := createTestCardFromSpec(t, repo, "fused", populatedFusionImage(t))
+	other, _ := createTestCardFromSpec(t, repo, "untouched", populatedFusionImage(t))
 	split, splitKey := createTestCard(t, repo, "split-public@1", "split")
 	host, err := sim.NewHost(fusion, other, split)
 	if err != nil {
@@ -284,20 +288,30 @@ func consumerRepository(t *testing.T, backend string) store.Repository {
 
 func createTestCard(t *testing.T, repo store.Repository, imageID, id string) (*sim.Device, *sim.Credentials) {
 	t.Helper()
-	cat := catalog.Builtin()
-	image, err := cat.Image(imageID)
+	return createTestCardFromSpec(t, repo, id, testImage(t, imageID))
+}
+
+func testImage(t *testing.T, imageID string) catalog.ImageSpec {
+	t.Helper()
+	image, err := catalog.Builtin().Image(imageID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kit, err := sim.FactoryCredentials(image)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dev, err := sim.Create(t.Context(), repo, id, image, kit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkDeviceOnCleanup(t, dev)
+	return image
+}
+
+func populatedFusionImage(t *testing.T) catalog.ImageSpec {
+	t.Helper()
+	image := testImage(t, "fusion-public@1")
+	image.Cells["chuid"] = catalog.CellSpec{ArtifactID: "chuid-synthetic@1"}
+	image.Cells["slot9c-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
+	return image
+}
+
+func createTestCardFromSpec(t *testing.T, repo store.Repository, id string, image catalog.ImageSpec) (*sim.Device, *sim.Credentials) {
+	t.Helper()
+	dev, kit := createCardFromSpec(t, repo, id, image)
+	checkProblemsOnCleanup(t, dev)
 	return dev, kit
 }
 
@@ -314,10 +328,17 @@ func reopenTestCard(t *testing.T, repo store.Repository, id string) *sim.Device 
 func checkDeviceOnCleanup(t *testing.T, dev *sim.Device) {
 	t.Helper()
 	t.Cleanup(func() {
-		if err := dev.Problems(); err != nil {
+		if err := dev.Close(); err != nil {
 			t.Error(err)
 		}
-		if err := dev.Close(); err != nil {
+	})
+	checkProblemsOnCleanup(t, dev)
+}
+
+func checkProblemsOnCleanup(t *testing.T, dev *sim.Device) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := dev.Problems(); err != nil {
 			t.Error(err)
 		}
 	})
