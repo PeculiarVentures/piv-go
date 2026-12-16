@@ -134,6 +134,7 @@ type Profile struct {
 	Source               Source
 	// FusionQualifiedReads enables the Fusion wire forms added after the first snapshots.
 	FusionQualifiedReads bool `json:",omitempty"`
+	FusionLifecycle      bool `json:",omitempty"`
 
 	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
 	// rather than 00, when more than 255 bytes remain.
@@ -258,11 +259,12 @@ type Retry struct {
 }
 
 type State struct {
-	Cells map[string]Cell
-	Slots map[byte]Slot
-	PIN   Retry
-	PUK   Retry
-	MGM   Retry
+	Cells            map[string]Cell
+	Slots            map[byte]Slot
+	PIN              Retry
+	PUK              Retry
+	MGM              Retry
+	FusionGeneration map[uint]FusionGenerationState `json:",omitempty"`
 
 	// Native YubiKey management authentication has no retry counter.
 	ManagementAlgorithm byte   `json:",omitempty"`
@@ -271,6 +273,7 @@ type State struct {
 
 func (s State) Clone() State {
 	s.Cells = maps.Clone(s.Cells)
+	s.FusionGeneration = maps.Clone(s.FusionGeneration)
 	for key, cell := range s.Cells {
 		cell.Data = bytes.Clone(cell.Data)
 		s.Cells[key] = cell
@@ -345,6 +348,15 @@ type Spec struct {
 	ProfileID string
 	Cells     map[string]CellSpec
 	Retries   RetrySpec
+	// FusionGeneration seeds synthetic presence markers by vendor object ID.
+	FusionGeneration map[uint]FusionGenerationState
+}
+
+// FusionGenerationState tracks the independently cleared 7F48 and 7F49
+// objects. Presence is synthetic and carries no key material.
+type FusionGenerationState struct {
+	PrivatePresent bool
+	PublicPresent  bool
 }
 
 // CellSpec supplies either an artifact reference or bytes in the named format.

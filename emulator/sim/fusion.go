@@ -31,6 +31,12 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 	case cmd.INS == 0x87 && cmd.P1 == 0x08 && cmd.P2 == 0x9b:
 		return fusionAuthenticate(p, &state.MGM, session, challenge, cmd)
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
+		if p.FusionLifecycle {
+			selector, value, ok := parseSelector(cmd.Data, 0x5c)
+			if ok && len(selector) == 3 && profile.FusionResettableGenerationTag(fusionTag(selector)) {
+				return fusionClearGeneration(state, session, selector, value), nil
+			}
+		}
 		return writePublicData(p, state, session, cmd)
 	default:
 		return modelResponse{}, ErrUnmodeled
@@ -44,28 +50,21 @@ func fusionSerial(p profile.Profile, serial uint32) []byte {
 	return fmt.Appendf(nil, "SIM%010d", serial)
 }
 
-// DF35 lists generation tags in applet order independently of the image.
-var fusionGenerationTags = [...]uint{
-	0xff9023, 0xff9022, 0xff9021, 0xff9020, 0xff901f, 0xff901e, 0xff901d,
-	0xff901c, 0xff901b, 0xff901a, 0xff9019, 0xff9018, 0xff9017, 0xff9016,
-	0xff9015, 0xff9014, 0xff9013, 0xff9012, 0xff9011, 0xff9010, 0xff9004,
-	0xff840e, 0xff900e, 0xff900d, 0xff900c, 0xff840b, 0xff900a,
-}
-
 func fusionAdminInfo(p profile.Profile, session *cardSession, selector byte) (modelResponse, error) {
 	var data []byte
 	switch selector {
 	case 0x30:
 		data = iso7816.EncodeTLV(0xdf30, []byte("v4.00"))
 	case 0x34:
-		mirrors := profile.FusionMirrorSelectors()
+		mirrors := profile.FusionMirrors()
 		data = make([]byte, 0, len(mirrors)*3)
-		for _, tag := range mirrors {
-			data = append(data, 0xff, 0xf3, tag)
+		for _, mirror := range mirrors {
+			data = append(data, 0xff, 0xf3, mirror.Selector)
 		}
 	case 0x35:
-		data = make([]byte, 0, len(fusionGenerationTags)*3)
-		for _, tag := range fusionGenerationTags {
+		tags := profile.FusionGenerationTags()
+		data = make([]byte, 0, len(tags)*3)
+		for _, tag := range tags {
 			data = append(data, iso7816.EncodeTag(tag)...)
 		}
 	case 0x39:
@@ -95,6 +94,20 @@ func fusionMetadata(p profile.Profile, state *profile.State, session *cardSessio
 	address := appletAddress(p, profile.Admin, profile.SafeNetMetadata, selector)
 	binding, ok := p.Binding(address)
 	if !ok {
+		if p.FusionLifecycle {
+			if address.Selector == "FFF323" {
+				if session.selected[cmd.Channel] != profile.Admin {
+					return responseStatus(p.UnselectedAdminSW), nil
+				}
+				return responseStatus(iso7816.SwFileNotFound), nil
+			}
+			if data := fusionObjectMetadata(p, state, selector); data != nil {
+				if session.selected[cmd.Channel] != profile.Admin {
+					return responseStatus(p.UnselectedAdminSW), nil
+				}
+				return modelResponse{Data: data, SW: swOK, Selector: address.Selector}, nil
+			}
+		}
 		return modelResponse{}, ErrUnmodeled
 	}
 	if session.selected[cmd.Channel] != profile.Admin {

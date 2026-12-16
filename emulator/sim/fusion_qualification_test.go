@@ -21,6 +21,17 @@ import (
 func TestFusionAdminDiscovery(t *testing.T) {
 	d, _ := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion")
 	client, _, conn := selectTestCard(t, d)
+	assertFusionAPDU(t, conn, []byte{0x81, 0xcb, 0xdf, 0x30, 0x08}, 0x6881)
+	selectFusionAdmin(t, conn)
+	absent := iso7816.Command{Cla: 0x81, Ins: 0xcb, P1: 0x3f, P2: 0xff, Data: iso7816.EncodeTLV(0x4d, []byte{0xff, 0xf3, 0x23}), Le: 256}
+	assertFusionAPDU(t, conn, absent.Bytes(), 0x6a82)
+	discovery, err := hex.DecodeString("7E124F0BA0000003080000100001005F2F025800")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testReadObject(t, client, 0x7e); !bytes.Equal(got, discovery) {
+		t.Fatalf("Discovery = %X, want %X", got, discovery)
+	}
 	for _, tc := range []struct {
 		selector byte
 		le       byte
@@ -47,6 +58,12 @@ func TestFusionAdminDiscovery(t *testing.T) {
 		got := assertFusionAPDU(t, conn, []byte{0x81, 0xcb, 0xdf, tc.selector, tc.le}, 0x9000)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("DF%02X response = %X, want %X", tc.selector, got, want)
+		}
+		if tc.selector == 0x34 || tc.selector == 0x35 {
+			for i := 0; i < len(want); i += 3 {
+				tag := uint(want[i])<<16 | uint(want[i+1])<<8 | uint(want[i+2])
+				assertFusionAdminDescriptor(t, conn, tag)
+			}
 		}
 		if tc.selector == 0x34 {
 			for i := 0; i < len(want); i += 3 {
@@ -153,6 +170,7 @@ func TestFusionReadOnlyImages(t *testing.T) {
 			if _, err := client.PINStatus(piv.PINTypePUK); !iso7816.IsStatus(err, 0x6a88) {
 				t.Fatalf("SDK empty VERIFY PUK = %v", err)
 			}
+			selectFusionAdmin(t, conn)
 			for _, credential := range []struct {
 				selector      uint
 				length        int
@@ -192,6 +210,51 @@ func TestFusionReadOnlyImages(t *testing.T) {
 				t.Fatal("read-only probes changed persistent state")
 			}
 		})
+	}
+}
+
+func selectFusionAdmin(t *testing.T, conn *sim.Conn) {
+	t.Helper()
+	cmd := iso7816.Command{
+		Cla: 1, Ins: 0xa4, P1: 4, Le: -1,
+		Data: []byte{0xa0, 0, 0, 3, 8, 0, 0, 0x10, 0, 2, 0},
+	}
+	assertFusionAPDU(t, conn, cmd.Bytes(), 0x9000)
+}
+
+func assertFusionAdminDescriptor(t *testing.T, conn *sim.Conn, tag uint) {
+	t.Helper()
+	cmd := iso7816.Command{Cla: 0x81, Ins: 0xcb, P1: 0x3f, P2: 0xff, Data: iso7816.EncodeTLV(0x4d, iso7816.EncodeTag(tag)), Le: 256}
+	data := assertFusionAPDU(t, conn, cmd.Bytes(), 0x9000)
+	var length int
+	switch {
+	case tag>>8 == 0xfff3:
+		length = 33
+		if byte(tag) >= 0x40 {
+			length = 34
+		}
+		fields := assertFusionTLVTags(t, data, []uint{0xe2})
+		descriptor := assertFusionTLVTags(t, fields[0].Value, []uint{0xa0, 0x83, 0x84, 0x8a, 0x80, 0x81})
+		if tag == 0xfff301 && !bytes.Equal(descriptor[2].Value, []byte{0x5f, 0xc1, 0x01}) {
+			t.Fatal("Card Authentication admin descriptor has the wrong standard object reference")
+		}
+	case tag == 0xff840b || tag == 0xff840e:
+		length = 39
+		if tag == 0xff840b {
+			length = 40
+		}
+		assertFusionTLVTags(t, data, []uint{0xe2, 0x9a, 0x9b, 0x99, 0x9c, 0x80})
+	default:
+		length = 37
+		if tag == 0xff9004 {
+			length = 39
+		} else if tag < 0xff9010 {
+			length = 38
+		}
+		assertFusionTLVTags(t, data, []uint{0xe2, 0x99, 0x9c, 0x80, 0x9d})
+	}
+	if len(data) != length {
+		t.Fatalf("admin descriptor %06X has %d bytes, want %d", tag, len(data), length)
 	}
 }
 

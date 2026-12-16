@@ -106,7 +106,9 @@ normal or blocked credentials through `ImageSpec.Retries`.
 
 The updated Fusion profile reports the `v4.00` admin version, a representative
 four-byte DF39 status, the 70 mirror identifiers in DF34 and the 27 admin
-object identifiers in DF35.
+object identifiers in DF35. It also exposes PIV Discovery (`7E`) and the
+admin object descriptors used by `InitializeToken`. New Fusion sessions
+return `6881` for those admin reads until channel 1 selects the admin applet.
 Mirror `FFF355` reads the label and `FFF356` reads the synthetic serial.
 The expanded credential metadata reads the current counters from the card
 state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
@@ -117,6 +119,15 @@ including `63C0` when blocked. Empty PUK VERIFY reports `6A88`. Empty
 Previously saved Fusion instances retain their embedded profile and initial
 state. Create a new card to use the updated profile and the empty image. Use
 `RestoreImage` to return a saved instance to its own starting state.
+
+Through the SafeNet SDK, Fusion supports `InitializeToken` with CHUID
+provisioning and container cleanup, and `ResetSlot` for the four primary
+slots. After management authentication, clearing an observed generation container's
+`7F48` or `7F49` object and clearing a PIV certificate or mirror update
+separate parts of the virtual state. `ImageSpec.FusionGeneration` can seed
+two boolean presence markers per vendor object ID for tests. Each successful
+write persists independently so a partial reset can be tested and retried
+after reopening the card. Use the SDK for the initialization flow in virtual mode.
 
 ### YubiKey 5C NFC profiles
 

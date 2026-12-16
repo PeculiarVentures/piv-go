@@ -130,6 +130,9 @@ func readPublicData(p profile.Profile, state *profile.State, serial uint32, cmd 
 	if !ok || len(rest) != 0 {
 		return responseStatus(swWrongData), nil
 	}
+	if p.FusionLifecycle && len(selector) == 1 && selector[0] == 0x7e {
+		return modelResponse{Data: fusionDiscovery(p), SW: swOK, Selector: "7E"}, nil
+	}
 	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
 	if binding, ok := p.Binding(address); ok {
 		if binding.Kind == profile.Computed && binding.Property == "serial" {

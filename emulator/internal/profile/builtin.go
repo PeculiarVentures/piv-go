@@ -180,7 +180,7 @@ func safeNetProfile(split bool) Profile {
 	p.PUK = p.PIN
 	p.MGM = RetryLimits{Min: 1, Max: 16, Default: 16, BlockedSW: 0x6983, Source: assumed(fusionDoc + "#wrong-management-key-on-the-tested-fusion-piv")}
 	p.Applets = append(p.Applets,
-		Applet{Name: Admin, AID: adminAID, Channel: 1, Initial: !split, Source: assumed(specRef)},
+		Applet{Name: Admin, AID: adminAID, Channel: 1, Source: assumed(specRef)},
 		Applet{Name: Vendor, Channel: 2, AcceptEmpty: true, Source: assumed(specRef)},
 	)
 	if split {
@@ -189,6 +189,7 @@ func safeNetProfile(split bool) Profile {
 		p.Source = synthetic("unqualified SafeNet topology and explicit admin selection")
 	} else {
 		p.FusionQualifiedReads = true
+		p.FusionLifecycle = true
 	}
 	p.addPublicViews("5FC102", "FFF302", "chuid", split, false, hardware(fusionDoc+"#chuid-on-the-tested-device"))
 	for _, slot := range mainSlots {
