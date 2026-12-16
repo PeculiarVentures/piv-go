@@ -90,22 +90,22 @@ piv --sim-store "$LAB" --sim-id yk4 pin change
 piv --sim-store "$LAB" --sim-id yk4 pin status
 ```
 
-The YubiKey 5C NFC virtual profiles also cover slot generation and metadata.
-Use the 5.7.3 image to exercise native key deletion. Enter the synthetic
-management key when prompted.
+Use the `yubikey5c-nfc-5-7-4-crypto@2` image for extended key generation,
+slot metadata, native key deletion, and X25519 agreement. Enter the synthetic
+management key when prompted. The SDK regression tests also exercise key
+import in retired slot `95`.
 
 ```sh
-piv sim create --store "$LAB" --id yk57 --image yubikey5c-nfc-5-7-3-public@1 --factory
-piv --sim-store "$LAB" --sim-id yk57 key generate 9a --alg ed25519
-piv --sim-store "$LAB" --sim-id yk57 key delete 9a
+piv sim create --store "$LAB" --id yk574 --image yubikey5c-nfc-5-7-4-crypto@2 --factory
+piv --sim-store "$LAB" --sim-id yk574 key generate 9a --alg rsa3072
+piv --sim-store "$LAB" --sim-id yk574 key delete 9a
 ```
 
 The public images save the public key and slot metadata for generated keys.
 Use `neo-crypto@2` or `yubikey4-crypto@2` for legacy signing and key
 management with preconfigured test keys and certificates. Generate
-persistent keys in `yubikey5c-nfc-5-4-3-crypto@3` or
-`yubikey5c-nfc-5-7-3-crypto@1` to exercise the matching YubiKey 5 algorithms. See the [PIV signing
-matrix](emulator.md#shared-cryptography-and-piv-signing).
+persistent keys in the YubiKey 5 crypto images to exercise the matching
+algorithms. See the [PIV signing matrix](emulator.md#shared-cryptography-and-piv-signing).
 
 ### Work with a physical card
 

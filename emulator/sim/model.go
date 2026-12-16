@@ -59,7 +59,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 			return verifyPIN(p, &state.PIN, session, cmd), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			response := changeReference(p.PIN, &state.PIN, cmd)
-			if len(p.SigningAlgorithms) != 0 && response.SW == swOK {
+			if p.HasPrivateKeyOperations() && response.SW == swOK {
 				session.pin = false
 			} else {
 				session.updatePIN(p.PIN, response.SW)
@@ -178,7 +178,7 @@ func writePublicData(p profile.Profile, state *profile.State, session *cardSessi
 
 func verifyPIN(p profile.Profile, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
 	limits := p.PIN
-	tracksFreshPIN := len(p.SigningAlgorithms) != 0
+	tracksFreshPIN := p.HasPrivateKeyOperations()
 	if tracksFreshPIN && len(cmd.Data) != 0 {
 		session.pin = false
 	}
@@ -241,7 +241,7 @@ func resetRetry(p profile.Profile, state *profile.State, session *cardSession, c
 		state.PIN.Value = bytes.Clone(nextPIN)
 		state.PIN.Left = state.PIN.Max
 		state.PIN.Blocked = false
-		if len(p.SigningAlgorithms) != 0 {
+		if p.HasPrivateKeyOperations() {
 			session.pin = false
 		}
 	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected || (!wasBlocked && state.PUK.Blocked) {

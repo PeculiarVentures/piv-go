@@ -3,7 +3,6 @@ package sim
 import (
 	"crypto/subtle"
 	"encoding/binary"
-	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -16,11 +15,11 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 		return modelResponse{}, ErrUnmodeled
 	}
 	applet := session.selected[cmd.Channel]
-	if applet == profile.PIV && cmd.INS == 0x87 && len(p.SigningAlgorithms) != 0 {
+	if applet == profile.PIV && cmd.INS == 0x87 && p.HasPrivateKeyOperations() {
 		if cmd.P2 != byte(piv.SlotManagement) {
-			return yubiKeySign(p, state, cmd, session.pin, pinFresh)
+			return yubiKeyAuthenticateSlot(p, state, cmd, session.pin, pinFresh)
 		}
-		if slices.Contains(p.SigningAlgorithms, cmd.P1) {
+		if p.RetainsPrivateKey(cmd.P1) {
 			return responseStatus(iso7816.SwIncorrectP1P2), nil
 		}
 	}
@@ -45,7 +44,7 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 			return writePublicData(p, state, session, cmd)
 		case cmd.INS == 0x47:
 			return yubiKeyGenerateKey(p, state, session, cmd)
-		case p.YubiKeyQualifiedCrypto && cmd.INS == piv.InsImportKey:
+		case cmd.INS == piv.InsImportKey && (p.YubiKeyQualifiedCrypto || len(p.YubiKeyImportAlgorithms) != 0):
 			return yubiKeyImportKey(p, state, session, cmd)
 		case cmd.INS == 0xf6 && cmd.P1 == 0xff:
 			if !p.YubiKeyDeleteKey {
@@ -63,12 +62,17 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 	if native && applet == profile.OTP && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
 		return modelResponse{Data: []byte{p.Firmware[0], p.Firmware[1], p.Firmware[2], 0, 0, 0}, SW: swOK}, nil
 	}
-	if applet == profile.Management && cmd.INS == 0x1d && cmd.P1 == 0x00 && cmd.P2 == 0x00 && !cmd.HasLe {
-		var version *profile.Version
-		if native && !legacyCrypto {
-			version = p.Firmware
+	if applet == profile.Management && cmd.INS == 0x1d && cmd.P2 == 0x00 && !cmd.HasLe {
+		if p.YubiKeyPagedConfigMask != 0 && cmd.P1 <= 1 {
+			return yubiKeyReadPagedConfig(p, serial, cmd.P1), nil
 		}
-		return yubiKeyReadConfig(serial, p.YubiKeyUSBMask, version), nil
+		if cmd.P1 == 0x00 {
+			var version *profile.Version
+			if native && !legacyCrypto {
+				version = p.Firmware
+			}
+			return yubiKeyReadConfig(serial, p.YubiKeyUSBMask, version), nil
+		}
 	}
 	if applet != profile.PIV {
 		return modelResponse{}, ErrUnmodeled
@@ -109,6 +113,25 @@ func yubiKeyReadConfig(serial uint32, usbMask byte, version *profile.Version) mo
 		data = append(data, iso7816.EncodeTLV(0x05, version[:])...)
 		data = append(data, 0x0d, 2, 0, 0x10, 0x0e, 2, 0, 0x10) // PIV supported and enabled over NFC.
 	}
+	data[0] = byte(len(data) - 1)
+	return modelResponse{Data: data, SW: swOK}
+}
+
+func yubiKeyReadPagedConfig(p profile.Profile, serial uint32, page byte) modelResponse {
+	if page == 1 {
+		// Clear FIPS capable and approved masks.
+		return modelResponse{Data: []byte{8, 0x14, 2, 0, 0, 0x15, 2, 0, 0}, SW: swOK}
+	}
+	mask := binary.BigEndian.AppendUint16(nil, p.YubiKeyPagedConfigMask)
+	data := append([]byte{0}, iso7816.EncodeTLV(0x01, mask)...) // USB supported.
+	data = append(data, iso7816.EncodeTLV(0x03, mask)...)       // USB enabled.
+	data = append(data, 0x02, 4)
+	data = binary.BigEndian.AppendUint32(data, serial)
+	data = append(data, 0x04, 1, 0x03) // Ordinary USB-C keychain form factor.
+	data = append(data, iso7816.EncodeTLV(0x05, p.Firmware[:])...)
+	data = append(data, iso7816.EncodeTLV(0x0d, mask)...) // NFC supported.
+	data = append(data, iso7816.EncodeTLV(0x0e, mask)...) // NFC enabled.
+	data = append(data, 0x10, 1, 1)                       // More data.
 	data[0] = byte(len(data) - 1)
 	return modelResponse{Data: data, SW: swOK}
 }
