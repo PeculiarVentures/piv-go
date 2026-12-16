@@ -100,9 +100,10 @@ piv --sim-store "$LAB" --sim-id yk57 key generate 9a --alg ed25519
 piv --sim-store "$LAB" --sim-id yk57 key delete 9a
 ```
 
-The simulator saves the public key and slot metadata for a generated key.
-Signing, private key import, attestation, and Secure Messaging remain outside
-the virtual profiles. See [Profile coverage](emulator.md#profile-coverage).
+The public images save the public key and slot metadata for generated keys.
+The separate `yubikey5c-nfc-5-4-3-crypto@1` image persists generated
+P-256 test keys for signing through the PIV SDK. See [Shared cryptography
+and P-256 signing](emulator.md#shared-cryptography-and-p-256-signing).
 
 ### Work with a physical card
 

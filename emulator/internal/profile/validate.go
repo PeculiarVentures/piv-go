@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -271,15 +272,22 @@ func validSlot(p Profile, slot Slot) bool {
 			return false
 		}
 		payload := append(iso7816.EncodeTLV(0x80, []byte{slot.Algorithm}), slot.PublicKey...)
-		_, err := piv.ParsePublicKeyObject(iso7816.EncodeTLV(0x53, payload))
-		return err == nil
+		public, err := piv.ParsePublicKeyObject(iso7816.EncodeTLV(0x53, payload))
+		if err != nil {
+			return false
+		}
+		if !slices.Contains(p.SigningAlgorithms, slot.Algorithm) {
+			return slot.PrivateKeyPKCS8 == nil
+		}
+		key, err := cardcrypto.ParsePKCS8(YubiKeyCryptoAlgorithm(slot.Algorithm), slot.PrivateKeyPKCS8)
+		return err == nil && piv.PublicKeysEqual(key.Public(), public)
 	}
 	expected := "unknown"
 	if len(p.YubiKeyAlgorithms) != 0 {
 		expected = Absent
 	}
 	return slot.PrivateKey == expected && slot.Algorithm == 0 && slot.PublicKey == nil &&
-		slot.PINPolicy == 0 && slot.TouchPolicy == 0
+		slot.PINPolicy == 0 && slot.TouchPolicy == 0 && slot.PrivateKeyPKCS8 == nil
 }
 
 func validateCell(rule CellRule, cell Cell) error {
@@ -339,6 +347,10 @@ func validateDefinition(p Profile) error {
 		return errors.New("profile.Le is invalid")
 	}
 	modern := len(p.YubiKeyAlgorithms) != 0
+	if algorithms := p.SigningAlgorithms; len(algorithms) != 0 &&
+		(len(algorithms) != 1 || algorithms[0] != piv.AlgECCP256 || !slices.Contains(p.YubiKeyAlgorithms, algorithms[0])) {
+		return errors.New("profile signing algorithms are invalid")
+	}
 	referenceRetryCap := 15
 	if modern {
 		referenceRetryCap = 255
@@ -401,16 +413,10 @@ func validateDefinition(p Profile) error {
 func validYubiKeyAlgorithms(algorithms []byte) bool {
 	var seen [256]bool
 	for _, algorithm := range algorithms {
-		if seen[algorithm] {
+		if seen[algorithm] || YubiKeyCryptoAlgorithm(algorithm) == "" {
 			return false
 		}
 		seen[algorithm] = true
-		switch algorithm {
-		case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096,
-			piv.AlgECCP256, piv.AlgECCP384, piv.AlgEd25519, piv.AlgX25519:
-		default:
-			return false
-		}
 	}
 	return true
 }

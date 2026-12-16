@@ -2,16 +2,11 @@ package sim
 
 import (
 	"crypto"
-	"crypto/ecdh"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/rsa"
 	"fmt"
 	"maps"
 	"slices"
 
+	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -48,15 +43,26 @@ func yubiKeyGenerateKey(p profile.Profile, state *profile.State, session *cardSe
 		resp.SW = swWrongData
 		return resp, nil
 	}
-	template, err := generateYubiKeyPublicTemplate(algorithm)
+	key, err := cardcrypto.Generate(profile.YubiKeyCryptoAlgorithm(algorithm))
 	if err != nil {
 		return modelResponse{}, err
 	}
-	state.Slots = maps.Clone(state.Slots)
-	state.Slots[cmd.P2] = profile.Slot{
+	template, err := yubiKeyPublicTemplate(algorithm, key.Public())
+	if err != nil {
+		return modelResponse{}, err
+	}
+	slot := profile.Slot{
 		PrivateKey: "present", Algorithm: algorithm, PublicKey: template,
 		PINPolicy: pinPolicy, TouchPolicy: touchPolicy,
 	}
+	if slices.Contains(p.SigningAlgorithms, algorithm) {
+		slot.PrivateKeyPKCS8, err = key.MarshalPKCS8()
+		if err != nil {
+			return modelResponse{}, err
+		}
+	}
+	state.Slots = maps.Clone(state.Slots)
+	state.Slots[cmd.P2] = slot
 	resp.Data = template
 	resp.SW = swOK
 	return resp, nil
@@ -131,12 +137,8 @@ func yubiKeyDeleteKey(state *profile.State, session *cardSession, cmd apdu.Comma
 	return resp
 }
 
-func generateYubiKeyPublicTemplate(algorithm byte) ([]byte, error) {
-	key, err := generateYubiKeyPublicKey(algorithm)
-	if err != nil {
-		return nil, fmt.Errorf("generate emulator public key: %w", err)
-	}
-	object, err := piv.EncodePublicKeyObject(algorithm, key)
+func yubiKeyPublicTemplate(algorithm byte, public crypto.PublicKey) ([]byte, error) {
+	object, err := piv.EncodePublicKeyObject(algorithm, public)
 	if err != nil {
 		return nil, err
 	}
@@ -154,39 +156,4 @@ func generateYubiKeyPublicTemplate(algorithm byte) ([]byte, error) {
 		return nil, fmt.Errorf("generated emulator public object missing public key template")
 	}
 	return iso7816.EncodeTLV(template.Tag, template.Value), nil
-}
-
-// generateYubiKeyPublicKey only returns public material. The emulator models
-// key presence and metadata without retaining the generated private key.
-func generateYubiKeyPublicKey(algorithm byte) (crypto.PublicKey, error) {
-	switch algorithm {
-	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096:
-		bits := map[byte]int{piv.AlgRSA1024: 1024, piv.AlgRSA2048: 2048, piv.AlgRSA3072: 3072, piv.AlgRSA4096: 4096}[algorithm]
-		key, err := rsa.GenerateKey(rand.Reader, bits)
-		if err != nil {
-			return nil, err
-		}
-		return key.Public(), nil
-	case piv.AlgECCP256, piv.AlgECCP384:
-		curve := elliptic.P256()
-		if algorithm == piv.AlgECCP384 {
-			curve = elliptic.P384()
-		}
-		key, err := ecdsa.GenerateKey(curve, rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		return key.Public(), nil
-	case piv.AlgEd25519:
-		key, _, err := ed25519.GenerateKey(rand.Reader)
-		return key, err
-	case piv.AlgX25519:
-		key, err := ecdh.X25519().GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		return key.PublicKey(), nil
-	default:
-		return nil, fmt.Errorf("unsupported emulator key algorithm 0x%02X", algorithm)
-	}
 }

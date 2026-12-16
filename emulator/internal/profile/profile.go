@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"maps"
 
+	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -144,11 +145,14 @@ type Profile struct {
 	YubiKeyAlgorithms          []byte `json:",omitempty"`
 	YubiKeyDeleteKey           bool   `json:",omitempty"`
 	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
+	// SigningAlgorithms lists the PIV algorithms that retain private key material.
+	SigningAlgorithms []byte `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
 	p.ATR = bytes.Clone(p.ATR)
 	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
+	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
 	if p.Firmware != nil {
 		v := *p.Firmware
 		p.Firmware = &v
@@ -198,6 +202,8 @@ type Slot struct {
 	PublicKey   []byte `json:",omitempty"` // Complete 7F49 template.
 	PINPolicy   byte   `json:",omitempty"`
 	TouchPolicy byte   `json:",omitempty"`
+	// Only generated keys for modeled private operations include material.
+	PrivateKeyPKCS8 []byte `json:",omitempty"`
 }
 
 type Retry struct {
@@ -228,6 +234,7 @@ func (s State) Clone() State {
 	s.Slots = maps.Clone(s.Slots)
 	for key, slot := range s.Slots {
 		slot.PublicKey = bytes.Clone(slot.PublicKey)
+		slot.PrivateKeyPKCS8 = bytes.Clone(slot.PrivateKeyPKCS8)
 		s.Slots[key] = slot
 	}
 	s.PIN.Value = bytes.Clone(s.PIN.Value)
@@ -249,6 +256,30 @@ func ManagementKeySize(algorithm byte) int {
 		return 32
 	default:
 		return 0
+	}
+}
+
+// YubiKeyCryptoAlgorithm maps a native generation identifier to a key type.
+func YubiKeyCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
+	switch algorithm {
+	case piv.AlgRSA1024:
+		return cardcrypto.RSA1024
+	case piv.AlgRSA2048:
+		return cardcrypto.RSA2048
+	case piv.AlgRSA3072:
+		return cardcrypto.RSA3072
+	case piv.AlgRSA4096:
+		return cardcrypto.RSA4096
+	case piv.AlgECCP256:
+		return cardcrypto.ECDSAP256
+	case piv.AlgECCP384:
+		return cardcrypto.ECDSAP384
+	case piv.AlgEd25519:
+		return cardcrypto.Ed25519
+	case piv.AlgX25519:
+		return cardcrypto.X25519
+	default:
+		return ""
 	}
 }
 

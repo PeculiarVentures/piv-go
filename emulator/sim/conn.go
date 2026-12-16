@@ -154,6 +154,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	p := d.snapshot.Profile
 	cmd, err := apdu.Parse(raw)
 	if err != nil || !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+		d.session.pinFresh = false
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e)
 	}
@@ -163,6 +164,10 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		e.Fault = f.Point
 		return nil, notTransmitted{ErrTransport}
 	}
+	// PIN Always authorizes the next transmitted APDU. Consume the prior
+	// verification even if framing or the model rejects this command.
+	pinFresh := d.session.pinFresh
+	d.session.pinFresh = false
 	allowChain := p.PUTDataChaining && d.session.selected[cmd.Channel] == profile.PIV
 	continuationLimit := p.MaxResponse
 	if p.MaxContinuationResponse != 0 {
@@ -184,7 +189,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	next := before
 	session := d.session
 	challenge := slices.Clone(c.challenge)
-	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd)
+	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd, pinFresh)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}

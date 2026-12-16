@@ -29,6 +29,7 @@ type modelResponse struct {
 type cardSession struct {
 	selected [4]string
 	pin      bool
+	pinFresh bool // A successful VERIFY available to the next transmitted command.
 	mgm      bool
 }
 
@@ -44,7 +45,7 @@ func newCardSession(p profile.Profile) cardSession {
 
 func responseStatus(sw uint16) modelResponse { return modelResponse{SW: sw} }
 
-func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
+func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh bool) (modelResponse, error) {
 	if !cmd.Proprietary && cmd.INS == 0xa4 && cmd.P1 == 0x04 && cmd.P2 == 0x00 {
 		return selectApplet(p, session, challenge, cmd), nil
 	}
@@ -55,10 +56,14 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 		case cmd.INS == 0xcb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
 			return readPublicData(p, state, cmd)
 		case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
-			return verifyPIN(p.PIN, &state.PIN, session, cmd, p.PINStatusAlwaysCounter), nil
+			return verifyPIN(p, &state.PIN, session, cmd), nil
 		case cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x80:
 			response := changeReference(p.PIN, &state.PIN, cmd)
-			session.updatePIN(p.PIN, response.SW)
+			if len(p.SigningAlgorithms) != 0 && response.SW == swOK {
+				session.pin = false
+			} else {
+				session.updatePIN(p.PIN, response.SW)
+			}
 			return response, nil
 		case p.PUK.Max != 0 && cmd.INS == 0x24 && cmd.P1 == 0x00 && cmd.P2 == 0x81:
 			return changeReference(p.PUK, &state.PUK, cmd), nil
@@ -71,7 +76,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 	case profile.FusionDriver:
 		return dispatchFusion(p, state, session, challenge, serial, cmd)
 	case profile.YubiKeyDriver:
-		return dispatchYubiKey(p, state, session, challenge, serial, cmd)
+		return dispatchYubiKey(p, state, session, challenge, serial, cmd, pinFresh)
 	default:
 		return modelResponse{}, ErrUnmodeled
 	}
@@ -168,7 +173,12 @@ func writePublicData(p profile.Profile, state *profile.State, session *cardSessi
 	return resp, nil
 }
 
-func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command, alwaysCounter bool) modelResponse {
+func verifyPIN(p profile.Profile, retry *profile.Retry, session *cardSession, cmd apdu.Command) modelResponse {
+	limits := p.PIN
+	tracksFreshPIN := len(p.SigningAlgorithms) != 0
+	if tracksFreshPIN && len(cmd.Data) != 0 {
+		session.pin = false
+	}
 	if cmd.HasLe || len(cmd.Data) != 0 && len(cmd.Data) != 8 {
 		// The profiles assume a malformed presentation with 6700 clears
 		// session authorization without spending an attempt.
@@ -181,7 +191,7 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 		switch {
 		case retry.Blocked:
 			return responseStatus(limits.BlockedSW)
-		case session.pin && !alwaysCounter:
+		case session.pin && !p.PINStatusAlwaysCounter:
 			return responseStatus(swOK)
 		default:
 			return responseStatus(retrySW(retry.Left))
@@ -193,6 +203,7 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 	}
 	status := checkReference(limits, retry, value)
 	session.updatePIN(limits, status)
+	session.pinFresh = tracksFreshPIN && status == swOK
 	return responseStatus(status)
 }
 
@@ -227,6 +238,9 @@ func resetRetry(p profile.Profile, state *profile.State, session *cardSession, c
 		state.PIN.Value = bytes.Clone(nextPIN)
 		state.PIN.Left = state.PIN.Max
 		state.PIN.Blocked = false
+		if len(p.SigningAlgorithms) != 0 {
+			session.pin = false
+		}
 	} else if _, rejected := iso7816.IsPINRetryStatus(status); rejected || (!wasBlocked && state.PUK.Blocked) {
 		session.pin = false
 	}

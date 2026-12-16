@@ -12,14 +12,15 @@ import (
 )
 
 const (
-	FusionID            = "fusion-lab@1"
-	SplitID             = "safenet-split-lab@1"
-	NEOID               = "neo-lab@1"
-	YubiKey4ID          = "yubikey4-4-2-8@1"
-	QualifiedNEOID      = "neo-lab@2"
-	QualifiedYubiKey4ID = "yubikey4-4-2-8@2"
-	YubiKey5C543ID      = "yubikey5c-nfc-5-4-3@1"
-	YubiKey5C573ID      = "yubikey5c-nfc-5-7-3@1"
+	FusionID             = "fusion-lab@1"
+	SplitID              = "safenet-split-lab@1"
+	NEOID                = "neo-lab@1"
+	YubiKey4ID           = "yubikey4-4-2-8@1"
+	QualifiedNEOID       = "neo-lab@2"
+	QualifiedYubiKey4ID  = "yubikey4-4-2-8@2"
+	YubiKey5C543ID       = "yubikey5c-nfc-5-4-3@1"
+	YubiKey5C543CryptoID = "yubikey5c-nfc-5-4-3@2"
+	YubiKey5C573ID       = "yubikey5c-nfc-5-7-3@1"
 
 	CHUIDArtifact       = "chuid-synthetic@1"
 	CertificateArtifact = "certificate-synthetic@1"
@@ -67,14 +68,15 @@ var (
 		{0x9e, "5FC101", "FFF301"},
 	}
 	profiles = map[string]Profile{
-		FusionID:            safeNetProfile(false),
-		SplitID:             safeNetProfile(true),
-		NEOID:               neoProfile(),
-		YubiKey4ID:          yubiKey4Profile(),
-		QualifiedNEOID:      qualifiedNEOProfile(),
-		QualifiedYubiKey4ID: qualifiedYubiKey4Profile(),
-		YubiKey5C543ID:      yubiKey5CProfile(YubiKey5C543ID, Version{5, 4, 3}),
-		YubiKey5C573ID:      yubiKey5CProfile(YubiKey5C573ID, Version{5, 7, 3}),
+		FusionID:             safeNetProfile(false),
+		SplitID:              safeNetProfile(true),
+		NEOID:                neoProfile(),
+		YubiKey4ID:           yubiKey4Profile(),
+		QualifiedNEOID:       qualifiedNEOProfile(),
+		QualifiedYubiKey4ID:  qualifiedYubiKey4Profile(),
+		YubiKey5C543ID:       yubiKey5CProfile(YubiKey5C543ID, Version{5, 4, 3}),
+		YubiKey5C543CryptoID: yubiKey5C543CryptoProfile(),
+		YubiKey5C573ID:       yubiKey5CProfile(YubiKey5C573ID, Version{5, 7, 3}),
 	}
 	images = map[string]Image{
 		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
@@ -107,6 +109,7 @@ var (
 		"yubikey5c-nfc-5-4-3-public@1": image("yubikey5c-nfc-5-4-3-public@1", YubiKey5C543ID, "Modeled YubiKey 5C NFC (5.4.3) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
+		"yubikey5c-nfc-5-4-3-crypto@1": image("yubikey5c-nfc-5-4-3-crypto@1", YubiKey5C543CryptoID, "Modeled YubiKey 5C NFC (5.4.3) with P-256 signing and initially empty key and certificate slots", make(map[string]CellSpec)),
 		"yubikey5c-nfc-5-7-3-public@1": image("yubikey5c-nfc-5-7-3-public@1", YubiKey5C573ID, "Modeled YubiKey 5C NFC (5.7.3) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
@@ -315,6 +318,13 @@ func yubiKey5CProfile(id string, firmware Version) Profile {
 		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
 		p.addYubiKeySlot(slot, fmt.Sprintf("%X", cert), true, source)
 	}
+	return p
+}
+
+func yubiKey5C543CryptoProfile() Profile {
+	p := yubiKey5CProfile(YubiKey5C543CryptoID, Version{5, 4, 3})
+	p.SigningAlgorithms = []byte{piv.AlgECCP256}
+	p.Source = Source{"derived", "https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html"}
 	return p
 }
 

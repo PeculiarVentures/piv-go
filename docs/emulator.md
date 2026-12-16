@@ -81,6 +81,7 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
 | `yubikey5c-nfc-5-7-3-public@1` | Non-FIPS YubiKey 5C NFC 5.7.3. Same read paths as 5.4.3 with a distinct firmware and default management algorithm | Same credential and public object workflows, plus additional generation algorithms and native deletion |
+| `yubikey5c-nfc-5-4-3-crypto@1` | YubiKey 5C NFC 5.4.3 signing image with empty user slots | 5.4.3 credential and public object workflows, plus P-256 signing and persistent test keys |
 
 For new comparisons with NEO and YubiKey 4, create an instance from the
 corresponding `@2` image. Open snapshots with a build that supports their
@@ -131,11 +132,35 @@ The 5.7.3 model follows YubiKey Manager's 5.7.0 version check for these
 algorithms and native deletion. The Technical Manual's command sections list
 5.7.4. Exact 5.7.3 behavior awaits physical qualification. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
 
-Generation stores public metadata and slot state for the four primary and
-twenty retired user slots. The simulator discards the generated private
-material. The native delete command clears the key metadata and preserves the
-certificate and any separate public object for the SDK to clean up. The
-simulator uses its own object and transport limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+The public images store generated public metadata and slot state for the four
+primary and twenty retired user slots. The native delete command clears the
+key metadata and preserves the certificate and any separate public object
+for the SDK to clean up. The simulator uses its own object and transport
+limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+
+### Shared cryptography and P-256 signing
+
+The shared emulator package generates keys and signs with RSA-1024,
+RSA-2048, RSA-3072, RSA-4096, ECDSA P-256, P-384, P-521, and Ed25519.
+RSA signing tests cover PKCS#1 v1.5 and PSS. The simulator profiles define
+the algorithms available through card commands.
+
+The `yubikey5c-nfc-5-4-3-crypto@1` image enables P-256 signing through the
+PIV SDK's `SignECDSA` method. Use the existing certificate write path to
+install a certificate for a generated slot key. The image models `Never`,
+`Once`, and `Always` PIN policies for signing with touch policy `Never`.
+`Once` requires successful VERIFY with a PIN in the current session.
+`Always` requires successful VERIFY with a PIN as the immediately preceding
+command. The signing APDU accepts P-256 digest values from 1 to 32 bytes.
+[Yubico PIN and touch policies](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-touch-policies.html)
+
+This image stores the generated P-256 test key in the card snapshot as PKCS#8.
+Memory and file repositories can reopen that snapshot and use the same key
+with a fresh PIN session. File snapshots store test private keys without
+encryption under the store's private directory and file permissions. Use
+this image for synthetic test keys. Certificates remain independent PIV
+objects. Existing public snapshots retain their original read and mutation
+behavior.
 
 ### Hardware-qualified YubiKey profiles
 
@@ -213,15 +238,20 @@ The split profile models the same response. Other selectors require explicit
 profile coverage, so an unrecognized selector in the standard PIV tag range
 still returns a simulator error. [Fusion observation](safenet-fusion.md#empty-public-objects-during-reset).
 
-In the simulator, VERIFY with a valid PIN and successful CHANGE PIN
-establish authorization. A rejected PIN presentation clears it when the
-response is `63Cx` or when it exhausts retries with `6983`. Empty VERIFY
-leaves authorization and retry counts intact. A successful RESET RETRY
-preserves the previous authorization. A rejected RESET RETRY clears it
-when the command spends a PUK attempt. A `6A80` format
-rejection preserves both authorization and retry counts. The modeled
-profiles assume that a data-carrying VERIFY rejected with `6700` clears
-authorization without spending an attempt.
+In the public images, VERIFY with a valid PIN and successful CHANGE PIN
+establish session authorization. A rejected PIN presentation clears it on
+`63Cx` or `6983`. Empty VERIFY leaves authorization and retry counts
+intact. A successful RESET RETRY preserves the previous authorization,
+and a rejected RESET RETRY clears it when the command spends a PUK attempt.
+A `6A80` format rejection preserves authorization and retry counts.
+A data-carrying VERIFY rejected with `6700` clears authorization without
+spending an attempt.
+
+In the P-256 signing image, successful CHANGE PIN and RESET RETRY clear
+the `Once` authorization. A rejected VERIFY with PIN data also clears it.
+Empty VERIFY leaves `Once` authorization intact and consumes the `Always`
+authorization for the next command.
+
 Chained PUT DATA accepts both the standard final APDU with no `Le` and the
 form emitted by the PIV client with `Le`. [NIST SP 800-73-5 Part 2, §§3.2–3.3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf#page=23).
 
@@ -232,5 +262,5 @@ fixtures and call `Verify` to catch an unfinished exchange or a mismatch even
 if the application handled its original error. Interactive simulation is
 useful when testing separate initial states, retries, and connection faults.
 
-Signing, private key import, hardware attestation, Secure Messaging, and
-virtual system PC/SC readers are outside this release's scope.
+Private key import, hardware attestation, Secure Messaging, and virtual
+system PC/SC readers are outside this release's scope.

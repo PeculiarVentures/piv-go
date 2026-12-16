@@ -3,6 +3,7 @@ package sim
 import (
 	"crypto/subtle"
 	"encoding/binary"
+	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -10,18 +11,24 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
+func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh bool) (modelResponse, error) {
 	if cmd.Proprietary {
 		return modelResponse{}, ErrUnmodeled
 	}
 	applet := session.selected[cmd.Channel]
 	modern := len(p.YubiKeyAlgorithms) != 0
 	if modern && applet == profile.PIV {
+		signing := len(p.SigningAlgorithms) != 0
 		switch {
 		case cmd.INS == 0xf7:
 			return yubiKeyMetadata(p, state, cmd)
 		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
+			if slices.Contains(p.SigningAlgorithms, cmd.P1) {
+				return responseStatus(iso7816.SwIncorrectP1P2), nil
+			}
 			return yubiKeyAuthenticateManagement(state, session, challenge, cmd)
+		case cmd.INS == 0x87 && signing:
+			return yubiKeySign(p, state, cmd, session.pin, pinFresh)
 		case cmd.INS == 0xff && cmd.P1 == 0xff:
 			return yubiKeySetManagementKey(state, session, challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
