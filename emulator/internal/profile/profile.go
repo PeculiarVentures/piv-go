@@ -4,6 +4,8 @@ package profile
 import (
 	"bytes"
 	"maps"
+
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 const (
@@ -129,10 +131,16 @@ type Profile struct {
 	PINStatusAlwaysCounter bool   `json:",omitempty"`
 	YubiKeyOCCMetadataSW   uint16 `json:",omitempty"`
 	YubiKeyUSBMask         byte   `json:",omitempty"`
+
+	// A nonempty algorithm list opts the profile into native YubiKey PIV mutations.
+	YubiKeyAlgorithms          []byte `json:",omitempty"`
+	YubiKeyDeleteKey           bool   `json:",omitempty"`
+	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
 	p.ATR = bytes.Clone(p.ATR)
+	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
 	if p.Firmware != nil {
 		v := *p.Firmware
 		p.Firmware = &v
@@ -177,7 +185,11 @@ type Cell struct {
 }
 
 type Slot struct {
-	PrivateKey string
+	PrivateKey  string
+	Algorithm   byte   `json:",omitempty"`
+	PublicKey   []byte `json:",omitempty"` // Complete 7F49 template.
+	PINPolicy   byte   `json:",omitempty"`
+	TouchPolicy byte   `json:",omitempty"`
 }
 
 type Retry struct {
@@ -193,6 +205,10 @@ type State struct {
 	PIN   Retry
 	PUK   Retry
 	MGM   Retry
+
+	// Native YubiKey management authentication has no retry counter.
+	ManagementAlgorithm byte   `json:",omitempty"`
+	ManagementKey       []byte `json:",omitempty"`
 }
 
 func (s State) Clone() State {
@@ -202,10 +218,30 @@ func (s State) Clone() State {
 		s.Cells[key] = cell
 	}
 	s.Slots = maps.Clone(s.Slots)
+	for key, slot := range s.Slots {
+		slot.PublicKey = bytes.Clone(slot.PublicKey)
+		s.Slots[key] = slot
+	}
 	s.PIN.Value = bytes.Clone(s.PIN.Value)
 	s.PUK.Value = bytes.Clone(s.PUK.Value)
 	s.MGM.Value = bytes.Clone(s.MGM.Value)
+	s.ManagementKey = bytes.Clone(s.ManagementKey)
 	return s
+}
+
+// ManagementKeySize returns the native management key length, or zero for an
+// unsupported algorithm.
+func ManagementKeySize(algorithm byte) int {
+	switch algorithm {
+	case piv.Alg3DES, piv.AlgAES192:
+		return 24
+	case piv.AlgAES128:
+		return 16
+	case piv.AlgAES256:
+		return 32
+	default:
+		return 0
+	}
 }
 
 // Spec is an image composed from named cells and optional initial retry overrides.

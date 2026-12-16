@@ -1,21 +1,55 @@
 package sim
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func dispatchYubiKey(p profile.Profile, serial uint32, applet string, cmd apdu.Command) (modelResponse, error) {
-	if cmd.Proprietary || len(cmd.Data) != 0 {
+func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
+	if cmd.Proprietary {
+		return modelResponse{}, ErrUnmodeled
+	}
+	applet := session.selected[cmd.Channel]
+	modern := len(p.YubiKeyAlgorithms) != 0
+	if modern && applet == profile.PIV {
+		switch {
+		case cmd.INS == 0xf7:
+			return yubiKeyMetadata(p, state, cmd)
+		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
+			return yubiKeyAuthenticateManagement(state, session, challenge, cmd)
+		case cmd.INS == 0xff && cmd.P1 == 0xff:
+			return yubiKeySetManagementKey(state, session, challenge, cmd)
+		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
+			return writePublicData(p, state, session, cmd)
+		case cmd.INS == 0x47:
+			return yubiKeyGenerateKey(p, state, session, cmd)
+		case cmd.INS == 0xf6 && cmd.P1 == 0xff:
+			if !p.YubiKeyDeleteKey {
+				return responseStatus(iso7816.SwInsNotSupported), nil
+			}
+			return yubiKeyDeleteKey(state, session, cmd), nil
+		}
+	}
+	if len(cmd.Data) != 0 {
 		return modelResponse{}, ErrUnmodeled
 	}
 	if p.OTPSerial && applet == profile.OTP && cmd.INS == 0x01 && cmd.P1 == 0x10 && cmd.P2 == 0x00 {
 		return modelResponse{Data: binary.BigEndian.AppendUint32(nil, serial), SW: swOK}, nil
 	}
+	if modern && applet == profile.OTP && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
+		return modelResponse{Data: []byte{p.Firmware[0], p.Firmware[1], p.Firmware[2], 0, 0, 0}, SW: swOK}, nil
+	}
 	if applet == profile.Management && cmd.INS == 0x1d && cmd.P1 == 0x00 && cmd.P2 == 0x00 && !cmd.HasLe {
-		return yubiKeyReadConfig(serial, p.YubiKeyUSBMask), nil
+		var version *profile.Version
+		if modern {
+			version = p.Firmware
+		}
+		return yubiKeyReadConfig(serial, p.YubiKeyUSBMask, version), nil
 	}
 	if applet != profile.PIV {
 		return modelResponse{}, ErrUnmodeled
@@ -39,15 +73,59 @@ func dispatchYubiKey(p profile.Profile, serial uint32, applet string, cmd apdu.C
 	}
 }
 
-func yubiKeyReadConfig(serial uint32, usbMask byte) modelResponse {
+func yubiKeyReadConfig(serial uint32, usbMask byte, version *profile.Version) modelResponse {
 	if usbMask == 0 {
-		usbMask = 0x10 // PIV capability in the original profile.
+		usbMask = 0x10 // PIV capability.
 	}
-	data := []byte{0, 0x01, 1, usbMask, 0x02, 4}
+	usb := []byte{usbMask}
+	if version != nil {
+		usb = []byte{0, usbMask}
+	}
+	data := append([]byte{0}, iso7816.EncodeTLV(0x01, usb)...)
+	data = append(data, 0x02, 4)
 	data = binary.BigEndian.AppendUint32(data, serial)
-	data = append(data, 0x03, 1, usbMask)
+	data = append(data, iso7816.EncodeTLV(0x03, usb)...)
+	if version != nil {
+		data = append(data, 0x04, 1, 0x03) // USB-C keychain form factor.
+		data = append(data, iso7816.EncodeTLV(0x05, version[:])...)
+		data = append(data, 0x0d, 2, 0, 0x10, 0x0e, 2, 0, 0x10) // PIV supported and enabled over NFC.
+	}
 	data[0] = byte(len(data) - 1)
 	return modelResponse{Data: data, SW: swOK}
+}
+
+func yubiKeyMetadata(p profile.Profile, state *profile.State, cmd apdu.Command) (modelResponse, error) {
+	if cmd.P1 != 0 {
+		return responseStatus(iso7816.SwIncorrectP1P2), nil
+	}
+	if len(cmd.Data) != 0 || cmd.HasLe {
+		return responseStatus(swWrongLength), nil
+	}
+	switch cmd.P2 {
+	case 0x80:
+		return yubiKeyRetryMetadata(state.PIN, factoryPIN, "80"), nil
+	case 0x81:
+		return yubiKeyRetryMetadata(state.PUK, factoryPUK, "81"), nil
+	case byte(piv.SlotManagement):
+		return yubiKeyManagementMetadata(state), nil
+	case 0x96:
+		if p.YubiKeyOCCMetadataSW != 0 {
+			return responseStatus(p.YubiKeyOCCMetadataSW), nil
+		}
+	}
+	if slot, ok := state.Slots[cmd.P2]; ok {
+		return yubiKeySlotMetadata(slot, piv.Slot(cmd.P2))
+	}
+	return modelResponse{}, ErrUnmodeled
+}
+
+func yubiKeyRetryMetadata(retry profile.Retry, factory, selector string) modelResponse {
+	isDefault := byte(subtle.ConstantTimeCompare(retry.Value, []byte(factory)))
+	return modelResponse{
+		Data:     []byte{0x01, 1, 0xff, 0x05, 1, isDefault, 0x06, 2, byte(retry.Max), byte(retry.Left)},
+		SW:       swOK,
+		Selector: selector,
+	}
 }
 
 func yubiKeyMetadataReference(ref byte) bool {

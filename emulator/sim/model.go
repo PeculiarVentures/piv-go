@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -70,7 +71,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 	case profile.FusionDriver:
 		return dispatchFusion(p, state, session, challenge, serial, cmd)
 	case profile.YubiKeyDriver:
-		return dispatchYubiKey(p, serial, name, cmd)
+		return dispatchYubiKey(p, state, session, challenge, serial, cmd)
 	default:
 		return modelResponse{}, ErrUnmodeled
 	}
@@ -136,6 +137,35 @@ func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (
 		}
 	}
 	return modelResponse{}, ErrUnmodeled
+}
+
+func writePublicData(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
+	selector, value, ok := parseSelector(cmd.Data, 0x5c)
+	if !ok {
+		return responseStatus(swWrongData), nil
+	}
+	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
+	binding, ok := p.Binding(address)
+	if !ok || binding.Kind != profile.PIV53 || !binding.WriteMGM {
+		return modelResponse{}, ErrUnmodeled
+	}
+	resp := modelResponse{SW: swWrongData, Selector: binding.Address.Selector}
+	if !session.mgm {
+		resp.SW = swSecurityStatus
+		return resp, nil
+	}
+	rule := p.Cells[binding.Cell]
+	if len(value) > rule.MaxSize || !profile.ValidPIV53(value) {
+		return resp, nil
+	}
+	cell := profile.Cell{Present: true, Data: bytes.Clone(value)}
+	if binding.ClearEmpty && bytes.Equal(value, []byte{0x53, 0x00}) {
+		cell = profile.Cell{}
+	}
+	state.Cells = maps.Clone(state.Cells)
+	state.Cells[binding.Cell] = cell
+	resp.SW = swOK
+	return resp, nil
 }
 
 func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command, alwaysCounter bool) modelResponse {

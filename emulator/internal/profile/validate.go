@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 var versionedID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$`)
@@ -30,7 +32,8 @@ func Resolve(spec Spec) (Profile, State, error) {
 	if err := validateDefinition(p); err != nil {
 		return Profile{}, State{}, err
 	}
-	s := State{Cells: make(map[string]Cell, len(p.Cells)), Slots: make(map[byte]Slot, len(mainSlots))}
+	slots := p.userSlots()
+	s := State{Cells: make(map[string]Cell, len(p.Cells)), Slots: make(map[byte]Slot, len(slots))}
 	for id := range p.Cells {
 		s.Cells[id] = Cell{}
 	}
@@ -45,8 +48,12 @@ func Resolve(spec Spec) (Profile, State, error) {
 		}
 		s.Cells[id] = value
 	}
-	for _, slot := range mainSlots {
-		s.Slots[slot.slot] = Slot{PrivateKey: "unknown"}
+	keyState := "unknown"
+	if len(p.YubiKeyAlgorithms) != 0 {
+		keyState = Absent
+	}
+	for _, slot := range slots {
+		s.Slots[slot] = Slot{PrivateKey: keyState}
 	}
 	if err := initializeCounters(p, spec.Retries, &s); err != nil {
 		return Profile{}, State{}, err
@@ -155,6 +162,14 @@ func Validate(p Profile, s State) error {
 	if err := validateCells(p, s); err != nil {
 		return err
 	}
+	size := ManagementKeySize(s.ManagementAlgorithm)
+	if len(p.YubiKeyAlgorithms) != 0 {
+		if size == 0 || len(s.ManagementKey) != size {
+			return errors.New("state management key is invalid")
+		}
+	} else if s.ManagementAlgorithm != 0 || s.ManagementKey != nil {
+		return errors.New("state has unsupported native management credentials")
+	}
 	for _, field := range []struct {
 		name   string
 		limits RetryLimits
@@ -189,7 +204,8 @@ func ValidReference(value []byte) bool {
 }
 
 func validateCells(p Profile, s State) error {
-	if len(s.Cells) != len(p.Cells) || len(s.Slots) != len(mainSlots) {
+	slots := p.userSlots()
+	if len(s.Cells) != len(p.Cells) || len(s.Slots) != len(slots) {
 		return errors.New("state cells or slots do not match profile")
 	}
 	total := 0
@@ -206,12 +222,50 @@ func validateCells(p Profile, s State) error {
 			return errors.New("state.Cells exceeds image size limit")
 		}
 	}
-	for _, slot := range mainSlots {
-		if s.Slots[slot.slot].PrivateKey != "unknown" {
+	for _, slot := range slots {
+		if !validSlot(p, s.Slots[slot]) {
 			return errors.New("state.Slots has invalid private key state")
 		}
 	}
 	return nil
+}
+
+func (p Profile) userSlots() []byte {
+	slots := make([]byte, 0, len(mainSlots))
+	for _, slot := range mainSlots {
+		slots = append(slots, slot.slot)
+	}
+	if len(p.YubiKeyAlgorithms) != 0 {
+		for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
+			slots = append(slots, slot)
+		}
+	}
+	return slots
+}
+
+func validSlot(p Profile, slot Slot) bool {
+	if len(p.YubiKeyAlgorithms) != 0 && slot.PrivateKey == "present" {
+		if !slices.Contains(p.YubiKeyAlgorithms, slot.Algorithm) ||
+			slot.PINPolicy < piv.PinPolicyNever || slot.PINPolicy > piv.PinPolicyAlways ||
+			slot.TouchPolicy < piv.TouchPolicyNever || slot.TouchPolicy > piv.TouchPolicyCached {
+			return false
+		}
+		if len(slot.PublicKey) == 0 || slot.PublicKey[0] != 0x7f {
+			return false
+		}
+		if _, ok := FixedTLV(slot.PublicKey[1:], 0x49); !ok {
+			return false
+		}
+		payload := append(iso7816.EncodeTLV(0x80, []byte{slot.Algorithm}), slot.PublicKey...)
+		_, err := piv.ParsePublicKeyObject(iso7816.EncodeTLV(0x53, payload))
+		return err == nil
+	}
+	expected := "unknown"
+	if len(p.YubiKeyAlgorithms) != 0 {
+		expected = Absent
+	}
+	return slot.PrivateKey == expected && slot.Algorithm == 0 && slot.PublicKey == nil &&
+		slot.PINPolicy == 0 && slot.TouchPolicy == 0
 }
 
 func validateCell(rule CellRule, cell Cell) error {
@@ -286,6 +340,15 @@ func validateDefinition(p Profile) error {
 	if p.MGM.BlockOnLastFailure {
 		return errors.New("profile MGM cannot return a blocked status on the last attempt")
 	}
+	modern := len(p.YubiKeyAlgorithms) != 0
+	if modern {
+		if p.Driver != YubiKeyDriver || p.Firmware == nil || p.PUK.Max == 0 ||
+			ManagementKeySize(p.YubiKeyManagementAlgorithm) == 0 || !validYubiKeyAlgorithms(p.YubiKeyAlgorithms) {
+			return errors.New("profile native YubiKey capabilities are invalid")
+		}
+	} else if p.YubiKeyDeleteKey || p.YubiKeyManagementAlgorithm != 0 {
+		return errors.New("profile has unsupported native YubiKey capabilities")
+	}
 	switch p.Driver {
 	case FusionDriver:
 		if p.AdapterKey != "safenet" || p.PUK.Max == 0 || p.MGM.Max == 0 ||
@@ -296,7 +359,7 @@ func validateDefinition(p Profile) error {
 		}
 	case YubiKeyDriver:
 		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 ||
-			p.PUTDataChaining || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
+			(p.PUTDataChaining && !modern) || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
 			!validFailureSW(p.YubiKeyMetadataSW) || (p.YubiKeySerialSW != iso7816.SwSuccess && !validFailureSW(p.YubiKeySerialSW)) ||
 			!validFailureSW(p.YubiKeyPUKStatusSW) || (p.YubiKeyOCCMetadataSW != 0 && !validFailureSW(p.YubiKeyOCCMetadataSW)) {
 			return errors.New("YubiKey profile capabilities are invalid")
@@ -308,6 +371,23 @@ func validateDefinition(p Profile) error {
 		return err
 	}
 	return validateBindings(p, aids)
+}
+
+func validYubiKeyAlgorithms(algorithms []byte) bool {
+	var seen [256]bool
+	for _, algorithm := range algorithms {
+		if seen[algorithm] {
+			return false
+		}
+		seen[algorithm] = true
+		switch algorithm {
+		case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096,
+			piv.AlgECCP256, piv.AlgECCP384, piv.AlgEd25519, piv.AlgX25519:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func validateApplets(p Profile) (map[string]string, error) {
@@ -371,6 +451,7 @@ func validateApplets(p Profile) (map[string]string, error) {
 func validateBindings(p Profile, aids map[string]string) error {
 	addresses := make(map[Address]bool)
 	bound := make(map[string]bool)
+	managementSupported := p.MGM.Max != 0 || p.YubiKeyManagementAlgorithm != 0
 	for _, b := range p.Bindings {
 		a := b.Address
 		if addresses[a] || !validHex(a.Selector, 1, 4) || !validSource(b.Source) {
@@ -388,7 +469,7 @@ func validateBindings(p Profile, aids map[string]string) error {
 		cell, exists := p.Cells[b.Cell]
 		if !exists || aids[a.AID] != PIV || a.Namespace != PIVData || b.Kind != cell.Format ||
 			!validFailureSW(b.AbsentSW) || b.Property != "" ||
-			(b.WriteMGM && (b.Kind != PIV53 || p.MGM.Max == 0)) || (b.ClearEmpty && !b.WriteMGM) {
+			(b.WriteMGM && (b.Kind != PIV53 || !managementSupported)) || (b.ClearEmpty && !b.WriteMGM) {
 			return errors.New("profile.Bindings is incompatible with its cell or applet")
 		}
 		bound[b.Cell] = true

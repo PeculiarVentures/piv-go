@@ -157,7 +157,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e)
 	}
-	e.Class = commandClass(cmd)
+	e.Class = commandClass(p, cmd)
 	d.markMatches(e.Class)
 	if f := d.takeFault(e.Class, FaultRejectBefore); f.Point != "" {
 		e.Fault = f.Point
@@ -254,7 +254,8 @@ func (c *Conn) unmodeled(e *Event) error {
 	return ErrUnmodeled
 }
 
-func commandClass(c apdu.Command) CommandClass {
+func commandClass(p profile.Profile, c apdu.Command) CommandClass {
+	modernYubiKey := p.YubiKeyManagementAlgorithm != 0 && !c.Proprietary
 	switch c.INS {
 	case 0xA4:
 		return CommandSelect
@@ -276,8 +277,12 @@ func commandClass(c apdu.Command) CommandClass {
 		return CommandChangeRef
 	case 0x2C:
 		return CommandResetRetry
+	case 0x47:
+		if modernYubiKey {
+			return CommandGenerateKey
+		}
 	case 0x87:
-		if c.P1 == 0x08 && c.P2 == 0x9B {
+		if c.P2 == byte(piv.SlotManagement) && (c.P1 == piv.AlgAES128 || modernYubiKey) {
 			switch fusionAuthStep(c.Data) {
 			case 0x81:
 				return CommandGAChallenge
@@ -287,6 +292,14 @@ func commandClass(c apdu.Command) CommandClass {
 		}
 	case 0xC0:
 		return CommandGetResponse
+	case 0xF6:
+		if modernYubiKey && c.P1 == 0xFF {
+			return CommandDeleteKey
+		}
+	case 0xFF:
+		if modernYubiKey && c.P1 == 0xFF {
+			return CommandSetManagementKey
+		}
 	}
 	return CommandVendor
 }
