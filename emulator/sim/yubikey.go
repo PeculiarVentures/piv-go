@@ -3,7 +3,6 @@ package sim
 import (
 	"crypto/subtle"
 	"encoding/binary"
-	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -16,11 +15,11 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 		return modelResponse{}, ErrUnmodeled
 	}
 	applet := session.selected[cmd.Channel]
-	if applet == profile.PIV && cmd.INS == 0x87 && len(p.SigningAlgorithms) != 0 {
+	if applet == profile.PIV && cmd.INS == 0x87 && p.HasPrivateKeyOperations() {
 		if cmd.P2 != byte(piv.SlotManagement) {
-			return yubiKeySign(p, state, cmd, session.pin, pinFresh)
+			return yubiKeyAuthenticateSlot(p, state, cmd, session.pin, pinFresh)
 		}
-		if slices.Contains(p.SigningAlgorithms, cmd.P1) {
+		if p.RetainsPrivateKey(cmd.P1) {
 			return responseStatus(iso7816.SwIncorrectP1P2), nil
 		}
 	}
@@ -45,7 +44,7 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 			return writePublicData(p, state, session, cmd)
 		case cmd.INS == 0x47:
 			return yubiKeyGenerateKey(p, state, session, cmd)
-		case p.YubiKeyQualifiedCrypto && cmd.INS == piv.InsImportKey:
+		case cmd.INS == piv.InsImportKey && (p.YubiKeyQualifiedCrypto || len(p.YubiKeyImportAlgorithms) != 0):
 			return yubiKeyImportKey(p, state, session, cmd)
 		case cmd.INS == 0xf6 && cmd.P1 == 0xff:
 			if !p.YubiKeyDeleteKey {

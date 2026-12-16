@@ -71,11 +71,21 @@ func Generate(algorithm Algorithm) (Key, error) {
 
 // ParsePKCS8 restores a key from the emulator's canonical PKCS #8 snapshot encoding.
 func ParsePKCS8(algorithm Algorithm, der []byte) (Key, error) {
+	return parsePKCS8(algorithm, der, false)
+}
+
+// ParseImportedPKCS8 restores an imported key. YubiKey RSA import selects
+// the algorithm by modulus byte width, which permits leading zero bits.
+func ParseImportedPKCS8(algorithm Algorithm, der []byte) (Key, error) {
+	return parsePKCS8(algorithm, der, true)
+}
+
+func parsePKCS8(algorithm Algorithm, der []byte, imported bool) (Key, error) {
 	private, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
 		return Key{}, errors.New("invalid PKCS #8 key")
 	}
-	if !algorithm.matches(private) {
+	if !algorithm.matches(private, imported) {
 		return Key{}, fmt.Errorf("PKCS #8 key does not match %q", algorithm)
 	}
 	key := Key{private: private}
@@ -124,9 +134,14 @@ func (k Key) MarshalPKCS8() ([]byte, error) {
 	return der, nil
 }
 
-func (a Algorithm) matches(private crypto.PrivateKey) bool {
+func (a Algorithm) matches(private crypto.PrivateKey, imported bool) bool {
 	switch key := private.(type) {
 	case *rsa.PrivateKey:
+		if imported {
+			bits := a.rsaBits()
+			return bits/8 == key.Size() && key.E == rsaImportExponent && len(key.Primes) == 2 &&
+				key.Primes[0].BitLen() <= bits/2 && key.Primes[1].BitLen() <= bits/2
+		}
 		return a.rsaBits() == key.N.BitLen()
 	case *ecdsa.PrivateKey:
 		return a.ecdsaCurve() == key.Curve

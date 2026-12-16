@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -293,7 +292,7 @@ func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell, chec
 	if slot.PrivateKey == "present" {
 		initialAlgorithm, seeded := p.InitialSigningKeys[reference]
 		if !slices.Contains(p.YubiKeyAlgorithms, slot.Algorithm) && !(seeded && slot.Algorithm == initialAlgorithm) ||
-			slot.Imported && (!p.YubiKeyQualifiedCrypto || slot.Algorithm != piv.AlgECCP256) ||
+			slot.Imported && !p.ImportsYubiKeyAlgorithm(slot.Algorithm) ||
 			slot.PINPolicy < piv.PinPolicyNever || slot.PINPolicy > piv.PinPolicyAlways ||
 			slot.TouchPolicy < piv.TouchPolicyNever || slot.TouchPolicy > piv.TouchPolicyCached {
 			return false
@@ -309,10 +308,10 @@ func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell, chec
 		if err != nil {
 			return false
 		}
-		if !slices.Contains(p.SigningAlgorithms, slot.Algorithm) {
+		if !p.RetainsPrivateKey(slot.Algorithm) {
 			return slot.PrivateKeyPKCS8 == nil
 		}
-		key, err := cardcrypto.ParsePKCS8(YubiKeyCryptoAlgorithm(slot.Algorithm), slot.PrivateKeyPKCS8)
+		key, err := slot.RestorePrivateKey()
 		if err != nil || !piv.PublicKeysEqual(key.Public(), public) {
 			return false
 		}
@@ -465,6 +464,9 @@ func validateDefinition(p Profile) error {
 			return errors.New("profile has unsupported paged YubiKey device information")
 		}
 	}
+	if err := validateYubiKeyImportAndAgreement(p); err != nil {
+		return err
+	}
 	switch p.Driver {
 	case FusionDriver:
 		if p.AdapterKey != "safenet" || p.PUK.Max == 0 || p.MGM.Max == 0 ||
@@ -514,6 +516,27 @@ func validateQualifiedCrypto(p Profile) error {
 	if p.PreservePINOnSelect && !neo || neo && len(p.RSA2048FirstResponseChunks) != 0 ||
 		slices.ContainsFunc(p.RSA2048FirstResponseChunks, func(n int) bool { return n < 1 || n > 256 }) {
 		return errors.New("profile qualified crypto response behavior is invalid")
+	}
+	return nil
+}
+
+func validateYubiKeyImportAndAgreement(p Profile) error {
+	if !p.YubiKeyX25519Agreement && len(p.YubiKeyImportAlgorithms) == 0 {
+		return nil
+	}
+	if p.Driver != YubiKeyDriver || p.YubiKeyPagedConfigMask == 0 ||
+		p.YubiKeyX25519Agreement && !slices.Contains(p.YubiKeyAlgorithms, piv.AlgX25519) ||
+		!validYubiKeyAlgorithms(p.YubiKeyImportAlgorithms) {
+		return errors.New("profile has unsupported YubiKey import or agreement capabilities")
+	}
+	for _, algorithm := range p.YubiKeyImportAlgorithms {
+		switch algorithm {
+		case piv.AlgECCP256, piv.AlgEd25519, piv.AlgX25519, piv.AlgRSA3072, piv.AlgRSA4096:
+			if slices.Contains(p.YubiKeyAlgorithms, algorithm) && p.RetainsPrivateKey(algorithm) {
+				continue
+			}
+		}
+		return errors.New("profile has unsupported YubiKey import algorithm")
 	}
 	return nil
 }

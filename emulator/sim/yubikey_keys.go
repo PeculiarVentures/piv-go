@@ -64,7 +64,7 @@ func yubiKeyGenerateKey(p profile.Profile, state *profile.State, session *cardSe
 func yubiKeyImportKey(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
 	reference := piv.Slot(cmd.P2)
 	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
-	if _, ok := state.Slots[cmd.P2]; cmd.P1 != piv.AlgECCP256 || !ok {
+	if _, ok := state.Slots[cmd.P2]; !p.ImportsYubiKeyAlgorithm(cmd.P1) || !ok {
 		return resp, nil
 	}
 	if !session.mgm {
@@ -75,21 +75,9 @@ func yubiKeyImportKey(p profile.Profile, state *profile.State, session *cardSess
 		resp.SW = swWrongLength
 		return resp, nil
 	}
-	const scalarTLVSize = 34 // Tag 06, one length byte and a 32-byte scalar.
 	resp.SW = swWrongData
-	if len(cmd.Data) < scalarTLVSize || len(cmd.Data) > scalarTLVSize+6 {
-		return resp, nil
-	}
-	scalar, ok := profile.FixedTLV(cmd.Data[:scalarTLVSize], 0x06)
+	key, fields, ok := yubiKeyImportData(cmd.P1, cmd.Data)
 	if !ok {
-		return resp, nil
-	}
-	fields, ok := yubiKeyKeyAttributes(cmd.Data[scalarTLVSize:])
-	if _, algorithmTag := fields[0x80]; !ok || algorithmTag {
-		return resp, nil
-	}
-	key, err := cardcrypto.ImportP256(scalar)
-	if err != nil {
 		return resp, nil
 	}
 	pin, touch := yubiKeyPolicies(reference, fields)
@@ -101,6 +89,53 @@ func yubiKeyImportKey(p profile.Profile, state *profile.State, session *cardSess
 	return resp, nil
 }
 
+func yubiKeyImportData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]byte, bool) {
+	var tag byte
+	count, tlvSize := 1, 34 // One-byte tag, one-byte length and 32 bytes of key material.
+	switch algorithm {
+	case piv.AlgECCP256:
+		tag = 0x06
+	case piv.AlgEd25519:
+		tag = 0x07
+	case piv.AlgX25519:
+		tag = 0x08
+	case piv.AlgRSA3072:
+		tag, count, tlvSize = 0x01, 5, 3+192
+	case piv.AlgRSA4096:
+		tag, count, tlvSize = 0x01, 5, 4+256
+	default:
+		return cardcrypto.Key{}, nil, false
+	}
+	if len(data) < count*tlvSize || len(data) > count*tlvSize+6 {
+		return cardcrypto.Key{}, nil, false
+	}
+	var parts [5][]byte
+	for i := range count {
+		part, ok := profile.FixedTLV(data[:tlvSize], tag+byte(i))
+		if !ok {
+			return cardcrypto.Key{}, nil, false
+		}
+		parts[i], data = part, data[tlvSize:]
+	}
+	fields, ok := yubiKeyKeyAttributes(data)
+	if _, algorithmTag := fields[0x80]; !ok || algorithmTag {
+		return cardcrypto.Key{}, nil, false
+	}
+	var key cardcrypto.Key
+	var err error
+	switch algorithm {
+	case piv.AlgECCP256:
+		key, err = cardcrypto.ImportP256(parts[0])
+	case piv.AlgEd25519:
+		key, err = cardcrypto.ImportEd25519(parts[0])
+	case piv.AlgX25519:
+		key, err = cardcrypto.ImportX25519(parts[0])
+	default:
+		key, err = cardcrypto.ImportRSACRT(profile.YubiKeyCryptoAlgorithm(algorithm), parts)
+	}
+	return key, fields, err == nil
+}
+
 func yubiKeyInstallKey(p profile.Profile, state *profile.State, reference piv.Slot, slot profile.Slot, key cardcrypto.Key) ([]byte, error) {
 	template, err := yubiKeyPublicTemplate(slot.Algorithm, key.Public())
 	if err != nil {
@@ -108,7 +143,7 @@ func yubiKeyInstallKey(p profile.Profile, state *profile.State, reference piv.Sl
 	}
 	slot.PrivateKey = "present"
 	slot.PublicKey = template
-	if slices.Contains(p.SigningAlgorithms, slot.Algorithm) {
+	if p.RetainsPrivateKey(slot.Algorithm) {
 		slot.PrivateKeyPKCS8, err = key.MarshalPKCS8()
 		if err != nil {
 			return nil, err

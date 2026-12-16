@@ -16,10 +16,10 @@ func yubiKeySigningCommand(p profile.Profile, cmd apdu.Command) bool {
 		slices.Contains(p.SigningAlgorithms, cmd.P1)
 }
 
-func yubiKeySign(p profile.Profile, state *profile.State, cmd apdu.Command, pinVerified, pinFresh bool) (modelResponse, error) {
+func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.Command, pinVerified, pinFresh bool) (modelResponse, error) {
 	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
 	slot, ok := state.Slots[cmd.P2]
-	if !ok || !slices.Contains(p.SigningAlgorithms, cmd.P1) {
+	if !ok || !p.RetainsPrivateKey(cmd.P1) {
 		return resp, nil
 	}
 	if slot.PrivateKey != "present" {
@@ -55,11 +55,11 @@ func yubiKeySign(p profile.Profile, state *profile.State, cmd apdu.Command, pinV
 		maxDigest = 48
 	}
 	inputTag := byte(0x81)
-	if p.YubiKeyQualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
+	if cmd.P1 == piv.AlgX25519 || p.YubiKeyQualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
 		inputTag = 0x85
 	}
 	input, ok := profile.FixedTLV(inner, inputTag)
-	if !ok {
+	if !ok || cmd.P1 == piv.AlgX25519 && len(input) != 32 {
 		return resp, nil
 	}
 	if inputTag == 0x81 && maxDigest != 0 {
@@ -81,7 +81,7 @@ func yubiKeySign(p profile.Profile, state *profile.State, cmd apdu.Command, pinV
 		resp.SW = swSecurityStatus
 		return resp, nil
 	}
-	key, err := cardcrypto.ParsePKCS8(profile.YubiKeyCryptoAlgorithm(slot.Algorithm), slot.PrivateKeyPKCS8)
+	key, err := slot.RestorePrivateKey()
 	if err != nil {
 		return modelResponse{}, ErrUnmodeled
 	}

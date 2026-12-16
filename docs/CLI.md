@@ -90,13 +90,13 @@ piv --sim-store "$LAB" --sim-id yk4 pin change
 piv --sim-store "$LAB" --sim-id yk4 pin status
 ```
 
-The YubiKey 5C NFC virtual profiles also cover slot generation and metadata.
-Use the 5.7.4 image to exercise extended key generation and native key
-deletion. Enter the synthetic management key when prompted. The SDK tests
-exercise the hardware-qualified retired slot `95`.
+Use the `yubikey5c-nfc-5-7-4-crypto@2` image for extended key generation,
+slot metadata, native key deletion, and X25519 agreement. Enter the synthetic
+management key when prompted. The SDK regression tests also exercise key
+import in retired slot `95`.
 
 ```sh
-piv sim create --store "$LAB" --id yk574 --image yubikey5c-nfc-5-7-4-crypto@1 --factory
+piv sim create --store "$LAB" --id yk574 --image yubikey5c-nfc-5-7-4-crypto@2 --factory
 piv --sim-store "$LAB" --sim-id yk574 key generate 9a --alg rsa3072
 piv --sim-store "$LAB" --sim-id yk574 key delete 9a
 ```

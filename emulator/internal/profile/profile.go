@@ -4,6 +4,7 @@ package profile
 import (
 	"bytes"
 	"maps"
+	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -148,11 +149,13 @@ type Profile struct {
 	YubiKeyDeleteKey           bool   `json:",omitempty"`
 	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
 	YubiKeyQualifiedCrypto     bool   `json:",omitempty"`
+	YubiKeyX25519Agreement     bool   `json:",omitempty"`
+	YubiKeyImportAlgorithms    []byte `json:",omitempty"`
 	// PreservePINOnSelect keeps PIN Once verified across successful SELECTs.
 	PreservePINOnSelect bool `json:",omitempty"`
 	// RSA2048FirstResponseChunks lists observed lengths for the first response frame.
 	RSA2048FirstResponseChunks []int `json:",omitempty"`
-	// SigningAlgorithms lists the PIV algorithms that retain private key material.
+	// SigningAlgorithms lists the PIV algorithms enabled for signing.
 	SigningAlgorithms []byte `json:",omitempty"`
 	// InitialSigningKeys provisions fixture keys for legacy crypto images.
 	InitialSigningKeys map[byte]byte `json:",omitempty"`
@@ -161,6 +164,7 @@ type Profile struct {
 func (p Profile) Clone() Profile {
 	p.ATR = bytes.Clone(p.ATR)
 	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
+	p.YubiKeyImportAlgorithms = bytes.Clone(p.YubiKeyImportAlgorithms)
 	p.RSA2048FirstResponseChunks = append([]int(nil), p.RSA2048FirstResponseChunks...)
 	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
 	p.InitialSigningKeys = maps.Clone(p.InitialSigningKeys)
@@ -187,6 +191,18 @@ func (p Profile) Clone() Profile {
 // qualified YubiKey NEO or YubiKey 4, which lack native PIV metadata.
 func (p Profile) UsesLegacyYubiKeyCrypto() bool {
 	return p.YubiKeyQualifiedCrypto && p.Firmware != nil && p.Firmware[0] < 5
+}
+
+func (p Profile) ImportsYubiKeyAlgorithm(algorithm byte) bool {
+	return (p.YubiKeyQualifiedCrypto && algorithm == piv.AlgECCP256) || slices.Contains(p.YubiKeyImportAlgorithms, algorithm)
+}
+
+func (p Profile) RetainsPrivateKey(algorithm byte) bool {
+	return (p.YubiKeyX25519Agreement && algorithm == piv.AlgX25519) || slices.Contains(p.SigningAlgorithms, algorithm)
+}
+
+func (p Profile) HasPrivateKeyOperations() bool {
+	return p.YubiKeyX25519Agreement || len(p.SigningAlgorithms) != 0
 }
 
 func (p Profile) Applet(name string) (Applet, bool) {
@@ -222,6 +238,14 @@ type Slot struct {
 	Imported    bool   `json:",omitempty"`
 	// Only keys for modeled private operations include material.
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
+}
+
+func (s Slot) RestorePrivateKey() (cardcrypto.Key, error) {
+	algorithm := YubiKeyCryptoAlgorithm(s.Algorithm)
+	if s.Imported {
+		return cardcrypto.ParseImportedPKCS8(algorithm, s.PrivateKeyPKCS8)
+	}
+	return cardcrypto.ParsePKCS8(algorithm, s.PrivateKeyPKCS8)
 }
 
 type Retry struct {

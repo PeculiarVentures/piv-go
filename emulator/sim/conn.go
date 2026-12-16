@@ -173,7 +173,8 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	d.session.pinFresh = false
 	signChain := yubiKeySigningCommand(p, cmd) && isYubiKeyRSA(cmd.P1)
 	putChain := p.PUTDataChaining && cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff
-	canChain := (signChain || putChain) && cmd.CLA&^0x10 == 0 && d.session.selected[cmd.Channel] == profile.PIV
+	importChain := len(p.YubiKeyImportAlgorithms) != 0 && cmd.INS == piv.InsImportKey
+	canChain := (signChain || putChain || importChain) && cmd.CLA&^0x10 == 0 && d.session.selected[cmd.Channel] == profile.PIV
 	continuationLimit := p.MaxResponse
 	if p.MaxContinuationResponse != 0 {
 		continuationLimit = p.MaxContinuationResponse
@@ -313,12 +314,15 @@ func commandClass(p profile.Profile, c apdu.Command) CommandClass {
 			return CommandGenerateKey
 		}
 	case piv.InsImportKey:
-		if p.YubiKeyQualifiedCrypto && !c.Proprietary {
+		if (p.YubiKeyQualifiedCrypto || len(p.YubiKeyImportAlgorithms) != 0) && !c.Proprietary {
 			return CommandImportKey
 		}
 	case 0x87:
 		if yubiKeySigningCommand(p, c) {
 			return CommandSign
+		}
+		if p.YubiKeyX25519Agreement && c.P1 == piv.AlgX25519 && c.P2 != byte(piv.SlotManagement) && !c.Proprietary {
+			return CommandKeyAgreement
 		}
 		if c.P2 == byte(piv.SlotManagement) && (c.P1 == piv.AlgAES128 || modernYubiKey) {
 			switch fusionAuthStep(c.Data) {

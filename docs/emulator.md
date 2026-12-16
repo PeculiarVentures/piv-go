@@ -90,6 +90,7 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey5c-nfc-5-4-3-crypto@3` | 5.4.3 crypto image with empty slots | 5.4.3 signing and slot workflows, plus P-256/P-384 ECDH and P-256 import |
 | `yubikey5c-nfc-5-7-3-crypto@1` | Non-FIPS 5.7.3 signing image with empty user slots | 5.7.3 key generation, deletion and certificate storage, plus RSA, ECDSA and Ed25519 signing |
 | `yubikey5c-nfc-5-7-4-crypto@1` | Ordinary non-FIPS 5.7.4 with empty user slots, native metadata, and two Management configuration pages | Extended key generation and native deletion, plus the shared YubiKey 5 signing model |
+| `yubikey5c-nfc-5-7-4-crypto@2` | Ordinary non-FIPS 5.7.4 with hardware-checked generated and imported key metadata | 5.7.4 key lifecycle, plus X25519 agreement and import of P-256, Ed25519, X25519, RSA-3072, and RSA-4096 |
 
 For credential-only comparisons with NEO and YubiKey 4, use the public
 `@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
@@ -150,8 +151,8 @@ limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/
 
 ### Hardware-qualified YubiKey 5.7.4
 
-The `yubikey5c-nfc-5-7-4-crypto@1` image represents an ordinary non-FIPS
-YubiKey 5C NFC that reported 5.7.4 from PIV, OTP, and Management over USB.
+The 5.7.4 images represent an ordinary non-FIPS YubiKey 5C NFC that
+reported 5.7.4 from PIV, OTP, and Management over USB.
 The read trace covered native PIN and PUK counters, AES-192 management
 metadata, the direct PIV serial, and `6A88` for OCC and the empty slot `95`.
 The Management applet returns two READ CONFIG pages. Page 0 advertises
@@ -162,16 +163,24 @@ preflight. The modeled pages are 36 and 11 bytes including the status word.
 The captured 62- and 44-byte pages include additional fields whose values
 were omitted from the sanitized trace.
 
-The write trace confirmed AES-192 management authentication and generation
-of RSA-3072, RSA-4096, Ed25519, and X25519 in slot `95`. For each algorithm,
-the generated public key matched GET METADATA, and native deletion
-(`F6 FF 95`) restored `6A88` for slot metadata. The certificate and
-standalone public-key objects returned `6A82` both before and after the
-operation. The RSA-3072 responses used one GET RESPONSE, and the RSA-4096
-responses used two for both generation and metadata. The model reuses the
-shared RSA, ECDSA, and Ed25519 signing implementation. The 5.7.4 trace
-covered key generation and deletion. Signature behavior, key agreement,
-import, and touch require separate qualification.
+Use `yubikey5c-nfc-5-7-4-crypto@2` for offline regression testing of the
+full crypto run in retired slot `95`. New instances start with empty slots.
+Snapshots created with `@1` continue to open with the `@1` profile.
+
+The hardware run verified RSA-3072 and RSA-4096 signatures with SHA-256
+using PKCS#1 v1.5 and PSS with a 32-byte salt, Ed25519 signatures on empty
+and 36-byte messages, and X25519 agreement. The same operations succeeded
+after importing those algorithms, and an imported P-256 key signed a
+SHA-256 digest. GET METADATA matched the public key and reported the key
+origin, PIN Once, and touch Never for all nine keys. One PIN verification
+and one AES-192 management authentication covered the run.
+
+The regression compares command and response shapes, including the chained
+RSA imports and GET RESPONSE sequences, and verifies signatures and shared
+secrets with synthetic keys. Native deletion (`F6 FF 95`) restored `6A88`
+for slot metadata. The certificate and standalone public-key objects returned
+`6A82` before and after each key. The capture covers the observed slot,
+inputs, and successful operations with PIN Once and touch Never.
 
 A read-only comparison with the Enhanced PIN YubiKey 6 preview
 (`6.0.0.alpha.8`) matched the response lengths and statuses for the common
@@ -194,6 +203,7 @@ available through the core. The YubiKey PIV profiles use these algorithms.
 | `yubikey5c-nfc-5-4-3-crypto@2` | 1024, 2048 | P-256, P-384 | — |
 | `yubikey5c-nfc-5-7-3-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
 | `yubikey5c-nfc-5-7-4-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
+| `yubikey5c-nfc-5-7-4-crypto@2` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
 
 The two legacy images generate new synthetic keys and matching certificates
 for each card instance. Use the listed slots to sign immediately through
@@ -356,5 +366,5 @@ fixtures and call `Verify` to catch an unfinished exchange or a mismatch even
 if the application handled its original error. Interactive simulation is
 useful when testing separate initial states, retries, and connection faults.
 
-Private key import, hardware attestation, Secure Messaging, and virtual
-system PC/SC readers are outside this release's scope.
+Hardware attestation, Secure Messaging, and virtual system PC/SC readers
+are outside this release's scope.

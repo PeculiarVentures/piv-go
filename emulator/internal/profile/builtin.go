@@ -30,6 +30,7 @@ const (
 	YubiKey5C573CryptoID          = "yubikey5c-nfc-5-7-3@2"
 	YubiKey5C573ID                = "yubikey5c-nfc-5-7-3@1"
 	YubiKey5C574CryptoID          = "yubikey5c-nfc-5-7-4@1"
+	QualifiedYubiKey5C574CryptoID = "yubikey5c-nfc-5-7-4@2"
 
 	CHUIDArtifact       = "chuid-synthetic@1"
 	CertificateArtifact = "certificate-synthetic@1"
@@ -97,6 +98,7 @@ var (
 		YubiKey5C573CryptoID:          yubiKey5CCryptoProfile(YubiKey5C573CryptoID, Version{5, 7, 3}),
 		YubiKey5C573ID:                yubiKey5CProfile(YubiKey5C573ID, Version{5, 7, 3}),
 		YubiKey5C574CryptoID:          yubiKey5C574CryptoProfile(),
+		QualifiedYubiKey5C574CryptoID: qualifiedYubiKey5C574CryptoProfile(),
 	}
 	images = map[string]Image{
 		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
@@ -141,6 +143,7 @@ var (
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
 		"yubikey5c-nfc-5-7-4-crypto@1": image("yubikey5c-nfc-5-7-4-crypto@1", YubiKey5C574CryptoID, "YubiKey 5C NFC (5.7.4) with hardware-checked Management pagination and slot 95 key generation, metadata and deletion", nil),
+		"yubikey5c-nfc-5-7-4-crypto@2": image("yubikey5c-nfc-5-7-4-crypto@2", QualifiedYubiKey5C574CryptoID, "YubiKey 5C NFC (5.7.4) with hardware-checked signing, X25519 key agreement and slot 95 key import", nil),
 	}
 )
 
@@ -451,6 +454,14 @@ func yubiKey5C574CryptoProfile() Profile {
 	p := yubiKey5CCryptoProfile(YubiKey5C574CryptoID, Version{5, 7, 4})
 	p.Source = hardware(yubiKey574Qualification)
 	p.YubiKeyPagedConfigMask = yubiKey574CapabilityMask
+	return p
+}
+
+func qualifiedYubiKey5C574CryptoProfile() Profile {
+	p := yubiKey5C574CryptoProfile()
+	p.ID = QualifiedYubiKey5C574CryptoID
+	p.YubiKeyX25519Agreement = true
+	p.YubiKeyImportAlgorithms = []byte{piv.AlgECCP256, piv.AlgEd25519, piv.AlgX25519, piv.AlgRSA3072, piv.AlgRSA4096}
 	return p
 }
 
