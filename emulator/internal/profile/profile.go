@@ -38,6 +38,11 @@ type Source struct {
 
 type Version [3]byte
 
+const (
+	referenceBytes6To8 = "bytes-6-to-8"
+	referenceASCII6To8 = "ascii-6-to-8"
+)
+
 type RetryLimits struct {
 	Min       int
 	Max       int
@@ -46,6 +51,9 @@ type RetryLimits struct {
 	Source    Source
 	// BlockOnLastFailure returns BlockedSW on the attempt that exhausts retries.
 	BlockOnLastFailure bool `json:",omitempty"`
+	// ReferenceFormat constrains stored PIN or PUK values. Empty preserves
+	// the original profile's reference validation.
+	ReferenceFormat string `json:",omitempty"`
 }
 
 type Applet struct {

@@ -88,10 +88,10 @@ func randomReference(width int) string {
 }
 
 func fillCredentials(p profile.Profile, s *profile.State, c *Credentials) error {
-	if c == nil || !profile.ValidReference([]byte(c.pin)) {
+	if c == nil || !p.PIN.ValidReference([]byte(c.pin)) {
 		return ErrInvalidCredentials
 	}
-	if p.PUK.Max == 0 && c.puk != "" || p.PUK.Max != 0 && !profile.ValidReference([]byte(c.puk)) {
+	if p.PUK.Max == 0 && c.puk != "" || p.PUK.Max != 0 && !p.PUK.ValidReference([]byte(c.puk)) {
 		return ErrInvalidCredentials
 	}
 	if len(c.mgm) != managementCredentialSize(p) {

@@ -31,6 +31,7 @@ const (
 	yubiKey4Qualification      = "docs/releases/v0.9.0.md#qualification"
 	legacyYubiKeyQualification = "docs/emulator.md#hardware-qualified-yubikey-profiles"
 	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
+	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 )
 
 var (
@@ -288,8 +289,15 @@ func yubiKey5CProfile(id string, firmware Version) Profile {
 	p.YubiKeyOCCMetadataSW = 0x6a88
 	p.YubiKeyPUKStatusSW = 0x6a80
 	p.OTPSerial = true
-	p.PIN = RetryLimits{Min: 1, Max: 15, Default: 3, BlockedSW: 0x6983, Source: source, BlockOnLastFailure: true}
+	p.PIN = RetryLimits{
+		Min: 1, Max: 255, Default: 3, BlockedSW: 0x6983,
+		Source: Source{"derived", yubiKeyCredentialRules}, BlockOnLastFailure: true,
+		ReferenceFormat: referenceASCII6To8,
+	}
 	p.PUK = p.PIN
+	if firmware[1] < 7 {
+		p.PUK.ReferenceFormat = referenceBytes6To8
+	}
 	p.YubiKeyAlgorithms = []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384}
 	p.YubiKeyManagementAlgorithm = piv.Alg3DES
 	if firmware[1] >= 7 {

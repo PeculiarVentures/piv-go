@@ -102,6 +102,19 @@ version, form factor, synthetic serial, and PIV-only capability masks. The
 5.4.3 sample reported additional fields and USB masks of `033F`. The adapter
 uses this page for the FIPS identity preflight on relevant 5.7.3 operations.
 
+New instances of both YubiKey 5 profiles require 6–8 bytes for stored PINs
+and PUKs. PINs on both versions and PUKs on 5.7.3 use ASCII bytes. The 5.4.3
+PUK can also use bytes `80`–`FE`, with `FF` reserved for APDU padding in
+the emulator. Invalid replacements return `6985` on CHANGE REFERENCE
+DATA. The model applies the same status when RESET RETRY COUNTER rejects
+the proposed PIN. [Yubico PIN and PUK rules](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html) · [CHANGE REFERENCE DATA](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/change-ref.html)
+
+Use `ImageSpec.Retries` to configure 1–255 attempts per credential. GET
+METADATA returns the full limit and remaining count. The `63Cx` status
+saturates at `63CF` for 15 or more attempts remaining. Each saved instance
+keeps its resolved credential rules and limits. Create a new instance to
+pick up the catalog's current rules. [Yubico PIV command behavior](https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html)
+
 Both profiles model 3DES, AES-128, AES-192, and AES-256 management
 authentication and rotation. The 5.4.3 profile defaults to 3DES and the
 5.7.3 profile defaults to AES-192. Use the management key from the instance's

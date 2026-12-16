@@ -196,11 +196,25 @@ func validRetry(name string, limits RetryLimits, retry Retry) bool {
 	if name == "MGM" {
 		return len(retry.Value) == 16
 	}
-	return ValidReference(retry.Value)
+	return limits.ValidReference(retry.Value)
 }
 
 func ValidReference(value []byte) bool {
 	return len(value) >= 1 && len(value) <= 8 && !bytes.Contains(value, []byte{0xff})
+}
+
+func (l RetryLimits) ValidReference(value []byte) bool {
+	if !ValidReference(value) || (l.ReferenceFormat != "" && len(value) < 6) {
+		return false
+	}
+	if l.ReferenceFormat == referenceASCII6To8 {
+		for _, b := range value {
+			if b > 0x7f {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validateCells(p Profile, s State) error {
@@ -324,10 +338,15 @@ func validateDefinition(p Profile) error {
 	default:
 		return errors.New("profile.Le is invalid")
 	}
+	modern := len(p.YubiKeyAlgorithms) != 0
+	referenceRetryCap := 15
+	if modern {
+		referenceRetryCap = 255
+	}
 	for _, limits := range []struct {
 		value RetryLimits
 		cap   int
-	}{{p.PIN, 15}, {p.PUK, 15}, {p.MGM, 255}} {
+	}{{p.PIN, referenceRetryCap}, {p.PUK, referenceRetryCap}, {p.MGM, 255}} {
 		l := limits.value
 		if l != (RetryLimits{}) && (l.Min < 1 || l.Max > limits.cap || l.Default < l.Min || l.Default > l.Max ||
 			!validFailureSW(l.BlockedSW) || !validSource(l.Source)) {
@@ -337,16 +356,22 @@ func validateDefinition(p Profile) error {
 	if p.PIN.Max == 0 {
 		return errors.New("profile does not define PIN retries")
 	}
-	if p.MGM.BlockOnLastFailure {
-		return errors.New("profile MGM cannot return a blocked status on the last attempt")
+	if p.MGM.BlockOnLastFailure || p.MGM.ReferenceFormat != "" {
+		return errors.New("profile MGM cannot define a PIN or PUK policy")
 	}
-	modern := len(p.YubiKeyAlgorithms) != 0
 	if modern {
 		if p.Driver != YubiKeyDriver || p.Firmware == nil || p.PUK.Max == 0 ||
 			ManagementKeySize(p.YubiKeyManagementAlgorithm) == 0 || !validYubiKeyAlgorithms(p.YubiKeyAlgorithms) {
 			return errors.New("profile native YubiKey capabilities are invalid")
 		}
-	} else if p.YubiKeyDeleteKey || p.YubiKeyManagementAlgorithm != 0 {
+		for _, format := range []string{p.PIN.ReferenceFormat, p.PUK.ReferenceFormat} {
+			switch format {
+			case "", referenceBytes6To8, referenceASCII6To8:
+			default:
+				return errors.New("profile reference format is invalid")
+			}
+		}
+	} else if p.YubiKeyDeleteKey || p.YubiKeyManagementAlgorithm != 0 || p.PIN.ReferenceFormat != "" || p.PUK.ReferenceFormat != "" {
 		return errors.New("profile has unsupported native YubiKey capabilities")
 	}
 	switch p.Driver {
