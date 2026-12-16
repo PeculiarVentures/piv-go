@@ -7,7 +7,13 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -28,9 +34,10 @@ import (
 )
 
 const (
-	noKey        = "none"
-	possibleKey  = "possible"
-	confirmedKey = "confirmed"
+	noKey         = "none"
+	possibleKey   = "possible"
+	confirmedKey  = "confirmed"
+	cryptoVersion = "5.7.4"
 )
 
 var (
@@ -40,9 +47,9 @@ var (
 )
 
 type options struct {
-	list, write bool
-	reader, out string
-	slot        piv.Slot
+	list, write, cryptoTest bool
+	reader, out             string
+	slot                    piv.Slot
 }
 
 func parseOptions(args []string, stderr io.Writer) (options, error) {
@@ -54,7 +61,8 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&opt.reader, "reader", "", "exact PC/SC reader name")
 	flags.StringVar(&opt.out, "out", "", "new path for the mode-0600 JSONL trace")
 	flags.BoolVar(&opt.write, "write-test", false, "authenticate and test generation and native deletion in one empty retired slot")
-	flags.StringVar(&slotArg, "slot", "", "optional passive retired slot or required write-test slot (hex 82–95)")
+	flags.BoolVar(&opt.cryptoTest, "crypto-test", false, "test signing, key agreement and import on ordinary 5.7.4 in one empty retired slot")
+	flags.StringVar(&slotArg, "slot", "", "optional passive retired slot or required mutation-test slot (hex 82–95)")
 	if err := flags.Parse(args); err != nil {
 		return opt, err
 	}
@@ -77,8 +85,11 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		}
 		opt.slot = piv.Slot(slot)
 	}
-	if opt.write && opt.slot == 0 {
-		return opt, errors.New("--write-test requires --slot")
+	if opt.write && opt.cryptoTest {
+		return opt, errors.New("--write-test and --crypto-test must be used separately")
+	}
+	if (opt.write || opt.cryptoTest) && opt.slot == 0 {
+		return opt, errors.New("--write-test or --crypto-test requires --slot")
 	}
 	return opt, nil
 }
@@ -109,6 +120,8 @@ type event struct {
 	Mode         string     `json:"mode,omitempty"`
 	Slot         string     `json:"slot,omitempty"`
 	Algorithm    string     `json:"algorithm,omitempty"`
+	KeyOrigin    string     `json:"key_origin,omitempty"`
+	InputLength  *int       `json:"input_length,omitempty"`
 	TemporaryKey string     `json:"temporary_key,omitempty"`
 	Version      string     `json:"version,omitempty"`
 	Length       *int       `json:"data_length,omitempty"`
@@ -119,6 +132,8 @@ type apduRecord struct {
 	Type           string `json:"type"`
 	Stage          string `json:"stage"`
 	Header         string `json:"header"`
+	Algorithm      string `json:"algorithm,omitempty"`
+	KeyOrigin      string `json:"key_origin,omitempty"`
 	Lc             int    `json:"lc"`
 	Le             *int   `json:"le,omitempty"`
 	CommandLength  int    `json:"command_length"`
@@ -143,11 +158,12 @@ type attempts struct {
 
 type tracedCard struct {
 	piv.Card
-	trace    *trace
-	stage    string
-	frames   int
-	firstSW  uint16
-	firstLen int
+	trace             *trace
+	stage             string
+	algorithm, origin string
+	frames            int
+	firstSW           uint16
+	firstLen          int
 }
 
 func (c *tracedCard) DirectAPDUResponses(transport any) bool {
@@ -167,7 +183,7 @@ func (c *tracedCard) setStage(stage string) {
 }
 
 func (c *tracedCard) Transmit(raw []byte) ([]byte, error) {
-	entry := apduRecord{Type: "apdu", Stage: c.stage, CommandLength: len(raw)}
+	entry := apduRecord{Type: "apdu", Stage: c.stage, Algorithm: c.algorithm, KeyOrigin: c.origin, CommandLength: len(raw)}
 	if len(raw) >= 4 {
 		entry.Header = fmt.Sprintf("%X", raw[:4])
 	}
@@ -211,15 +227,16 @@ type failure struct {
 func (f *failure) Error() string { return f.stage + ": " + f.reason }
 
 type run struct {
-	ctx         context.Context
-	opt         options
-	client      *piv.Client
-	wire        *tracedCard
-	trace       *trace
-	failure     *failure
-	tempKey     string
-	unsupported bool
-	pivVersion  string
+	ctx           context.Context
+	opt           options
+	client        *piv.Client
+	wire          *tracedCard
+	trace         *trace
+	failure       *failure
+	cryptoFailure error
+	tempKey       string
+	unsupported   bool
+	pivVersion    string
 }
 
 func (r *run) execute(stage string, cmd iso7816.Command, direct bool) (*iso7816.Response, error) {
@@ -600,6 +617,8 @@ func (r *run) inspect() (byte, error) {
 		r.pivVersion = r.recordVersion("piv-version", version.Data)
 		if bytes.Compare(version.Data, []byte{5, 7, 0}) < 0 {
 			r.markIssue("piv-version", "version_below_minimum")
+		} else if r.opt.cryptoTest && r.pivVersion != cryptoVersion {
+			r.markIssue("piv-version", "crypto_test_requires_5_7_4")
 		}
 	}
 
@@ -613,6 +632,8 @@ func (r *run) inspect() (byte, error) {
 		}
 		if err != nil || !res.IsSuccess() || !validAttempts(values[0x06]) {
 			r.markIssue(ref.stage, "retry_metadata_unavailable")
+		} else if r.opt.cryptoTest && ref.reference == 0x80 && values[0x06][1] == 0 {
+			r.markIssue(ref.stage, "pin_blocked")
 		}
 	}
 
@@ -716,14 +737,13 @@ func (r *run) emptySlot(stage string) error {
 	return nil
 }
 
-func (r *run) verifyOwnedKey(algorithm byte, generated crypto.PublicKey) error {
-	const stage = "generated-key-metadata"
+func (r *run) verifyOwnedKey(stage string, algorithm, origin byte, expected crypto.PublicKey) error {
 	res, values, err := r.metadata(stage, byte(r.opt.slot))
 	if err != nil {
 		return err
 	}
 	if !res.IsSuccess() || !bytes.Equal(values[1], []byte{algorithm}) || len(values[2]) != 2 ||
-		!bytes.Equal(values[3], []byte{1}) || len(values[4]) == 0 {
+		!bytes.Equal(values[3], []byte{origin}) || len(values[4]) == 0 {
 		return &failure{stage, "key_ownership_unproven"}
 	}
 	if _, unique := tlvValues(values[4], "public-key"); !unique {
@@ -737,12 +757,12 @@ func (r *run) verifyOwnedKey(algorithm byte, generated crypto.PublicKey) error {
 		opaque.Algorithm = algorithm
 	}
 	keyAlgorithm, keyErr := piv.PublicKeyAlgorithm(key)
-	genAlgorithm, genErr := piv.PublicKeyAlgorithm(generated)
-	if keyErr != nil || genErr != nil || keyAlgorithm != algorithm || genAlgorithm != algorithm ||
-		!piv.PublicKeysEqual(generated, key) {
+	expectedAlgorithm, expectedErr := piv.PublicKeyAlgorithm(expected)
+	if keyErr != nil || expectedErr != nil || keyAlgorithm != algorithm || expectedAlgorithm != algorithm ||
+		!piv.PublicKeysEqual(expected, key) {
 		return &failure{stage, "public_key_mismatch"}
 	}
-	for _, public := range []crypto.PublicKey{generated, key} {
+	for _, public := range []crypto.PublicKey{expected, key} {
 		if rsaKey, ok := public.(*rsa.PublicKey); ok {
 			expectedBits := 3072
 			if algorithm == piv.AlgRSA4096 {
@@ -758,7 +778,7 @@ func (r *run) verifyOwnedKey(algorithm byte, generated crypto.PublicKey) error {
 
 func (r *run) algorithm(stage, status string, algorithm byte) {
 	r.trace.record(event{
-		Type: "algorithm", Stage: stage, Status: status, Algorithm: algorithmName(algorithm), TemporaryKey: r.tempKey,
+		Type: "algorithm", Stage: stage, Status: status, Algorithm: algorithmName(algorithm), KeyOrigin: r.wire.origin, TemporaryKey: r.tempKey,
 	})
 }
 
@@ -773,45 +793,69 @@ func (r *run) ready() error {
 	return nil
 }
 
-func (r *run) testAlgorithm(algorithm byte) error {
-	if err := r.emptySlot("before-generate"); err != nil {
+func (r *run) testKey(algorithm byte, private crypto.PrivateKey, public crypto.PublicKey) error {
+	stage, origin, keyOrigin := "generate", byte(1), "generated"
+	if private != nil {
+		stage, origin, keyOrigin = "import", 2, "imported"
+	}
+	r.wire.algorithm, r.wire.origin = algorithmName(algorithm), keyOrigin
+	defer func() { r.wire.algorithm, r.wire.origin = "", "" }()
+
+	if err := r.emptySlot("before-" + stage); err != nil {
 		return err
 	}
 	r.tempKey = possibleKey
-	r.algorithm("generate", "pending", algorithm)
+	r.algorithm(stage, "pending", algorithm)
 	if err := r.ready(); err != nil {
 		r.tempKey = noKey
 		return err
 	}
 
-	r.wire.setStage("generate")
-	generated, err := r.client.GenerateKeyPair(r.opt.slot, algorithm)
+	r.wire.setStage(stage)
+	var err error
+	if private == nil {
+		public, err = r.client.GenerateKeyPair(r.opt.slot, algorithm)
+	} else {
+		err = r.client.ImportKey(r.opt.slot, algorithm, private, piv.PinPolicyOnce, piv.TouchPolicyNever)
+	}
 	if err != nil {
 		sw, direct := piv.CommandResponseStatus(err)
-		// YubiKey firmware can reject an unsupported algorithm with wrong
-		// data. Require a native refusal and independent proof of emptiness.
+		// A direct refusal and an independently empty slot allow the next
+		// case. An error after an earlier fragment leaves ownership unproven.
 		if direct && r.wire.directEmpty(sw) && (sw == 0x6a80 || sw == 0x6a81 || sw == 0x6d00) {
 			if err := r.emptySlot("after-refusal"); err != nil {
 				return err
 			}
 			r.tempKey = noKey
 			r.unsupported = true
-			r.algorithm("generate", "unsupported", algorithm)
+			r.algorithm(stage, "unsupported", algorithm)
 			return r.ready()
 		}
-		return &failure{"generate", "generation_failed_or_unproven"}
+		return &failure{stage, stage + "_failed_or_unproven"}
 	}
 
-	if err := r.verifyOwnedKey(algorithm, generated); err != nil {
+	metadataStage := keyOrigin + "-key-metadata"
+	if err := r.verifyOwnedKey(metadataStage, algorithm, origin, public); err != nil {
 		return err
 	}
 	r.tempKey = confirmedKey
-	r.algorithm("generated-key-metadata", "public_key_matches", algorithm)
+	r.algorithm(metadataStage, "public_key_matches", algorithm)
 	r.trace.checkpoint()
 
-	// Cleanup proceeds after a successful ownership check even if the trace
-	// failed or the operator interrupted since GENERATE. No other write
-	// follows a cleanup failure, and the native command is never retried.
+	if r.opt.cryptoTest && r.ready() == nil {
+		if err := r.checkPrivateOperations(algorithm, public); err != nil && r.cryptoFailure == nil {
+			r.cryptoFailure = err
+		}
+		// The extra APDUs separate use from cleanup. Reconfirm the exact key
+		// before deleting it, including when a private operation failed.
+		if err := r.verifyOwnedKey("before-delete-metadata", algorithm, origin, public); err != nil {
+			r.tempKey = possibleKey
+			return err
+		}
+	}
+
+	// Once ownership is proven, attempt cleanup even if logging failed or
+	// the operator interrupted. Never retry a native deletion.
 	r.tempKey = possibleKey
 	r.algorithm("native-delete", "pending", algorithm)
 	res, err := r.execute("native-delete", iso7816.Command{Ins: 0xf6, P1: 0xff, P2: byte(r.opt.slot), Le: -1}, true)
@@ -828,11 +872,143 @@ func (r *run) testAlgorithm(algorithm byte) error {
 		return err
 	}
 	r.tempKey = noKey
-	r.algorithm("after-delete", "generated_and_deleted", algorithm)
+	r.algorithm("after-delete", keyOrigin+"_and_deleted", algorithm)
 	return r.ready()
 }
 
-func (r *run) qualify(client *piv.Client, readKey func() ([]byte, error)) error {
+const qualificationMessage = "piv-go 5.7.4 synthetic qualification"
+
+func (r *run) checkPrivateOperations(algorithm byte, key crypto.PublicKey) error {
+	switch public := key.(type) {
+	case *rsa.PublicKey:
+		digest := sha256.Sum256([]byte(qualificationMessage))
+		for _, test := range []struct {
+			stage  string
+			opts   piv.RSASignOptions
+			verify func([]byte) error
+		}{
+			{"rsa-pkcs1-v15-sha256", piv.RSAPKCS1v15DigestOptions{Hash: crypto.SHA256}, func(signature []byte) error {
+				return rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature)
+			}},
+			{"rsa-pss-sha256", piv.RSAPSSOptions{Hash: crypto.SHA256, MGF1Hash: crypto.SHA256, SaltLength: sha256.Size}, func(signature []byte) error {
+				return rsa.VerifyPSS(public, crypto.SHA256, digest[:], signature, &rsa.PSSOptions{SaltLength: sha256.Size})
+			}},
+		} {
+			r.wire.setStage(test.stage)
+			sig, err := r.client.SignRSA(algorithm, r.opt.slot, public, digest[:], test.opts)
+			if err := r.privateResult(test.stage, len(digest), len(sig), err, err == nil && test.verify(sig) == nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ecdsa.PublicKey:
+		const stage = "ecdsa-p256-sha256"
+		digest := sha256.Sum256([]byte(qualificationMessage))
+		r.wire.setStage(stage)
+		sig, err := r.client.SignECDSA(algorithm, r.opt.slot, public, digest[:])
+		return r.privateResult(stage, len(digest), len(sig), err, err == nil && ecdsa.VerifyASN1(public, digest[:], sig))
+	case ed25519.PublicKey:
+		return r.checkEd25519(public)
+	case *ecdh.PublicKey:
+		return r.checkX25519(public)
+	case *piv.OpaquePublicKey:
+		switch algorithm {
+		case piv.AlgEd25519:
+			return r.checkEd25519(ed25519.PublicKey(public.Raw))
+		case piv.AlgX25519:
+			peer, err := ecdh.X25519().NewPublicKey(public.Raw)
+			if err != nil {
+				return r.privateResult("x25519-ecdh", 0, 0, err, false)
+			}
+			return r.checkX25519(peer)
+		}
+	}
+	return r.privateResult("verify-private-operation", 0, 0, errors.New("unexpected public key type"), false)
+}
+
+func (r *run) checkEd25519(public ed25519.PublicKey) error {
+	if len(public) != ed25519.PublicKeySize {
+		return r.privateResult("ed25519-sign", 0, 0, errors.New("invalid public key"), false)
+	}
+	for _, message := range [][]byte{nil, []byte(qualificationMessage)} {
+		const stage = "ed25519-sign"
+		r.wire.setStage(stage)
+		signature, err := r.client.Sign(piv.AlgEd25519, r.opt.slot, message, piv.RSASignHashNone)
+		if err := r.privateResult(stage, len(message), len(signature), err, err == nil && ed25519.Verify(public, message, signature)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *run) checkX25519(public *ecdh.PublicKey) error {
+	const stage = "x25519-ecdh"
+	host, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return r.privateResult(stage, 0, 0, err, false)
+	}
+	expected, err := host.ECDH(public)
+	if err != nil {
+		return r.privateResult(stage, 0, 0, err, false)
+	}
+	defer clear(expected)
+	peer := host.PublicKey().Bytes()
+	r.wire.setStage(stage)
+	got, err := r.client.CalculateSecret(r.opt.slot, peer)
+	defer clear(got)
+	return r.privateResult(stage, len(peer), len(got), err, bytes.Equal(expected, got))
+}
+
+func (r *run) privateResult(stage string, inputLength, outputLength int, exchangeErr error, verified bool) error {
+	record := event{
+		Type: "operation", Stage: stage, Algorithm: r.wire.algorithm, KeyOrigin: r.wire.origin,
+		InputLength: &inputLength, Length: &outputLength, TemporaryKey: r.tempKey,
+		Status: "verified",
+	}
+	if exchangeErr != nil {
+		record.Status, record.Reason = "failed", "operation_failed"
+	} else if !verified {
+		record.Status, record.Reason = "failed", "verification_failed"
+	}
+	r.trace.record(record)
+	if record.Reason != "" {
+		return &failure{stage, record.Reason}
+	}
+	return r.ready()
+}
+
+func newImportKey(algorithm byte) (crypto.PrivateKey, crypto.PublicKey, error) {
+	switch algorithm {
+	case piv.AlgRSA3072, piv.AlgRSA4096:
+		size := 3072
+		if algorithm == piv.AlgRSA4096 {
+			size = 4096
+		}
+		key, err := rsa.GenerateKey(rand.Reader, size)
+		if err != nil {
+			return nil, nil, err
+		}
+		return key, key.Public(), nil
+	case piv.AlgECCP256:
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+		return key, key.Public(), nil
+	case piv.AlgEd25519:
+		public, private, err := ed25519.GenerateKey(rand.Reader)
+		return private, public, err
+	case piv.AlgX25519:
+		key, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+		return key, key.PublicKey(), nil
+	}
+	return nil, nil, errors.New("unsupported import algorithm")
+}
+
+func (r *run) qualify(client *piv.Client, readKey, readPIN func() ([]byte, error)) error {
 	r.client = client
 	managementAlgorithm, err := r.inspect()
 	if err != nil {
@@ -841,7 +1017,7 @@ func (r *run) qualify(client *piv.Client, readKey func() ([]byte, error)) error 
 	if err := r.ready(); err != nil {
 		return err
 	}
-	if !r.opt.write {
+	if !r.opt.write && !r.opt.cryptoTest {
 		return nil
 	}
 	if err := r.emptySlot("initial-slot-check"); err != nil {
@@ -859,21 +1035,73 @@ func (r *run) qualify(client *piv.Client, readKey func() ([]byte, error)) error 
 	if err := r.ready(); err != nil {
 		return err
 	}
+	if r.opt.cryptoTest {
+		if err := r.verifyCurrentPIN(readPIN); err != nil {
+			return err
+		}
+	}
 	r.wire.setStage("management-authenticate")
 	if err := client.AuthenticateManagementKeyWithAlgorithm(managementAlgorithm, key); err != nil {
 		return &failure{"management-authenticate", "authentication_failed"}
 	}
 	clear(key)
 
-	for _, algorithm := range []byte{piv.AlgRSA3072, piv.AlgRSA4096, piv.AlgEd25519, piv.AlgX25519} {
+	algorithms := []byte{piv.AlgRSA3072, piv.AlgRSA4096, piv.AlgEd25519, piv.AlgX25519}
+	for _, algorithm := range algorithms {
 		if err := r.ready(); err != nil {
 			return err
 		}
-		if err := r.testAlgorithm(algorithm); err != nil {
+		if err := r.testKey(algorithm, nil, nil); err != nil {
 			return err
 		}
 	}
+	if r.opt.cryptoTest {
+		// Exercise single-frame imports before the larger RSA key blobs.
+		for _, algorithm := range []byte{piv.AlgECCP256, piv.AlgEd25519, piv.AlgX25519, piv.AlgRSA3072, piv.AlgRSA4096} {
+			if err := r.ready(); err != nil {
+				return err
+			}
+			if err := r.testImport(algorithm); err != nil {
+				return err
+			}
+		}
+		if r.cryptoFailure != nil {
+			return r.cryptoFailure
+		}
+	}
 	return nil
+}
+
+func (r *run) verifyCurrentPIN(readPIN func() ([]byte, error)) error {
+	pin, err := readPIN()
+	defer clear(pin)
+	if err != nil || len(pin) < 6 || len(pin) > 8 {
+		return &failure{"pin-input", "invalid_or_unavailable_pin"}
+	}
+	for _, b := range pin {
+		if b > 0x7f {
+			return &failure{"pin-input", "invalid_or_unavailable_pin"}
+		}
+	}
+	if err := r.ready(); err != nil {
+		return err
+	}
+	r.wire.setStage("verify-pin")
+	if err := r.client.VerifyPIN(string(pin)); err != nil {
+		return &failure{"verify-pin", "pin_verification_failed"}
+	}
+	return r.ready()
+}
+
+func (r *run) testImport(algorithm byte) error {
+	private, public, err := newImportKey(algorithm)
+	if err != nil {
+		return &failure{"import-fixture", "host_key_generation_failed"}
+	}
+	if key, ok := private.(ed25519.PrivateKey); ok {
+		defer clear(key)
+	}
+	return r.testKey(algorithm, private, public)
 }
 
 func (r *run) outcome(err error) event {
@@ -896,18 +1124,23 @@ func (r *run) outcome(err error) event {
 	return out
 }
 
-func readManagementKey() ([]byte, error) {
+func readSecret(prompt string) ([]byte, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer tty.Close()
-	if _, err := fmt.Fprint(tty, "Management key (hex, hidden): "); err != nil {
+	if _, err := fmt.Fprint(tty, prompt); err != nil {
 		return nil, err
 	}
 	input, err := term.ReadPassword(int(tty.Fd()))
-	defer clear(input)
 	fmt.Fprintln(tty)
+	return input, err
+}
+
+func readManagementKey() ([]byte, error) {
+	input, err := readSecret("Management key (hex, hidden): ")
+	defer clear(input)
 	if err != nil {
 		return nil, err
 	}
@@ -922,14 +1155,14 @@ func readManagementKey() ([]byte, error) {
 	return key, nil
 }
 
-func qualifyCard(ctx context.Context, opt options, card piv.Card, t *trace, readKey func() ([]byte, error)) event {
+func qualifyCard(ctx context.Context, opt options, card piv.Card, t *trace, readKey, readPIN func() ([]byte, error)) event {
 	wire := &tracedCard{Card: card, trace: t}
 	r := run{ctx: ctx, opt: opt, wire: wire, trace: t, tempKey: noKey}
 	if !wire.DirectAPDUResponses(wire) {
 		return r.outcome(&failure{"card-transport", "native_responses_unproven"})
 	}
 	err := piv.NewClient(wire).WithTransaction(ctx, func(client *piv.Client) error {
-		return r.qualify(client, readKey)
+		return r.qualify(client, readKey, readPIN)
 	})
 	var endErr *piv.TransactionEndError
 	if errors.As(err, &endErr) {
@@ -947,7 +1180,9 @@ func runPhysical(ctx context.Context, opt options, t *trace) (out event) {
 		return event{Type: "outcome", Stage: stage, Status: "failed", Reason: reason, TemporaryKey: noKey}
 	}
 	mode := "read_only"
-	if opt.write {
+	if opt.cryptoTest {
+		mode = "crypto_test"
+	} else if opt.write {
 		mode = "write_test"
 	}
 	entry := event{Type: "run", Mode: mode}
@@ -991,7 +1226,9 @@ func runPhysical(ctx context.Context, opt options, t *trace) (out event) {
 		return fail("pcsc-connect", "reader_or_card_unavailable")
 	}
 	// The context releases the one connection with the leave-card disposition.
-	return qualifyCard(ctx, opt, card, t, readManagementKey)
+	return qualifyCard(ctx, opt, card, t, readManagementKey, func() ([]byte, error) {
+		return readSecret("Current PIV PIN (hidden): ")
+	})
 }
 
 func listReaders(stdout io.Writer) error {

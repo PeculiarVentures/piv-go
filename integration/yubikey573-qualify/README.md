@@ -1,10 +1,19 @@
-# Qualify YubiKeys with PIV applet version 5.7.0 or later
+# YubiKey 5.7.4 PIV qualification
 
-Run this tool on the computer with the physical YubiKey. The trace is intended
-to compare the device with the V1.2 emulator profile for 5.7.3 or serve as
-qualification evidence for the exact recorded version. YubiKey Manager gates
-extended PIV algorithms and native deletion at 5.7.0, while the corresponding
-Technical Manual command sections list 5.7.4. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV Technical Manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
+Run this tool on the computer with the physical YubiKey to capture traces for
+comparison with the PIV emulator. YubiKey Manager gates extended PIV algorithms
+and native deletion at 5.7.0. The PIV Technical Manual lists those commands for
+5.7.4. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV Technical Manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
+
+The extended crypto test targets an ordinary non-FIPS YubiKey 5C NFC with
+PIV version 5.7.4. The read-only and generation/deletion modes also accept
+devices reporting PIV 5.7.0 or later.
+
+```sh
+git clone --branch codex/tmp-yubikey573-qualification --single-branch \
+  https://github.com/PeculiarVentures/piv-go.git
+cd piv-go
+```
 
 ## Prerequisites
 
@@ -13,9 +22,9 @@ Technical Manual command sections list 5.7.4. [YubiKey Manager 5.9.2](https://gi
   PC/SC development headers and `pkg-config`.
 - Connect an ordinary non-FIPS YubiKey 5C NFC with a PIV applet reporting
   `5.7.0` or later, including `5.7.4` and later minor versions.
-- For generation and deletion, use a dedicated test card, its current PIV
-  management key, and an unused retired slot from `82` through `95`. Slot
-  numbers in the examples are hexadecimal.
+- For either key test, use a dedicated test card, its current PIV management
+  key, and an unused retired slot from `82` through `95`. The crypto test
+  also needs the current PIV PIN. Slot numbers in the examples are hexadecimal.
 
 ## Capture a read-only trace
 
@@ -73,14 +82,52 @@ confirmed that the slot was empty afterward. A `failed` outcome exits
 with an error and preserves the partial trace. An unverified generation or
 cleanup stops the run before it reaches later algorithms.
 
+## Capture signatures, X25519 agreement, and import on 5.7.4
+
+Use a fresh output path and the same exact reader name. Run interactively
+and enter the current management key in hex and the current PIV PIN at the
+hidden prompts.
+
+```sh
+go run ./integration/yubikey573-qualify/main.go \
+  --reader "$READER" --out "$TRACE_DIR/yubikey574-crypto.jsonl" \
+  --crypto-test --slot 95
+```
+
+The tool first checks device identity and verifies that the retired slot
+has no key, certificate, or standalone public-key object. It submits one
+PIN verification before creating test keys. A wrong PIN can consume one
+attempt and stops the run before any key write.
+
+| Test keys | Checks |
+| --- | --- |
+| Card-generated RSA-3072 and RSA-4096 | SHA-256 signatures using PKCS#1 v1.5 and PSS with a 32-byte salt |
+| Card-generated Ed25519 | Pure signatures on an empty message and a short synthetic message |
+| Card-generated X25519 | Shared secret compared with an independent host calculation |
+| Host-generated P-256, Ed25519, X25519, RSA-3072, and RSA-4096, imported one at a time | Public key and imported origin checked against native metadata. Repeat the matching operation above, or verify a P-256 ECDSA SHA-256 signature |
+
+The script generates fresh synthetic import keys in memory. It uses the
+retired slot's default policies for generation and PIN Once with touch Never
+for import. It verifies each signature off-card using Go's cryptographic
+implementation. [Yubico key metadata](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+
+The script checks ownership before native deletion and verifies the empty
+slot before starting the next case. An unsuccessful signature or agreement
+is recorded, then the remaining cases run if the slot is safely cleaned up.
+An uncertain key write, identity mismatch, or unverified cleanup stops the
+run. Key writes and deletes are confined to the selected retired slot. If
+the trace says a temporary key may remain, inspect the slot before retrying.
+
 ## Share the results
 
-Send the generated JSONL files from both modes, including incomplete files
-from failed runs. The files contain APDU headers, response status words,
-lengths, and selected metadata fields. Reader names, serial numbers,
-credentials, challenge-response data, certificates, and key bytes stay out
-of the trace. Version observations record the values returned by PIV, OTP, and
-Management. The final `outcome` record includes the PIV applet `version` when
+Send the generated JSONL, including an incomplete file from a failed run.
+Each APDU record contains its stage, header, Lc, Le when present, frame
+lengths, and status word. This includes chained import fragments and each
+GET RESPONSE. Crypto records add the algorithm, key origin, input/output
+lengths, and verification result. Reader names, serial numbers, credentials,
+challenge-response data, certificates, key bytes, signatures, and shared
+secrets stay out of the trace. Version observations record the values returned
+by PIV, OTP, and Management. The final `outcome` record includes the PIV applet `version` when
 available, including on later failures, and reports whether a temporary key
 may remain in the selected slot.
 

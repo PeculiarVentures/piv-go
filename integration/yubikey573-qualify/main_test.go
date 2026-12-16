@@ -4,13 +4,21 @@ package main
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +71,9 @@ func (c *testCard) Transmit(raw []byte) ([]byte, error) {
 	if c.before != nil {
 		response, err := c.before(cmd)
 		if response != nil || err != nil {
+			if err == nil && len(response) > 2 {
+				c.replies = append(c.replies, bytes.Clone(response[:len(response)-2]))
+			}
 			return response, err
 		}
 	}
@@ -108,7 +119,7 @@ func newCard(t *testing.T, name string) (*testCard, *sim.Device, *sim.Credential
 
 func runTest(t *testing.T, card *testCard, trace *trace, write bool, key func() ([]byte, error)) event {
 	t.Helper()
-	out := qualifyCard(t.Context(), options{write: write, slot: testSlot}, card, trace, key)
+	out := qualifyCard(t.Context(), options{write: write, slot: testSlot}, card, trace, key, nil)
 	trace.record(out)
 	if card.begins != 1 || card.ends != 1 || card.active {
 		t.Fatalf("transaction counts = %d begin, %d end, active %t", card.begins, card.ends, card.active)
@@ -229,7 +240,7 @@ func assertRedacted(t *testing.T, log string, card *testCard, device *sim.Device
 	// challenge/answer and public-key fragments observed by the test transport.
 	rawData := append([][]byte{kit.MGM()}, card.replies...)
 	for _, cmd := range card.commands {
-		if cmd.Ins == 0x87 {
+		if cmd.Ins == 0x87 || cmd.Ins == piv.InsImportKey || cmd.Ins == 0x20 {
 			rawData = append(rawData, cmd.Data)
 		}
 	}
@@ -473,5 +484,268 @@ func TestExistingTraceIsNeverOverwritten(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != original {
 		t.Fatal("existing trace was touched")
+	}
+}
+
+func TestCryptoTestPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version [3]byte
+		stage   string
+	}{
+		{"wrong firmware", [3]byte{5, 7, 3}, "piv-version"},
+		{"wrong PIN", [3]byte{5, 7, 4}, "verify-pin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card, device, kit := newCard(t, image573)
+			reportVersion(card, tc.version)
+			wrong := []byte("98765431")
+			if kit.PIN() == string(wrong) {
+				wrong[0] = '1'
+			}
+			var output bytes.Buffer
+			out := qualifyCard(t.Context(), options{cryptoTest: true, slot: testSlot}, card,
+				&trace{encoder: json.NewEncoder(&output)}, func() ([]byte, error) {
+					if tc.stage != "verify-pin" {
+						t.Fatal("wrong firmware reached credential prompts")
+					}
+					return kit.MGM(), nil
+				}, func() ([]byte, error) { return bytes.Clone(wrong), nil })
+			if out.Status != "failed" || out.Stage != tc.stage || out.TemporaryKey != noKey ||
+				card.count(0x87) != 0 || card.count(0x47) != 0 || card.count(piv.InsImportKey) != 0 || card.count(0xf6) != 0 {
+				t.Fatalf("preflight outcome = %+v", out)
+			}
+			if tc.stage == "verify-pin" && card.count(0x20) != 1 {
+				t.Fatal("a wrong PIN was retried")
+			}
+			if strings.Contains(output.String(), string(wrong)) {
+				t.Fatal("trace contains the attempted PIN")
+			}
+			assertRedacted(t, output.String(), card, device, kit)
+		})
+	}
+}
+
+func TestChecksPrivateOperations(t *testing.T) {
+	for _, tc := range []struct {
+		algorithm byte
+		stages    []string
+	}{
+		{piv.AlgRSA3072, []string{"rsa-pkcs1-v15-sha256", "rsa-pss-sha256"}},
+		{piv.AlgRSA4096, []string{"rsa-pkcs1-v15-sha256", "rsa-pss-sha256"}},
+		{piv.AlgECCP256, []string{"ecdsa-p256-sha256"}},
+		{piv.AlgEd25519, []string{"ed25519-sign", "ed25519-sign"}},
+		{piv.AlgX25519, []string{"x25519-ecdh"}},
+	} {
+		t.Run(algorithmName(tc.algorithm), func(t *testing.T) {
+			card, device, kit := newCard(t, image573)
+			private, public, err := newImportKey(tc.algorithm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedPublic := public
+			switch key := public.(type) {
+			case ed25519.PublicKey:
+				expectedPublic = &piv.OpaquePublicKey{Algorithm: tc.algorithm, Raw: key}
+			case *ecdh.PublicKey:
+				expectedPublic = &piv.OpaquePublicKey{Algorithm: tc.algorithm, Raw: key.Bytes()}
+			}
+			card.before = privateResponder(t, private)
+			var output bytes.Buffer
+			log := &trace{encoder: json.NewEncoder(&output)}
+			wire := &tracedCard{Card: card, trace: log, algorithm: algorithmName(tc.algorithm), origin: "generated"}
+			r := run{ctx: t.Context(), opt: options{slot: testSlot}, wire: wire, trace: log}
+			if err := piv.NewClient(wire).WithTransaction(t.Context(), func(client *piv.Client) error {
+				r.client = client
+				return r.checkPrivateOperations(tc.algorithm, expectedPublic)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			logged := output.String()
+			var stages []string
+			for line := range strings.SplitSeq(strings.TrimSpace(logged), "\n") {
+				var e event
+				if err := json.Unmarshal([]byte(line), &e); err != nil {
+					t.Fatal(err)
+				}
+				if e.Type == "operation" {
+					if e.Status != "verified" || e.Algorithm != algorithmName(tc.algorithm) || e.KeyOrigin != "generated" || e.Length == nil {
+						t.Fatalf("operation observation = %+v", e)
+					}
+					if e.Stage == "ed25519-sign" && (e.InputLength == nil || *e.InputLength != []int{0, len(qualificationMessage)}[len(stages)]) {
+						t.Fatalf("Ed25519 input length missing or incorrect: %+v", e)
+					}
+					stages = append(stages, e.Stage)
+				}
+			}
+			if !slices.Equal(stages, tc.stages) || card.count(0x87) != len(tc.stages) {
+				t.Fatalf("private operation stages = %v", stages)
+			}
+			if (tc.algorithm == piv.AlgRSA3072 || tc.algorithm == piv.AlgRSA4096) && card.count(0xc0) == 0 {
+				t.Fatal("oversized RSA response did not exercise GET RESPONSE")
+			}
+			assertRedacted(t, logged, card, device, kit)
+		})
+	}
+}
+
+func privateResponder(t *testing.T, private crypto.PrivateKey) func(*iso7816.Command) ([]byte, error) {
+	t.Helper()
+	var remaining []byte
+	take := func(limit int) []byte {
+		count := min(limit, len(remaining))
+		data := bytes.Clone(remaining[:count])
+		remaining = remaining[count:]
+		if len(remaining) > 0 {
+			hint := byte(0)
+			if len(remaining) < 256 {
+				hint = byte(len(remaining))
+			}
+			return append(data, 0x61, hint)
+		}
+		return append(data, 0x90, 0)
+	}
+	return func(cmd *iso7816.Command) ([]byte, error) {
+		if cmd.Ins == 0xc0 && len(remaining) != 0 {
+			return take(cmd.Le), nil
+		}
+		if cmd.Ins != 0x87 || cmd.P2 != testSlot {
+			return nil, nil
+		}
+		wrapper, rest, err := iso7816.ParseTLV(cmd.Data)
+		if err != nil || wrapper.Tag != 0x7c || len(rest) != 0 {
+			t.Fatalf("invalid private operation template: %v", err)
+		}
+		tags, err := iso7816.ParseAllTLV(wrapper.Value)
+		if err != nil || len(tags) != 2 || tags[0].Tag != 0x82 || len(tags[0].Value) != 0 {
+			t.Fatalf("invalid private operation fields: %v", err)
+		}
+		input := tags[1]
+		var output []byte
+		switch key := private.(type) {
+		case *rsa.PrivateKey:
+			if input.Tag != 0x81 || len(input.Value) != key.Size() {
+				t.Fatal("unexpected host RSA representative")
+			}
+			// Emulate the card's primitive on this disposable test key.
+			value := new(big.Int).SetBytes(input.Value)
+			output = value.Exp(value, key.D, key.N).FillBytes(make([]byte, key.Size()))
+		case *ecdsa.PrivateKey:
+			output, err = ecdsa.SignASN1(rand.Reader, key, input.Value)
+		case ed25519.PrivateKey:
+			output = ed25519.Sign(key, input.Value)
+		case *ecdh.PrivateKey:
+			if input.Tag != 0x85 {
+				t.Fatal("X25519 request did not include a peer public key")
+			}
+			peer, parseErr := ecdh.X25519().NewPublicKey(input.Value)
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			output, err = key.ECDH(peer)
+		default:
+			t.Fatalf("unexpected test key %T", private)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		remaining = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))
+		return take(256), nil
+	}
+}
+
+func TestCryptoImportOwnershipAndCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		origin     byte
+		badProof   bool
+		wantDelete int
+	}{
+		{"verified", 2, false, 1},
+		{"invalid signature is cleaned up", 2, true, 1},
+		{"unproven origin is not deleted", 1, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card, device, kit := newCard(t, image573)
+			private, public, err := newImportKey(piv.AlgECCP256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			object, err := piv.EncodePublicKeyObject(piv.AlgECCP256, public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outer, _, err := iso7816.ParseTLV(object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields, err := iso7816.ParseAllTLV(outer.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			template := iso7816.FindTag(fields, 0x7f49)
+			if template == nil {
+				t.Fatal("public key object lacks the metadata template")
+			}
+			scalar := private.(*ecdsa.PrivateKey).D.FillBytes(make([]byte, 32))
+			defer clear(scalar)
+			imported := false
+			respond := privateResponder(t, private)
+			card.before = func(cmd *iso7816.Command) ([]byte, error) {
+				switch {
+				case cmd.Ins == piv.InsImportKey:
+					fields, err := iso7816.ParseAllTLV(cmd.Data)
+					if err != nil || imported || cmd.P1 != piv.AlgECCP256 || cmd.P2 != testSlot || len(fields) != 3 ||
+						fields[0].Tag != 6 || !bytes.Equal(fields[0].Value, scalar) ||
+						fields[1].Tag != 0xaa || !bytes.Equal(fields[1].Value, []byte{piv.PinPolicyOnce}) ||
+						fields[2].Tag != 0xab || !bytes.Equal(fields[2].Value, []byte{piv.TouchPolicyNever}) {
+						t.Fatalf("unexpected import APDU shape: %v", err)
+					}
+					imported = true
+					return []byte{0x90, 0}, nil
+				case cmd.Ins == 0xf7 && cmd.P2 == testSlot && imported:
+					metadata := []byte{1, 1, piv.AlgECCP256, 2, 2, piv.PinPolicyOnce, piv.TouchPolicyNever, 3, 1, tc.origin}
+					metadata = append(metadata, iso7816.EncodeTLV(4, template.Value)...)
+					return append(metadata, 0x90, 0), nil
+				case cmd.Ins == 0xf6:
+					if !imported || cmd.P1 != 0xff || cmd.P2 != testSlot || cmd.Le != -1 {
+						t.Fatal("wrong native cleanup request")
+					}
+					imported = false
+					return []byte{0x90, 0}, nil
+				case tc.badProof && cmd.Ins == 0x87 && cmd.P2 == testSlot:
+					return []byte{0x7c, 4, 0x82, 2, 0x30, 0, 0x90, 0}, nil
+				}
+				return respond(cmd)
+			}
+			var output bytes.Buffer
+			log := &trace{encoder: json.NewEncoder(&output)}
+			wire := &tracedCard{Card: card, trace: log}
+			r := run{ctx: t.Context(), opt: options{cryptoTest: true, slot: testSlot}, wire: wire, trace: log}
+			err = piv.NewClient(wire).WithTransaction(t.Context(), func(client *piv.Client) error {
+				r.client = client
+				if err := client.Select(); err != nil {
+					return err
+				}
+				return r.testKey(piv.AlgECCP256, private, public)
+			})
+			if card.count(piv.InsImportKey) != 1 || card.count(0xf6) != tc.wantDelete {
+				t.Fatalf("import/delete counts = %d/%d", card.count(piv.InsImportKey), card.count(0xf6))
+			}
+			if tc.wantDelete == 0 {
+				var failed *failure
+				if !errors.As(err, &failed) || failed.stage != "imported-key-metadata" ||
+					r.tempKey != possibleKey || !imported || card.count(0x87) != 0 {
+					t.Fatalf("unproven ownership outcome = %+v", r.outcome(err))
+				}
+			} else if err != nil || imported || r.tempKey != noKey || (r.cryptoFailure != nil) != tc.badProof {
+				t.Fatalf("owned import outcome = %+v, operation failure %v", r.outcome(err), r.cryptoFailure)
+			}
+			assertRedacted(t, output.String(), card, device, kit)
+			rawLog := strings.ToLower(output.String())
+			if strings.Contains(rawLog, hex.EncodeToString(scalar)) || strings.Contains(output.String(), base64.StdEncoding.EncodeToString(scalar)) {
+				t.Fatal("trace contains the imported private scalar")
+			}
+		})
 	}
 }
