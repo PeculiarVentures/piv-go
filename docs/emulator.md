@@ -89,6 +89,7 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey4-crypto@2` | YubiKey 4.2.8 with synthetic slot fixtures | RSA and ECDSA signing, P-256/P-384 ECDH, P-256 import, key generation and certificate writes in primary and retired slots |
 | `yubikey5c-nfc-5-4-3-crypto@3` | 5.4.3 crypto image with empty slots | 5.4.3 signing and slot workflows, plus P-256/P-384 ECDH and P-256 import |
 | `yubikey5c-nfc-5-7-3-crypto@1` | Non-FIPS 5.7.3 signing image with empty user slots | 5.7.3 key generation, deletion and certificate storage, plus RSA, ECDSA and Ed25519 signing |
+| `yubikey5c-nfc-5-7-4-crypto@1` | Ordinary non-FIPS 5.7.4 with empty user slots, native metadata, and two Management configuration pages | Extended key generation and native deletion, plus the shared YubiKey 5 signing model |
 
 For credential-only comparisons with NEO and YubiKey 4, use the public
 `@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
@@ -105,15 +106,16 @@ responses with the firmware prefix. Public objects and the serial in the
 images are synthetic.
 
 The profiles fill the trailing OTP status bytes and the Management SELECT
-text with synthetic values. The modeled READ CONFIG page contains the firmware
-version, form factor, synthetic serial, and PIV-only capability masks. The
-5.4.3 sample reported additional fields and USB masks of `033F`. The adapter
-uses this page for the FIPS identity preflight on relevant 5.7.3 operations.
+text with synthetic values. On 5.4.3 and 5.7.3 the single READ CONFIG page
+contains the firmware version, form factor, synthetic serial, and PIV-only
+capability masks. The 5.4.3 sample reported additional fields and USB masks
+of `033F`. The adapter uses READ CONFIG for the FIPS identity preflight on
+relevant 5.7.3 and 5.7.4 operations.
 
-New instances of both YubiKey 5 profiles require 6–8 bytes for stored PINs
-and PUKs. PINs on both versions and PUKs on 5.7.3 use ASCII bytes. The 5.4.3
-PUK can also use bytes `80`–`FE`, with `FF` reserved for APDU padding in
-the emulator. Invalid replacements return `6985` on CHANGE REFERENCE
+New instances of the YubiKey 5 profiles require 6–8 bytes for stored PINs
+and PUKs. PINs on all three versions and PUKs on 5.7.3 and 5.7.4 use ASCII
+bytes. The 5.4.3 PUK can also use bytes `80`–`FE`, with `FF` reserved for
+APDU padding in the emulator. Invalid replacements return `6985` on CHANGE REFERENCE
 DATA. The model applies the same status when RESET RETRY COUNTER rejects
 the proposed PIN. [Yubico PIN and PUK rules](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html) · [CHANGE REFERENCE DATA](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/change-ref.html)
 
@@ -123,10 +125,10 @@ saturates at `63CF` for 15 or more attempts remaining. Each saved instance
 keeps its resolved credential rules and limits. Create a new instance to
 pick up the catalog's current rules. [Yubico PIV command behavior](https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html)
 
-Both profiles model 3DES, AES-128, AES-192, and AES-256 management
+The YubiKey 5 profiles model 3DES, AES-128, AES-192, and AES-256 management
 authentication and rotation. The 5.4.3 profile defaults to 3DES and the
-5.7.3 profile defaults to AES-192. Use the management key from the instance's
-synthetic credential kit. Management rotation models the no-touch form
+5.7.3 and 5.7.4 profiles default to AES-192. Use the management key from
+the instance's synthetic credential kit. Management rotation models the no-touch form
 (`P2=FF`). Slot policy values are stored as metadata.
 [Yubico firmware guide](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-5.7.html#piv-enhancements) · [SET MANAGEMENT KEY](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/set-mgmt-key.html)
 
@@ -134,6 +136,7 @@ synthetic credential kit. Management rotation models the no-touch form
 | --- | --- | --- |
 | 5.4.3 | RSA-1024, RSA-2048, P-256, P-384 | `F6` with P1 `FF` returns `6D00` |
 | 5.7.3 | RSA-1024, RSA-2048, RSA-3072, RSA-4096, P-256, P-384, Ed25519, X25519 | `F6` with P1 `FF` clears the modeled key in a user slot |
+| 5.7.4 | RSA-1024, RSA-2048, RSA-3072, RSA-4096, P-256, P-384, Ed25519, X25519 | `F6` with P1 `FF` clears the modeled key in a user slot |
 
 The 5.7.3 model follows YubiKey Manager's 5.7.0 version check for these
 algorithms and native deletion. The Technical Manual's command sections list
@@ -144,6 +147,39 @@ primary and twenty retired user slots. The native delete command clears the
 key metadata and preserves the certificate and any separate public object
 for the SDK to clean up. The simulator uses its own object and transport
 limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+
+### Hardware-qualified YubiKey 5.7.4
+
+The `yubikey5c-nfc-5-7-4-crypto@1` image represents an ordinary non-FIPS
+YubiKey 5C NFC that reported 5.7.4 from PIV, OTP, and Management over USB.
+The read trace covered native PIN and PUK counters, AES-192 management
+metadata, the direct PIV serial, and `6A88` for OCC and the empty slot `95`.
+The Management applet returns two READ CONFIG pages. Page 0 advertises
+another page and reports USB and NFC capability masks `033F`. Page 1
+reports clear FIPS capability and approval masks. The emulator uses a
+synthetic serial and includes the fields used by the SDK for non-FIPS
+preflight. The modeled pages are 36 and 11 bytes including the status word.
+The captured 62- and 44-byte pages include additional fields whose values
+were omitted from the sanitized trace.
+
+The write trace confirmed AES-192 management authentication and generation
+of RSA-3072, RSA-4096, Ed25519, and X25519 in slot `95`. For each algorithm,
+the generated public key matched GET METADATA, and native deletion
+(`F6 FF 95`) restored `6A88` for slot metadata. The certificate and
+standalone public-key objects returned `6A82` both before and after the
+operation. The RSA-3072 responses used one GET RESPONSE, and the RSA-4096
+responses used two for both generation and metadata. The model reuses the
+shared RSA, ECDSA, and Ed25519 signing implementation. The 5.7.4 trace
+covered key generation and deletion. Signature behavior, key agreement,
+import, and touch require separate qualification.
+
+A read-only comparison with the Enhanced PIN YubiKey 6 preview
+(`6.0.0.alpha.8`) matched the response lengths and statuses for the common
+PIV, OTP, and Management SELECT requests, direct serial read, and native
+credential and management metadata. The preview reported `0.0.1` from PIV
+and OTP and returned different Management pages. Use that preview for
+common APDU framing checks and keep 5.7.4 configuration expectations tied
+to the 5.7.4 capture. [Preview signing qualification](signing-qualification.md#preview-test-environment)
 
 ### Shared cryptography and PIV signing
 
@@ -157,6 +193,7 @@ available through the core. The YubiKey PIV profiles use these algorithms.
 | `yubikey4-crypto@1` | 1024 (`9E`), 2048 (`9C`) | P-256 (`9A`), P-384 (`9D`) | — |
 | `yubikey5c-nfc-5-4-3-crypto@2` | 1024, 2048 | P-256, P-384 | — |
 | `yubikey5c-nfc-5-7-3-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
+| `yubikey5c-nfc-5-7-4-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
 
 The two legacy images generate new synthetic keys and matching certificates
 for each card instance. Use the listed slots to sign immediately through
@@ -164,7 +201,7 @@ the SDK or CLI. Reopening and restoring the image preserve the same initial
 keys and certificates. Slot metadata and key generation follow the legacy
 public emulator paths. This keeps YubiKey 4.2.8's SDK RSA-generation guard
 in effect. The YubiKey 5 crypto images use the existing generation and
-certificate-write paths. X25519 generation remains available on 5.7.3.
+certificate-write paths. X25519 generation is available on 5.7.3 and 5.7.4.
 
 The SDK sends the complete host-encoded RSA representative for PKCS#1 v1.5
 and PSS. The emulator accepts short command chains and supported extended

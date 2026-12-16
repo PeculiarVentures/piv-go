@@ -457,6 +457,14 @@ func validateDefinition(p Profile) error {
 	} else if p.YubiKeyDeleteKey || p.YubiKeyManagementAlgorithm != 0 || p.PIN.ReferenceFormat != "" || p.PUK.ReferenceFormat != "" {
 		return errors.New("profile has unsupported native YubiKey capabilities")
 	}
+	if p.YubiKeyPagedConfigMask != 0 {
+		firmware := Version{5, 7, 4}
+		_, hasManagement := p.Applet(Management)
+		if !native || !hasManagement || p.Firmware == nil || *p.Firmware != firmware || p.PIVVersion == nil || *p.PIVVersion != firmware ||
+			p.YubiKeyPagedConfigMask != yubiKey574CapabilityMask || p.YubiKeyUSBMask != 0 || p.YubiKeyQualifiedCrypto {
+			return errors.New("profile has unsupported paged YubiKey device information")
+		}
+	}
 	switch p.Driver {
 	case FusionDriver:
 		if p.AdapterKey != "safenet" || p.PUK.Max == 0 || p.MGM.Max == 0 ||

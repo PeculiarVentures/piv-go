@@ -140,6 +140,8 @@ type Profile struct {
 	PINStatusAlwaysCounter bool   `json:",omitempty"`
 	YubiKeyOCCMetadataSW   uint16 `json:",omitempty"`
 	YubiKeyUSBMask         byte   `json:",omitempty"`
+	// A nonzero mask enables paged Management READ CONFIG and supplies both USB and NFC capability masks.
+	YubiKeyPagedConfigMask uint16 `json:",omitempty"`
 
 	// A nonempty algorithm list opts the profile into native YubiKey PIV mutations.
 	YubiKeyAlgorithms          []byte `json:",omitempty"`
