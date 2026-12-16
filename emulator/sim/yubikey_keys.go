@@ -102,14 +102,7 @@ func yubiKeyGenerationParameters(reference piv.Slot, data []byte) (algorithm, pi
 	}
 	pin, touch = values[piv.TagPinPolicy], values[piv.TagTouchPolicy]
 	if pin == piv.PinPolicyDefault {
-		switch reference {
-		case piv.SlotSignature:
-			pin = piv.PinPolicyAlways
-		case piv.SlotCardAuth:
-			pin = piv.PinPolicyNever
-		default:
-			pin = piv.PinPolicyOnce
-		}
+		pin = profile.YubiKeyDefaultPINPolicy(reference)
 	}
 	if touch == piv.TouchPolicyDefault {
 		touch = piv.TouchPolicyNever

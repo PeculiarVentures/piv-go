@@ -2,6 +2,7 @@ package sim_test
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -270,7 +271,7 @@ func assertP256Signature(t *testing.T, client *piv.Client, slot piv.Slot, key *e
 	}
 }
 
-func issueSimulatorCertificate(t *testing.T, key *ecdsa.PublicKey) []byte {
+func issueSimulatorCertificate(t *testing.T, key crypto.PublicKey) []byte {
 	t.Helper()
 	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

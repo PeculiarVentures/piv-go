@@ -101,9 +101,11 @@ piv --sim-store "$LAB" --sim-id yk57 key delete 9a
 ```
 
 The public images save the public key and slot metadata for generated keys.
-The separate `yubikey5c-nfc-5-4-3-crypto@1` image persists generated
-P-256 test keys for signing through the PIV SDK. See [Shared cryptography
-and P-256 signing](emulator.md#shared-cryptography-and-p-256-signing).
+Use `neo-crypto@1` or `yubikey4-crypto@1` for legacy signing with
+preconfigured test keys and certificates. Generate persistent keys in
+`yubikey5c-nfc-5-4-3-crypto@2` or `yubikey5c-nfc-5-7-3-crypto@1` to
+exercise the matching YubiKey 5 algorithms. See the [PIV signing
+matrix](emulator.md#shared-cryptography-and-piv-signing).
 
 ### Work with a physical card
 

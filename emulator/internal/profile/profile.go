@@ -147,12 +147,15 @@ type Profile struct {
 	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
 	// SigningAlgorithms lists the PIV algorithms that retain private key material.
 	SigningAlgorithms []byte `json:",omitempty"`
+	// InitialSigningKeys provisions fixture keys for signing-only legacy cards.
+	InitialSigningKeys map[byte]byte `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
 	p.ATR = bytes.Clone(p.ATR)
 	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
 	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
+	p.InitialSigningKeys = maps.Clone(p.InitialSigningKeys)
 	if p.Firmware != nil {
 		v := *p.Firmware
 		p.Firmware = &v
@@ -256,6 +259,18 @@ func ManagementKeySize(algorithm byte) int {
 		return 32
 	default:
 		return 0
+	}
+}
+
+// YubiKeyDefaultPINPolicy returns the default PIN policy for a PIV slot.
+func YubiKeyDefaultPINPolicy(reference piv.Slot) byte {
+	switch reference {
+	case piv.SlotSignature:
+		return piv.PinPolicyAlways
+	case piv.SlotCardAuth:
+		return piv.PinPolicyNever
+	default:
+		return piv.PinPolicyOnce
 	}
 }
 

@@ -8,7 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"math/big"
 )
+
+// ErrInvalidRSARepresentative indicates an incorrect width or a value outside the modulus.
+var ErrInvalidRSARepresentative = errors.New("invalid RSA representative")
 
 // Sign signs a prepared RSA or ECDSA digest or a pure Ed25519 message.
 // Use a crypto.Hash for RSA PKCS #1 v1.5 or *rsa.PSSOptions for RSA-PSS.
@@ -31,6 +35,26 @@ func (k Key) Sign(input []byte, opts crypto.SignerOpts) ([]byte, error) {
 	default:
 		return nil, errors.New("missing signing key")
 	}
+}
+
+// ApplyRSARepresentative applies the RSA private operation to a modulus-width,
+// already encoded message representative. It returns a modulus-width signature.
+// This operation uses variable-time arithmetic and is only for synthetic emulator keys.
+func (k Key) ApplyRSARepresentative(input []byte) ([]byte, error) {
+	private, ok := k.private.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("RSA representative requires an RSA key")
+	}
+	width := private.Size()
+	if len(input) != width {
+		return nil, ErrInvalidRSARepresentative
+	}
+	representative := new(big.Int).SetBytes(input)
+	if representative.Cmp(private.N) >= 0 {
+		return nil, ErrInvalidRSARepresentative
+	}
+	signature := new(big.Int).Exp(representative, private.D, private.N)
+	return signature.FillBytes(make([]byte, width)), nil
 }
 
 func signRSA(private *rsa.PrivateKey, digest []byte, opts crypto.SignerOpts) ([]byte, error) {

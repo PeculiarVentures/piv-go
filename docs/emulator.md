@@ -81,7 +81,11 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
 | `yubikey5c-nfc-5-7-3-public@1` | Non-FIPS YubiKey 5C NFC 5.7.3. Same read paths as 5.4.3 with a distinct firmware and default management algorithm | Same credential and public object workflows, plus additional generation algorithms and native deletion |
-| `yubikey5c-nfc-5-4-3-crypto@1` | YubiKey 5C NFC 5.4.3 signing image with empty user slots | 5.4.3 credential and public object workflows, plus P-256 signing and persistent test keys |
+| `neo-crypto@1` | NEO 3.4.9 with generated test keys and certificates in three primary slots | RSA and ECDSA signing with the slot's default PIN policy |
+| `yubikey4-crypto@1` | YubiKey 4.2.8 with generated test keys and certificates in four primary slots | RSA and ECDSA signing with the slot's default PIN policy |
+| `yubikey5c-nfc-5-4-3-crypto@1` | Original 5.4.3 P-256 signing image | 5.4.3 credential and public object workflows, plus P-256 signing |
+| `yubikey5c-nfc-5-4-3-crypto@2` | 5.4.3 signing image with empty user slots | 5.4.3 key generation and certificate storage, plus RSA and ECDSA signing |
+| `yubikey5c-nfc-5-7-3-crypto@1` | Non-FIPS 5.7.3 signing image with empty user slots | 5.7.3 key generation, deletion and certificate storage, plus RSA, ECDSA and Ed25519 signing |
 
 For new comparisons with NEO and YubiKey 4, create an instance from the
 corresponding `@2` image. Open snapshots with a build that supports their
@@ -138,29 +142,46 @@ key metadata and preserves the certificate and any separate public object
 for the SDK to clean up. The simulator uses its own object and transport
 limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
 
-### Shared cryptography and P-256 signing
+### Shared cryptography and PIV signing
 
-The shared emulator package generates keys and signs with RSA-1024,
-RSA-2048, RSA-3072, RSA-4096, ECDSA P-256, P-384, P-521, and Ed25519.
-RSA signing tests cover PKCS#1 v1.5 and PSS. The simulator profiles define
-the algorithms available through card commands.
+The shared emulator core generates keys and signs with RSA-1024, RSA-2048,
+RSA-3072, RSA-4096, ECDSA P-256, P-384, P-521, and Ed25519. P-521 is
+available through the core. The YubiKey PIV profiles use these algorithms.
 
-The `yubikey5c-nfc-5-4-3-crypto@1` image enables P-256 signing through the
-PIV SDK's `SignECDSA` method. Use the existing certificate write path to
-install a certificate for a generated slot key. The image models `Never`,
-`Once`, and `Always` PIN policies for signing with touch policy `Never`.
-`Once` requires successful VERIFY with a PIN in the current session.
-`Always` requires successful VERIFY with a PIN as the immediately preceding
-command. The signing APDU accepts P-256 digest values from 1 to 32 bytes.
+| Image | RSA | ECDSA | Ed25519 |
+| --- | --- | --- | --- |
+| `neo-crypto@1` | 1024 (`9D`), 2048 (`9C`) | P-256 (`9A`) | — |
+| `yubikey4-crypto@1` | 1024 (`9E`), 2048 (`9C`) | P-256 (`9A`), P-384 (`9D`) | — |
+| `yubikey5c-nfc-5-4-3-crypto@2` | 1024, 2048 | P-256, P-384 | — |
+| `yubikey5c-nfc-5-7-3-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
+
+The two legacy images generate new synthetic keys and matching certificates
+for each card instance. Use the listed slots to sign immediately through
+the SDK or CLI. Reopening and restoring the image preserve the same initial
+keys and certificates. Slot metadata and key generation follow the legacy
+public emulator paths. This keeps YubiKey 4.2.8's SDK RSA-generation guard
+in effect. The YubiKey 5 crypto images use the existing generation and
+certificate-write paths. X25519 generation remains available on 5.7.3.
+
+The SDK sends the complete host-encoded RSA representative for PKCS#1 v1.5
+and PSS. The emulator accepts short command chains and supported extended
+APDUs. P-256 and P-384 accept digests of 1–32 and 1–48 bytes respectively
+and return DER signatures. Ed25519 signs the supplied message, including an
+empty message. The 5.7.3 algorithm matrix follows the YubiKey Manager
+version check and awaits hardware qualification for that firmware.
+[Yubico AUTHENTICATE signing](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html)
+
+Signing supports `Never`, `Once`, and `Always` PIN policies with touch
+`Never`. `Once` requires a successful VERIFY with a PIN in the current
+session. `Always` requires successful VERIFY immediately before signing.
+For a chained command, that means before its first APDU. The authorization
+belongs to that chain and expires when it completes or is abandoned.
 [Yubico PIN and touch policies](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-touch-policies.html)
 
-This image stores the generated P-256 test key in the card snapshot as PKCS#8.
-Memory and file repositories can reopen that snapshot and use the same key
-with a fresh PIN session. File snapshots store test private keys without
-encryption under the store's private directory and file permissions. Use
-this image for synthetic test keys. Certificates remain independent PIV
-objects. Existing public snapshots retain their original read and mutation
-behavior.
+Both repositories persist synthetic private keys as PKCS#8. File snapshots
+store these keys without encryption under the store's private directory
+and file permissions. Existing public snapshots and the original
+`yubikey5c-nfc-5-4-3-crypto@1` image keep their recorded profiles.
 
 ### Hardware-qualified YubiKey profiles
 
@@ -247,7 +268,7 @@ A `6A80` format rejection preserves authorization and retry counts.
 A data-carrying VERIFY rejected with `6700` clears authorization without
 spending an attempt.
 
-In the P-256 signing image, successful CHANGE PIN and RESET RETRY clear
+In the signing images, successful CHANGE PIN and RESET RETRY clear
 the `Once` authorization. A rejected VERIFY with PIN data also clears it.
 Empty VERIFY leaves `Once` authorization intact and consumes the `Always`
 authorization for the next command.

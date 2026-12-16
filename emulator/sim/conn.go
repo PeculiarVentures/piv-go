@@ -27,6 +27,7 @@ type Conn struct {
 	transactions uint64
 	framing      engine.Framing
 	challenge    []byte
+	chainPIN     bool
 }
 
 func (*Conn) String() string   { return "sim.Conn" }
@@ -109,6 +110,7 @@ func (c *Conn) damage() {
 	c.unusable = true
 	c.framing = engine.Framing{}
 	c.challenge = nil
+	c.chainPIN = false
 }
 
 func (c *Conn) available() error {
@@ -164,18 +166,30 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		e.Fault = f.Point
 		return nil, notTransmitted{ErrTransport}
 	}
-	// PIN Always authorizes the next transmitted APDU. Consume the prior
-	// verification even if framing or the model rejects this command.
+	// PIN Always binds to the next transmitted command, starting at its
+	// first frame. Rejecting or abandoning that command consumes the PIN.
 	pinFresh := d.session.pinFresh
 	d.session.pinFresh = false
-	allowChain := p.PUTDataChaining && d.session.selected[cmd.Channel] == profile.PIV
+	signChain := yubiKeySigningCommand(p, cmd) && isYubiKeyRSA(cmd.P1)
+	putChain := p.PUTDataChaining && cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff
+	canChain := (signChain || putChain) && cmd.CLA&^0x10 == 0 && d.session.selected[cmd.Channel] == profile.PIV
 	continuationLimit := p.MaxResponse
 	if p.MaxContinuationResponse != 0 {
 		continuationLimit = p.MaxContinuationResponse
 	}
-	cmd, reply, err := c.framing.Prepare(cmd, allowChain, p.MaxCommand, continuationLimit)
+	cmd, reply, joined, err := c.framing.Prepare(cmd, canChain, p.MaxCommand, continuationLimit)
 	if err != nil {
 		return nil, c.unmodeled(&e)
+	}
+	if cmd.Chain {
+		if !joined {
+			c.chainPIN = signChain && pinFresh
+		}
+	} else {
+		if joined {
+			pinFresh = c.chainPIN
+		}
+		c.chainPIN = false
 	}
 	if reply != nil {
 		e.SW = binary.BigEndian.Uint16(reply[len(reply)-2:])
@@ -287,6 +301,9 @@ func commandClass(p profile.Profile, c apdu.Command) CommandClass {
 			return CommandGenerateKey
 		}
 	case 0x87:
+		if yubiKeySigningCommand(p, c) {
+			return CommandSign
+		}
 		if c.P2 == byte(piv.SlotManagement) && (c.P1 == piv.AlgAES128 || modernYubiKey) {
 			switch fusionAuthStep(c.Data) {
 			case 0x81:

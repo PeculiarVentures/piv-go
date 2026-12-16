@@ -22,6 +22,7 @@ const (
 	CommandResetRetry       CommandClass = "reset-retry"
 	CommandGAChallenge      CommandClass = "ga-challenge"
 	CommandGAResponse       CommandClass = "ga-response"
+	CommandSign             CommandClass = "sign"
 	CommandGenerateKey      CommandClass = "generate-key"
 	CommandDeleteKey        CommandClass = "delete-key"
 	CommandSetManagementKey CommandClass = "set-management-key"
@@ -68,7 +69,7 @@ func validateFault(f Fault) error {
 		switch f.Class {
 		case CommandSelect, CommandGetData, CommandPutData, CommandPutDataFinal,
 			CommandMetadata, CommandVerify, CommandChangeRef, CommandResetRetry,
-			CommandGAChallenge, CommandGAResponse, CommandGenerateKey, CommandDeleteKey,
+			CommandGAChallenge, CommandGAResponse, CommandSign, CommandGenerateKey, CommandDeleteKey,
 			CommandSetManagementKey, CommandGetResponse, CommandVendor:
 			return nil
 		}

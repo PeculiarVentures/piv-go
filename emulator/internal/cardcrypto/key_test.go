@@ -213,11 +213,13 @@ func verifySigning(t *testing.T, key cardcrypto.Key, public crypto.PublicKey) {
 		if err := rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature); err != nil {
 			t.Fatalf("verify PKCS #1 v1.5: %v", err)
 		}
+		verifyRSARepresentative(t, key, public, signature)
 		opts := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
 		signature = sign(t, key, digest[:], opts)
 		if err := rsa.VerifyPSS(public, crypto.SHA256, digest[:], signature, opts); err != nil {
 			t.Fatalf("verify PSS: %v", err)
 		}
+		verifyRSARepresentative(t, key, public, signature)
 	case *ecdsa.PublicKey:
 		signature := sign(t, key, digest[:], nil)
 		if !ecdsa.VerifyASN1(public, digest[:], signature) {

@@ -16,19 +16,21 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 		return modelResponse{}, ErrUnmodeled
 	}
 	applet := session.selected[cmd.Channel]
+	if applet == profile.PIV && cmd.INS == 0x87 && len(p.SigningAlgorithms) != 0 {
+		if cmd.P2 != byte(piv.SlotManagement) {
+			return yubiKeySign(p, state, cmd, session.pin, pinFresh)
+		}
+		if slices.Contains(p.SigningAlgorithms, cmd.P1) {
+			return responseStatus(iso7816.SwIncorrectP1P2), nil
+		}
+	}
 	modern := len(p.YubiKeyAlgorithms) != 0
 	if modern && applet == profile.PIV {
-		signing := len(p.SigningAlgorithms) != 0
 		switch {
 		case cmd.INS == 0xf7:
 			return yubiKeyMetadata(p, state, cmd)
 		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
-			if slices.Contains(p.SigningAlgorithms, cmd.P1) {
-				return responseStatus(iso7816.SwIncorrectP1P2), nil
-			}
 			return yubiKeyAuthenticateManagement(state, session, challenge, cmd)
-		case cmd.INS == 0x87 && signing:
-			return yubiKeySign(p, state, cmd, session.pin, pinFresh)
 		case cmd.INS == 0xff && cmd.P1 == 0xff:
 			return yubiKeySetManagementKey(state, session, challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:

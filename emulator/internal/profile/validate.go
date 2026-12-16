@@ -49,6 +49,12 @@ func Resolve(spec Spec) (Profile, State, error) {
 		}
 		s.Cells[id] = value
 	}
+	for slot := range p.InitialSigningKeys {
+		id := fmt.Sprintf("slot%02x-cert", slot)
+		if s.Cells[id].Present {
+			return Profile{}, State{}, fmt.Errorf("image.Cells[%s] is reserved for the generated signing fixture", id)
+		}
+	}
 	keyState := "unknown"
 	if len(p.YubiKeyAlgorithms) != 0 {
 		keyState = Absent
@@ -115,9 +121,7 @@ func materialize(input CellSpec, rule CellRule) (Cell, error) {
 		if _, err := x509.ParseCertificate(data); err != nil {
 			return Cell{}, errors.New("invalid certificate DER")
 		}
-		payload := iso7816.EncodeTLV(0x70, data)
-		payload = append(payload, 0x71, 0x01, 0x00, 0xfe, 0x00)
-		v.Data = iso7816.EncodeTLV(0x53, payload)
+		v = CertificateCell(data)
 	case rule.Format:
 	default:
 		return Cell{}, errors.New("cell format is incompatible with its bindings")
@@ -126,6 +130,13 @@ func materialize(input CellSpec, rule CellRule) (Cell, error) {
 		return Cell{}, err
 	}
 	return v, nil
+}
+
+// CertificateCell wraps DER in the uncompressed PIV certificate object format.
+func CertificateCell(der []byte) Cell {
+	payload := iso7816.EncodeTLV(0x70, der)
+	payload = append(payload, 0x71, 0x01, 0x00, 0xfe, 0x00)
+	return Cell{Present: true, Data: iso7816.EncodeTLV(0x53, payload)}
 }
 
 func initializeCounters(p Profile, r RetrySpec, state *State) error {
@@ -162,6 +173,11 @@ func Validate(p Profile, s State) error {
 	}
 	if err := validateCells(p, s); err != nil {
 		return err
+	}
+	for reference := range p.InitialSigningKeys {
+		if s.Slots[reference].PrivateKey != "present" {
+			return errors.New("state is missing an initial signing key")
+		}
 	}
 	size := ManagementKeySize(s.ManagementAlgorithm)
 	if len(p.YubiKeyAlgorithms) != 0 {
@@ -238,7 +254,7 @@ func validateCells(p Profile, s State) error {
 		}
 	}
 	for _, slot := range slots {
-		if !validSlot(p, s.Slots[slot]) {
+		if !validSlot(p, slot, s.Slots[slot], s.Cells) {
 			return errors.New("state.Slots has invalid private key state")
 		}
 	}
@@ -258,9 +274,10 @@ func (p Profile) userSlots() []byte {
 	return slots
 }
 
-func validSlot(p Profile, slot Slot) bool {
-	if len(p.YubiKeyAlgorithms) != 0 && slot.PrivateKey == "present" {
-		if !slices.Contains(p.YubiKeyAlgorithms, slot.Algorithm) ||
+func validSlot(p Profile, reference byte, slot Slot, cells map[string]Cell) bool {
+	if slot.PrivateKey == "present" {
+		initialAlgorithm, seeded := p.InitialSigningKeys[reference]
+		if !slices.Contains(p.YubiKeyAlgorithms, slot.Algorithm) && !(seeded && slot.Algorithm == initialAlgorithm) ||
 			slot.PINPolicy < piv.PinPolicyNever || slot.PINPolicy > piv.PinPolicyAlways ||
 			slot.TouchPolicy < piv.TouchPolicyNever || slot.TouchPolicy > piv.TouchPolicyCached {
 			return false
@@ -280,7 +297,25 @@ func validSlot(p Profile, slot Slot) bool {
 			return slot.PrivateKeyPKCS8 == nil
 		}
 		key, err := cardcrypto.ParsePKCS8(YubiKeyCryptoAlgorithm(slot.Algorithm), slot.PrivateKeyPKCS8)
-		return err == nil && piv.PublicKeysEqual(key.Public(), public)
+		if err != nil || !piv.PublicKeysEqual(key.Public(), public) {
+			return false
+		}
+		if !seeded {
+			return true
+		}
+		if slot.PINPolicy != YubiKeyDefaultPINPolicy(piv.Slot(reference)) || slot.TouchPolicy != piv.TouchPolicyNever {
+			return false
+		}
+		cell := cells[fmt.Sprintf("slot%02x-cert", reference)]
+		if !cell.Present || cell.Malformed {
+			return false
+		}
+		der, err := piv.ParseCertificateObjectDER(cell.Data)
+		if err != nil {
+			return false
+		}
+		certificate, err := x509.ParseCertificate(der)
+		return err == nil && piv.PublicKeysEqual(public, certificate.PublicKey)
 	}
 	expected := "unknown"
 	if len(p.YubiKeyAlgorithms) != 0 {
@@ -347,9 +382,23 @@ func validateDefinition(p Profile) error {
 		return errors.New("profile.Le is invalid")
 	}
 	modern := len(p.YubiKeyAlgorithms) != 0
-	if algorithms := p.SigningAlgorithms; len(algorithms) != 0 &&
-		(len(algorithms) != 1 || algorithms[0] != piv.AlgECCP256 || !slices.Contains(p.YubiKeyAlgorithms, algorithms[0])) {
+	if !validYubiKeyAlgorithms(p.SigningAlgorithms) {
 		return errors.New("profile signing algorithms are invalid")
+	}
+	if len(p.InitialSigningKeys) != 0 && (modern || p.Driver != YubiKeyDriver) {
+		return errors.New("profile does not support initial signing keys")
+	}
+	for _, algorithm := range p.SigningAlgorithms {
+		if algorithm == piv.AlgX25519 || !slices.Contains(p.YubiKeyAlgorithms, algorithm) &&
+			!slices.ContainsFunc(p.userSlots(), func(slot byte) bool { return p.InitialSigningKeys[slot] == algorithm }) {
+			return errors.New("profile signing algorithm is unsupported")
+		}
+	}
+	for slot, algorithm := range p.InitialSigningKeys {
+		if !slices.Contains(p.userSlots(), slot) || !slices.Contains(p.SigningAlgorithms, algorithm) ||
+			!p.Cells[fmt.Sprintf("slot%02x-cert", slot)].WrapDER {
+			return errors.New("profile initial signing key has no compatible slot or certificate object")
+		}
 	}
 	referenceRetryCap := 15
 	if modern {

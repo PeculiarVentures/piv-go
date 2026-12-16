@@ -124,6 +124,9 @@ func Create(ctx context.Context, repo store.Repository, id string, image catalog
 	if err := fillCredentials(p, &initial, creds); err != nil {
 		return nil, err
 	}
+	if err := seedYubiKeySigningFixtures(p, &initial); err != nil {
+		return nil, err
+	}
 	if err := profile.Validate(p, initial); err != nil {
 		return nil, err
 	}
