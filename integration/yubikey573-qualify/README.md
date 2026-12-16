@@ -1,7 +1,8 @@
-# Qualify YubiKey 5.7.3 against the PIV emulator
+# Qualify YubiKeys with PIV applet version 5.7.0 or later
 
 Run this tool on the computer with the physical YubiKey. The trace is intended
-to compare the 5.7.3 card with the V1.2 emulator profile. YubiKey Manager gates
+to compare the device with the V1.2 emulator profile for 5.7.3 or serve as
+qualification evidence for the exact recorded version. YubiKey Manager gates
 extended PIV algorithms and native deletion at 5.7.0, while the corresponding
 Technical Manual command sections list 5.7.4. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV Technical Manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
 
@@ -10,7 +11,8 @@ Technical Manual command sections list 5.7.4. [YubiKey Manager 5.9.2](https://gi
 - Run on macOS or Linux from the repository root using the Go version in
   `go.mod`, with cgo, USB CCID, and PC/SC support. On Linux, install the
   PC/SC development headers and `pkg-config`.
-- Connect an ordinary non-FIPS YubiKey 5C NFC reporting `5.7.3`.
+- Connect an ordinary non-FIPS YubiKey 5C NFC with a PIV applet reporting
+  `5.7.0` or later, including `5.7.4` and later minor versions.
 - For generation and deletion, use a dedicated test card, its current PIV
   management key, and an unused retired slot from `82` through `95`. Slot
   numbers in the examples are hexadecimal.
@@ -41,9 +43,10 @@ command returns an unexpected status.
 
 ## Capture generation and native deletion
 
-Choose an unused retired slot. The tool verifies the exact firmware and checks
-that the slot has no native key, certificate, or standalone public key before
-generating anything. Run this mode in an interactive terminal and enter the
+Choose an unused retired slot. The tool checks the PIV version against the
+minimum and verifies that the reported versions agree across applets. It
+checks that the slot has no native key, certificate, or standalone public key
+before generating anything. Run this mode in an interactive terminal and enter the
 current management key in hex at the hidden prompt. Press Enter with no input
 to cancel at the prompt.
 
@@ -76,7 +79,9 @@ Send the generated JSONL files from both modes, including incomplete files
 from failed runs. The files contain APDU headers, response status words,
 lengths, and selected metadata fields. Reader names, serial numbers,
 credentials, challenge-response data, certificates, and key bytes stay out
-of the trace. The final `outcome` record reports whether a temporary key
+of the trace. Version observations record the values returned by PIV, OTP, and
+Management. The final `outcome` record includes the PIV applet `version` when
+available, including on later failures, and reports whether a temporary key
 may remain in the selected slot.
 
 ## Run the offline checks

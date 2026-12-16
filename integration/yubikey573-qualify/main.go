@@ -27,7 +27,6 @@ import (
 	"golang.org/x/term"
 )
 
-const expectedVersion = "5.7.3"
 const (
 	noKey        = "none"
 	possibleKey  = "possible"
@@ -220,6 +219,7 @@ type run struct {
 	failure     *failure
 	tempKey     string
 	unsupported bool
+	pivVersion  string
 }
 
 func (r *run) execute(stage string, cmd iso7816.Command, direct bool) (*iso7816.Response, error) {
@@ -304,7 +304,7 @@ func (r *run) readOTP() (result error) {
 		}
 		if !res.IsSuccess() || len(res.Data) != 6 {
 			r.markIssue("otp-status", "version_unavailable")
-		} else if r.recordVersion("otp-status", res.Data) != expectedVersion {
+		} else if version := r.recordVersion("otp-status", res.Data); r.pivVersion != "" && version != r.pivVersion {
 			r.markIssue("otp-status", "version_mismatch")
 		}
 	}
@@ -347,7 +347,7 @@ func (r *run) readManagement(serial []byte) (result error) {
 			break
 		}
 		if version, seen := values[0x05]; seen {
-			if len(version) != 3 || r.recordVersion("management-version-tag", version) != expectedVersion {
+			if len(version) != 3 || r.recordVersion("management-version-tag", version) != r.pivVersion {
 				managementVersionsMatch = false
 			}
 		}
@@ -372,16 +372,19 @@ func (r *run) checkManagement(pages [][]byte, selected, serial []byte, versionsM
 		r.markIssue("management-identity", "invalid_config")
 		return
 	}
-	if !versionsMatch || info.FirmwareVersion != expectedVersion ||
-		selectInfo.FirmwareError == nil && selectInfo.FirmwareVersion != expectedVersion {
-		r.markIssue("management-identity", "version_mismatch")
-	} else {
-		r.trace.record(event{Type: "observation", Stage: "management-version", Version: expectedVersion})
+	r.trace.record(event{Type: "observation", Stage: "management-version", Version: info.FirmwareVersion})
+	if selectInfo.FirmwareError == nil {
+		r.trace.record(event{Type: "observation", Stage: "management-select-version", Version: selectInfo.FirmwareVersion})
 	}
-	// Exact shape 03 rules out form-factor flag variants. Any affirmative FIPS
-	// mask disqualifies the device, even if its PIV bit is clear.
+	if r.pivVersion != "" && (!versionsMatch || info.FirmwareVersion != r.pivVersion ||
+		selectInfo.FirmwareError == nil && selectInfo.FirmwareVersion != r.pivVersion) {
+		r.markIssue("management-identity", "version_mismatch")
+	}
+	// Identify the target by its reported USB-C NFC form factor and PIV
+	// capabilities so the SDK model-name table does not cap the version range.
+	// Exact shape 03 and zero FIPS masks exclude flagged variants.
 	const pivCapability = 0x10
-	if !info.HasFormFactor || info.FormFactor != 3 || info.Model() != "YubiKey 5C NFC" ||
+	if !info.HasFormFactor || info.FormFactor != 3 || info.PINComplexity ||
 		!info.HasUSBSupported || info.USBSupported&pivCapability == 0 ||
 		!info.HasNFCSupported || info.NFCSupported&pivCapability == 0 ||
 		anyNonzero(info.FIPSCapable) || anyNonzero(info.FIPSApproved) {
@@ -593,8 +596,11 @@ func (r *run) inspect() (byte, error) {
 	}
 	if !version.IsSuccess() || len(version.Data) != 3 {
 		r.markIssue("piv-version", "version_unavailable")
-	} else if r.recordVersion("piv-version", version.Data) != expectedVersion {
-		r.markIssue("piv-version", "version_mismatch")
+	} else {
+		r.pivVersion = r.recordVersion("piv-version", version.Data)
+		if bytes.Compare(version.Data, []byte{5, 7, 0}) < 0 {
+			r.markIssue("piv-version", "version_below_minimum")
+		}
 	}
 
 	for _, ref := range []struct {
@@ -871,7 +877,7 @@ func (r *run) qualify(client *piv.Client, readKey func() ([]byte, error)) error 
 }
 
 func (r *run) outcome(err error) event {
-	out := event{Type: "outcome", Status: "completed", TemporaryKey: r.tempKey}
+	out := event{Type: "outcome", Status: "completed", TemporaryKey: r.tempKey, Version: r.pivVersion}
 	if r.unsupported {
 		out.Status = "completed_with_unsupported"
 	}

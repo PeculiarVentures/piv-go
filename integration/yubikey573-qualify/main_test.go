@@ -153,6 +153,71 @@ func TestReadOnlyAndRedaction(t *testing.T) {
 	assertRedacted(t, log, card, device, kit)
 }
 
+func reportVersion(card *testCard, version [3]byte) {
+	card.before = func(cmd *iso7816.Command) ([]byte, error) {
+		var data []byte
+		switch {
+		case cmd.Ins == 0xfd:
+			data = append(data, version[:]...)
+		case cmd.Ins == 0x03:
+			data = append(data, version[:]...)
+			data = append(data, 0, 0, 0)
+		case cmd.Ins == 0xa4 && bytes.Equal(cmd.Data, managementAID):
+			if _, err := card.Card.Transmit(cmd.Bytes()); err != nil {
+				return nil, err
+			}
+			data = fmt.Appendf(data, "YubiKey 5C NFC %d.%d.%d", version[0], version[1], version[2])
+		case cmd.Ins == 0x1d:
+			fields := []byte{0x01, 1, 0x10, 0x04, 1, 3, 0x0d, 1, 0x10, 0x05, 3}
+			data = append([]byte{byte(len(fields) + len(version))}, fields...)
+			data = append(data, version[:]...)
+		default:
+			return nil, nil
+		}
+		return append(data, 0x90, 0), nil
+	}
+}
+
+func TestQualificationAcceptsPIVVersionRange(t *testing.T) {
+	for _, tc := range []struct {
+		version [3]byte
+		want    string
+	}{
+		{[3]byte{5, 7, 0}, "5.7.0"},
+		{[3]byte{5, 7, 4}, "5.7.4"},
+		{[3]byte{5, 8, 1}, "5.8.1"},
+		{[3]byte{7, 0, 0}, "7.0.0"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			card, _, _ := newCard(t, image573)
+			reportVersion(card, tc.version)
+			var output bytes.Buffer
+			out := runTest(t, card, &trace{encoder: json.NewEncoder(&output)}, false, nil)
+			if out.Status != "completed" || out.Version != tc.want {
+				t.Fatalf("qualification outcome = %+v", out)
+			}
+			versions := make(map[string]string)
+			for line := range strings.SplitSeq(strings.TrimSpace(output.String()), "\n") {
+				var entry event
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Type == "observation" && entry.Version != "" {
+					versions[entry.Stage] = entry.Version
+				}
+				if entry.Type == "outcome" {
+					versions["outcome"] = entry.Version
+				}
+			}
+			for _, stage := range []string{"piv-version", "otp-status", "management-version-tag", "management-version", "management-select-version", "outcome"} {
+				if versions[stage] != tc.want {
+					t.Errorf("trace %s version = %q, want %q", stage, versions[stage], tc.want)
+				}
+			}
+		})
+	}
+}
+
 func assertRedacted(t *testing.T, log string, card *testCard, device *sim.Device, kit *sim.Credentials) {
 	t.Helper()
 	for _, value := range []string{kit.PIN(), kit.PUK(), fmt.Sprint(device.Info().Serial), device.Info().ReaderName, device.Info().ReaderID, fmt.Sprintf("%08x", device.Info().Serial)} {
@@ -181,10 +246,16 @@ func TestWriteGuardRefusesDiscrepanciesBeforeAuthentication(t *testing.T) {
 		name, image, stage string
 		intercept          func(*iso7816.Command) ([]byte, error)
 	}{
-		{name: "wrong version", image: image543, stage: "piv-version"},
+		{name: "version below 5.7", image: image543, stage: "piv-version"},
 		{name: "OTP version mismatch", image: image573, stage: "otp-status", intercept: func(cmd *iso7816.Command) ([]byte, error) {
 			if cmd.Ins == 0x03 {
 				return []byte{5, 7, 4, 0, 0, 0, 0x90, 0}, nil
+			}
+			return nil, nil
+		}},
+		{name: "Management version mismatch", image: image573, stage: "management-identity", intercept: func(cmd *iso7816.Command) ([]byte, error) {
+			if cmd.Ins == 0x1d {
+				return []byte{14, 0x01, 1, 0x10, 0x04, 1, 3, 0x0d, 1, 0x10, 0x05, 3, 5, 7, 4, 0x90, 0}, nil
 			}
 			return nil, nil
 		}},
@@ -245,6 +316,9 @@ func TestWriteGuardRefusesDiscrepanciesBeforeAuthentication(t *testing.T) {
 				card.count(0x87) != 0 || card.count(0x47) != 0 || card.count(0xf6) != 0 {
 				t.Fatalf("guard outcome = %+v", out)
 			}
+			if tc.image == image543 && (out.Reason != "version_below_minimum" || out.Version != "5.4.3") {
+				t.Fatalf("below-minimum version missing from outcome: %+v", out)
+			}
 			if !strings.Contains(output.String(), `"stage":"piv-restore-after-management"`) {
 				t.Fatal("partial passive trace did not include Management inspection and restore")
 			}
@@ -254,11 +328,12 @@ func TestWriteGuardRefusesDiscrepanciesBeforeAuthentication(t *testing.T) {
 
 func TestWriteLifecycle(t *testing.T) {
 	card, device, kit := newCard(t, image573)
+	reportVersion(card, [3]byte{5, 7, 4})
 	var output bytes.Buffer
 	out := runTest(t, card, &trace{encoder: json.NewEncoder(&output)}, true, func() ([]byte, error) {
 		return kit.MGM(), nil
 	})
-	if out.Status != "completed" || out.TemporaryKey != noKey ||
+	if out.Status != "completed" || out.Version != "5.7.4" || out.TemporaryKey != noKey ||
 		card.count(0x87) != 2 || card.count(0x47) != 4 || card.count(0xf6) != 4 {
 		t.Fatalf("write outcome = %+v (auth/generate/delete %d/%d/%d)", out, card.count(0x87), card.count(0x47), card.count(0xf6))
 	}
