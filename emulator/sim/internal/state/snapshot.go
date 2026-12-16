@@ -83,7 +83,7 @@ func Decode(data []byte) (Snapshot, error) {
 		strings.ContainsFunc(s.Profile.ReaderName, func(r rune) bool { return !unicode.IsPrint(r) || r == utf8.RuneError }) {
 		return Snapshot{}, invalid("identity")
 	}
-	if err := profile.Validate(s.Profile, s.Initial); err != nil {
+	if err := profile.ValidateInitial(s.Profile, s.Initial); err != nil {
 		return Snapshot{}, invalid("initial profile or state")
 	}
 	if err := profile.Validate(s.Profile, s.Current); err != nil {

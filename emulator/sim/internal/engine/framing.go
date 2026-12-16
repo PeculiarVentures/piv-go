@@ -14,7 +14,6 @@ import (
 var ErrFraming = errors.New("unsupported APDU framing")
 
 const (
-	putData     = 0xDB
 	getResponse = 0xC0
 	success     = 0x9000
 )
@@ -28,36 +27,38 @@ type Framing struct {
 }
 
 // Prepare consumes one frame. A non-nil reply completes the frame without
-// dispatching a command to the application.
-func (f *Framing) Prepare(cmd apdu.Command, allowChain bool, maxCommand, continuationLimit int) (apdu.Command, []byte, error) {
+// dispatching a command to the application. The bool reports whether this
+// frame was appended to an existing chain.
+func (f *Framing) Prepare(cmd apdu.Command, canChain bool, maxCommand, continuationLimit int) (apdu.Command, []byte, bool, error) {
 	if cmd.INS == getResponse {
 		f.chain = nil
 		if cmd.CLA != 0 || cmd.P1 != 0 || cmd.P2 != 0 || len(cmd.Data) != 0 || !cmd.HasLe || cmd.Extended || len(f.remainder) == 0 {
 			f.remainder = nil
-			return cmd, nil, ErrFraming
+			return cmd, nil, false, ErrFraming
 		}
-		return cmd, f.take(min(cmd.Le, continuationLimit)), nil
+		return cmd, f.take(min(cmd.Le, continuationLimit)), false, nil
 	}
 	f.remainder = nil
 
-	canChain := allowChain && cmd.INS == putData && cmd.P1 == 0x3F && cmd.P2 == 0xFF && cmd.CLA&^0x10 == 0
-	if f.chain != nil && (!canChain || f.chain.Extended != cmd.Extended) {
+	if f.chain != nil && (!canChain || !sameChain(*f.chain, cmd)) {
 		f.chain = nil
 		// A new independent command starts after abandoning the old chain.
-		// A PUT DATA with the same header but another length form is ambiguous.
+		// A chain-capable command with a different header or encoding could
+		// be a malformed continuation.
 		if canChain {
-			return cmd, nil, ErrFraming
+			return cmd, nil, false, ErrFraming
 		}
 	}
 	if len(cmd.Data) > maxCommand || (cmd.Chain && (!canChain || cmd.HasLe || len(cmd.Data) == 0)) {
 		f.chain = nil
-		return cmd, nil, ErrFraming
+		return cmd, nil, false, ErrFraming
 	}
-	if f.chain != nil {
+	joined := f.chain != nil
+	if joined {
 		chain := f.chain
 		if len(cmd.Data) == 0 || len(chain.Data) > maxCommand-len(cmd.Data) {
 			f.chain = nil
-			return cmd, nil, ErrFraming
+			return cmd, nil, false, ErrFraming
 		}
 		chain.Data = append(chain.Data, cmd.Data...)
 		cmd.Data = chain.Data
@@ -68,10 +69,15 @@ func (f *Framing) Prepare(cmd apdu.Command, allowChain bool, maxCommand, continu
 			c.Data = slices.Clone(cmd.Data)
 			f.chain = &c
 		}
-		return cmd, Response(nil, success), nil
+		return cmd, Response(nil, success), joined, nil
 	}
 	f.chain = nil
-	return cmd, nil, nil
+	return cmd, nil, joined, nil
+}
+
+func sameChain(first, next apdu.Command) bool {
+	return first.CLA&^0x10 == next.CLA&^0x10 && first.INS == next.INS &&
+		first.P1 == next.P1 && first.P2 == next.P2 && first.Extended == next.Extended
 }
 
 // Reply frames one application response and saves any remainder for GET RESPONSE.

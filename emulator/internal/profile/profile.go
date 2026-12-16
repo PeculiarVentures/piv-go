@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"maps"
 
+	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -144,11 +145,23 @@ type Profile struct {
 	YubiKeyAlgorithms          []byte `json:",omitempty"`
 	YubiKeyDeleteKey           bool   `json:",omitempty"`
 	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
+	YubiKeyQualifiedCrypto     bool   `json:",omitempty"`
+	// PreservePINOnSelect keeps PIN Once verified across successful SELECTs.
+	PreservePINOnSelect bool `json:",omitempty"`
+	// RSA2048FirstResponseChunks lists observed lengths for the first response frame.
+	RSA2048FirstResponseChunks []int `json:",omitempty"`
+	// SigningAlgorithms lists the PIV algorithms that retain private key material.
+	SigningAlgorithms []byte `json:",omitempty"`
+	// InitialSigningKeys provisions fixture keys for legacy crypto images.
+	InitialSigningKeys map[byte]byte `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
 	p.ATR = bytes.Clone(p.ATR)
 	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
+	p.RSA2048FirstResponseChunks = append([]int(nil), p.RSA2048FirstResponseChunks...)
+	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
+	p.InitialSigningKeys = maps.Clone(p.InitialSigningKeys)
 	if p.Firmware != nil {
 		v := *p.Firmware
 		p.Firmware = &v
@@ -166,6 +179,12 @@ func (p Profile) Clone() Profile {
 	p.Bindings = append([]Binding(nil), p.Bindings...)
 	p.Absence = append([]AbsenceRule(nil), p.Absence...)
 	return p
+}
+
+// UsesLegacyYubiKeyCrypto reports whether lifecycle commands are enabled on a
+// qualified YubiKey NEO or YubiKey 4, which lack native PIV metadata.
+func (p Profile) UsesLegacyYubiKeyCrypto() bool {
+	return p.YubiKeyQualifiedCrypto && p.Firmware != nil && p.Firmware[0] < 5
 }
 
 func (p Profile) Applet(name string) (Applet, bool) {
@@ -198,6 +217,9 @@ type Slot struct {
 	PublicKey   []byte `json:",omitempty"` // Complete 7F49 template.
 	PINPolicy   byte   `json:",omitempty"`
 	TouchPolicy byte   `json:",omitempty"`
+	Imported    bool   `json:",omitempty"`
+	// Only keys for modeled private operations include material.
+	PrivateKeyPKCS8 []byte `json:",omitempty"`
 }
 
 type Retry struct {
@@ -228,6 +250,7 @@ func (s State) Clone() State {
 	s.Slots = maps.Clone(s.Slots)
 	for key, slot := range s.Slots {
 		slot.PublicKey = bytes.Clone(slot.PublicKey)
+		slot.PrivateKeyPKCS8 = bytes.Clone(slot.PrivateKeyPKCS8)
 		s.Slots[key] = slot
 	}
 	s.PIN.Value = bytes.Clone(s.PIN.Value)
@@ -249,6 +272,42 @@ func ManagementKeySize(algorithm byte) int {
 		return 32
 	default:
 		return 0
+	}
+}
+
+// YubiKeyDefaultPINPolicy returns the default PIN policy for a PIV slot.
+func YubiKeyDefaultPINPolicy(reference piv.Slot) byte {
+	switch reference {
+	case piv.SlotSignature:
+		return piv.PinPolicyAlways
+	case piv.SlotCardAuth:
+		return piv.PinPolicyNever
+	default:
+		return piv.PinPolicyOnce
+	}
+}
+
+// YubiKeyCryptoAlgorithm maps a native generation identifier to a key type.
+func YubiKeyCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
+	switch algorithm {
+	case piv.AlgRSA1024:
+		return cardcrypto.RSA1024
+	case piv.AlgRSA2048:
+		return cardcrypto.RSA2048
+	case piv.AlgRSA3072:
+		return cardcrypto.RSA3072
+	case piv.AlgRSA4096:
+		return cardcrypto.RSA4096
+	case piv.AlgECCP256:
+		return cardcrypto.ECDSAP256
+	case piv.AlgECCP384:
+		return cardcrypto.ECDSAP384
+	case piv.AlgEd25519:
+		return cardcrypto.Ed25519
+	case piv.AlgX25519:
+		return cardcrypto.X25519
+	default:
+		return ""
 	}
 }
 
