@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 const (
@@ -17,6 +18,8 @@ const (
 	YubiKey4ID          = "yubikey4-4-2-8@1"
 	QualifiedNEOID      = "neo-lab@2"
 	QualifiedYubiKey4ID = "yubikey4-4-2-8@2"
+	YubiKey5C543ID      = "yubikey5c-nfc-5-4-3@1"
+	YubiKey5C573ID      = "yubikey5c-nfc-5-7-3@1"
 
 	CHUIDArtifact       = "chuid-synthetic@1"
 	CertificateArtifact = "certificate-synthetic@1"
@@ -27,6 +30,8 @@ const (
 	deviceInfoDoc              = "docs/architecture.md#device-information-qualification"
 	yubiKey4Qualification      = "docs/releases/v0.9.0.md#qualification"
 	legacyYubiKeyQualification = "docs/emulator.md#hardware-qualified-yubikey-profiles"
+	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
+	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 )
 
 var (
@@ -68,6 +73,8 @@ var (
 		YubiKey4ID:          yubiKey4Profile(),
 		QualifiedNEOID:      qualifiedNEOProfile(),
 		QualifiedYubiKey4ID: qualifiedYubiKey4Profile(),
+		YubiKey5C543ID:      yubiKey5CProfile(YubiKey5C543ID, Version{5, 4, 3}),
+		YubiKey5C573ID:      yubiKey5CProfile(YubiKey5C573ID, Version{5, 7, 3}),
 	}
 	images = map[string]Image{
 		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
@@ -95,6 +102,12 @@ var (
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
 		"yubikey4-public@2": image("yubikey4-public@2", QualifiedYubiKey4ID, "Hardware-qualified YubiKey 4 (4.2.8) with a synthetic certificate in slot 9C", map[string]CellSpec{
+			"slot9c-cert": {ArtifactID: CertificateArtifact},
+		}),
+		"yubikey5c-nfc-5-4-3-public@1": image("yubikey5c-nfc-5-4-3-public@1", YubiKey5C543ID, "Modeled YubiKey 5C NFC (5.4.3) with a synthetic certificate in slot 9C", map[string]CellSpec{
+			"slot9c-cert": {ArtifactID: CertificateArtifact},
+		}),
+		"yubikey5c-nfc-5-7-3-public@1": image("yubikey5c-nfc-5-7-3-public@1", YubiKey5C573ID, "Modeled YubiKey 5C NFC (5.7.3) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
 	}
@@ -167,23 +180,27 @@ func safeNetProfile(split bool) Profile {
 	return p
 }
 
-func commonYubiKeyProfile(publicObjects Source) Profile {
+func commonYubiKeyProfile(publicObjects Source, writable bool) Profile {
 	p := commonProfile()
 	p.Driver = YubiKeyDriver
 	p.AdapterKey = "yubikey"
 	p.Le = "chunk61"
 	p.YubiKeyMetadataSW = 0x6d00
 	p.Applets[0].FCI = iso7816.EncodeTLV(0x61, iso7816.EncodeTLV(0x4f, pivAID))
-	p.addCell("chuid", "5FC102", CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, false, synthetic(specRef))
+	p.addCell("chuid", "5FC102", CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, writable, synthetic(specRef))
 	for _, slot := range mainSlots {
-		p.addCell(fmt.Sprintf("slot%02x-cert", slot.slot), slot.cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, false, publicObjects)
-		p.addCell(fmt.Sprintf("slot%02x-key", slot.slot), fmt.Sprintf("5FFF%02X", slot.slot), CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, false, publicObjects)
+		p.addYubiKeySlot(slot.slot, slot.cert, writable, publicObjects)
 	}
 	return p
 }
 
+func (p *Profile) addYubiKeySlot(slot byte, cert string, writable bool, source Source) {
+	p.addCell(fmt.Sprintf("slot%02x-cert", slot), cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, writable, source)
+	p.addCell(fmt.Sprintf("slot%02x-key", slot), fmt.Sprintf("5FFF%02X", slot), CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, writable, source)
+}
+
 func neoProfile() Profile {
-	p := commonYubiKeyProfile(assumed(deviceInfoDoc))
+	p := commonYubiKeyProfile(assumed(deviceInfoDoc), false)
 	p.ID = NEOID
 	p.ReaderName = "YubiKey NEO (emulated)"
 	p.YubiKeySerialSW = 0x6d00
@@ -198,7 +215,7 @@ func neoProfile() Profile {
 }
 
 func yubiKey4Profile() Profile {
-	p := commonYubiKeyProfile(assumed(yubiKey4Qualification))
+	p := commonYubiKeyProfile(assumed(yubiKey4Qualification), false)
 	p.ID = YubiKey4ID
 	p.ReaderName = "YubiKey 4 (emulated)"
 	// F8 is a synthetic identity path using the same generated serial as READ CONFIG.
@@ -250,17 +267,69 @@ func qualifyLegacyYubiKey(p Profile) Profile {
 	p.YubiKeyOCCMetadataSW = 0x6d00
 	p.YubiKeySerialSW = 0x6d00
 	p.OTPSerial = true
-	// The two AIDs in the physical FCI are the RID and PIX of the PIV AID.
-	p.Applets[0].FCI = iso7816.EncodeTLV(0x61, append(
+	p.Applets[0].FCI = yubiKeyPIVFCI()
+	p.Applets[0].Source = p.Source
+	// Match the observed ten-byte shape and firmware prefix with synthetic OTP status.
+	p.Applets = append(p.Applets, yubiKeyOTPApplet(*p.Firmware, 10, Source{"derived", legacyYubiKeyQualification}))
+	return p
+}
+
+func yubiKey5CProfile(id string, firmware Version) Profile {
+	source := Source{"derived", yubiKeyManagerPIV}
+	p := commonYubiKeyProfile(source, true)
+	p.ID = id
+	p.ReaderName = "YubiKey 5C NFC (emulated)"
+	p.Firmware = &firmware
+	p.PIVVersion = &firmware
+	p.Source = source
+	p.Extended = true
+	p.PUTDataChaining = true
+	p.YubiKeySerialSW = iso7816.SwSuccess
+	p.YubiKeyMetadataSW = 0x6a88
+	p.YubiKeyOCCMetadataSW = 0x6a88
+	p.YubiKeyPUKStatusSW = 0x6a80
+	p.OTPSerial = true
+	p.PIN = RetryLimits{
+		Min: 1, Max: 255, Default: 3, BlockedSW: 0x6983,
+		Source: Source{"derived", yubiKeyCredentialRules}, BlockOnLastFailure: true,
+		ReferenceFormat: referenceASCII6To8,
+	}
+	p.PUK = p.PIN
+	if firmware[1] < 7 {
+		p.PUK.ReferenceFormat = referenceBytes6To8
+	}
+	p.YubiKeyAlgorithms = []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384}
+	p.YubiKeyManagementAlgorithm = piv.Alg3DES
+	if firmware[1] >= 7 {
+		p.YubiKeyAlgorithms = append(p.YubiKeyAlgorithms, piv.AlgRSA3072, piv.AlgRSA4096, piv.AlgEd25519, piv.AlgX25519)
+		p.YubiKeyDeleteKey = true
+		p.YubiKeyManagementAlgorithm = piv.AlgAES192
+	}
+	p.Applets[0].FCI = yubiKeyPIVFCI()
+	p.Applets[0].Source = source
+	p.Applets = append(p.Applets, yubiKeyOTPApplet(firmware, 6, source), Applet{
+		Name: Management, AID: managementAID, ResetAuth: true, Source: source,
+		FCI: []byte(fmt.Sprintf("Simulated YubiKey 5C NFC %d.%d.%d", firmware[0], firmware[1], firmware[2])),
+	})
+	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
+		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
+		p.addYubiKeySlot(slot, fmt.Sprintf("%X", cert), true, source)
+	}
+	return p
+}
+
+func yubiKeyPIVFCI() []byte {
+	// The two AIDs in the physical FCI are the PIX and RID of the PIV AID.
+	return iso7816.EncodeTLV(0x61, append(
 		iso7816.EncodeTLV(0x4f, pivAID[5:]),
 		iso7816.EncodeTLV(0x79, iso7816.EncodeTLV(0x4f, pivAID[:5]))...,
 	))
-	p.Applets[0].Source = p.Source
-	// Match the observed ten-byte shape and firmware prefix with synthetic OTP status.
-	otpFCI := make([]byte, 10)
-	copy(otpFCI, p.Firmware[:])
-	p.Applets = append(p.Applets, Applet{Name: OTP, AID: otpAID, ResetAuth: true, FCI: otpFCI, Source: Source{"derived", legacyYubiKeyQualification}})
-	return p
+}
+
+func yubiKeyOTPApplet(firmware Version, statusBytes int, source Source) Applet {
+	fci := make([]byte, statusBytes)
+	copy(fci, firmware[:])
+	return Applet{Name: OTP, AID: otpAID, ResetAuth: true, FCI: fci, Source: source}
 }
 
 func (p *Profile) addPublicViews(standard, mirror, name string, split, wrapDER bool, source Source) {

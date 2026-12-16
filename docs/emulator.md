@@ -79,12 +79,63 @@ encrypted and it makes no guarantee about sudden power loss.
 | `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | Same command family as Fusion, with independent cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
+| `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
+| `yubikey5c-nfc-5-7-3-public@1` | Non-FIPS YubiKey 5C NFC 5.7.3. Same read paths as 5.4.3 with a distinct firmware and default management algorithm | Same credential and public object workflows, plus additional generation algorithms and native deletion |
 
-Use the `@2` images for new comparisons with these physical models. The
-original `@1` images and saved instances retain their original APDU behavior.
-To switch an existing lab to the new profile, create another instance from
-the `@2` image with a new ID. Open these snapshots with a build that supports
-`@2`. An older build may report a valid `@2` snapshot as corrupt.
+For new comparisons with NEO and YubiKey 4, create an instance from the
+corresponding `@2` image. Open snapshots with a build that supports their
+profile. An older build may report a snapshot from a newer profile as corrupt.
+
+### YubiKey 5C NFC profiles
+
+Passive USB CCID readings of the 5.4.3 sample qualified SELECT PIV,
+GET VERSION (`FD`), direct GET SERIAL (`F8`), and GET METADATA (`F7`).
+The PIN and PUK records report their own limit and remaining attempts.
+The management record reports 3DES by default. Empty slot metadata and
+OCC metadata return `6A88`. OTP SELECT and STATUS return six-byte
+responses with the firmware prefix. Public objects and the serial in the
+images are synthetic.
+
+The profiles fill the trailing OTP status bytes and the Management SELECT
+text with synthetic values. The modeled READ CONFIG page contains the firmware
+version, form factor, synthetic serial, and PIV-only capability masks. The
+5.4.3 sample reported additional fields and USB masks of `033F`. The adapter
+uses this page for the FIPS identity preflight on relevant 5.7.3 operations.
+
+New instances of both YubiKey 5 profiles require 6–8 bytes for stored PINs
+and PUKs. PINs on both versions and PUKs on 5.7.3 use ASCII bytes. The 5.4.3
+PUK can also use bytes `80`–`FE`, with `FF` reserved for APDU padding in
+the emulator. Invalid replacements return `6985` on CHANGE REFERENCE
+DATA. The model applies the same status when RESET RETRY COUNTER rejects
+the proposed PIN. [Yubico PIN and PUK rules](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html) · [CHANGE REFERENCE DATA](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/change-ref.html)
+
+Use `ImageSpec.Retries` to configure 1–255 attempts per credential. GET
+METADATA returns the full limit and remaining count. The `63Cx` status
+saturates at `63CF` for 15 or more attempts remaining. Each saved instance
+keeps its resolved credential rules and limits. Create a new instance to
+pick up the catalog's current rules. [Yubico PIV command behavior](https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html)
+
+Both profiles model 3DES, AES-128, AES-192, and AES-256 management
+authentication and rotation. The 5.4.3 profile defaults to 3DES and the
+5.7.3 profile defaults to AES-192. Use the management key from the instance's
+synthetic credential kit. Management rotation models the no-touch form
+(`P2=FF`). Slot policy values are stored as metadata.
+[Yubico firmware guide](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-5.7.html#piv-enhancements) · [SET MANAGEMENT KEY](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/set-mgmt-key.html)
+
+| Firmware | Generation algorithms | Native deletion |
+| --- | --- | --- |
+| 5.4.3 | RSA-1024, RSA-2048, P-256, P-384 | `F6` with P1 `FF` returns `6D00` |
+| 5.7.3 | RSA-1024, RSA-2048, RSA-3072, RSA-4096, P-256, P-384, Ed25519, X25519 | `F6` with P1 `FF` clears the modeled key in a user slot |
+
+The 5.7.3 model follows YubiKey Manager's 5.7.0 version check for these
+algorithms and native deletion. The Technical Manual's command sections list
+5.7.4. Exact 5.7.3 behavior awaits physical qualification. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
+
+Generation stores public metadata and slot state for the four primary and
+twenty retired user slots. The simulator discards the generated private
+material. The native delete command clears the key metadata and preserves the
+certificate and any separate public object for the SDK to clean up. The
+simulator uses its own object and transport limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
 
 ### Hardware-qualified YubiKey profiles
 
@@ -181,5 +232,5 @@ fixtures and call `Verify` to catch an unfinished exchange or a mismatch even
 if the application handled its original error. Interactive simulation is
 useful when testing separate initial states, retries, and connection faults.
 
-Signing, key import and generation, hardware attestation, Secure Messaging,
-and virtual system PC/SC readers are outside this release's scope.
+Signing, private key import, hardware attestation, Secure Messaging, and
+virtual system PC/SC readers are outside this release's scope.

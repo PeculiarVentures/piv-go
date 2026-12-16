@@ -10,7 +10,7 @@ The repository is intended for developers and operators who need to inspect toke
 - A `piv` CLI for reader discovery, token inspection, certificate and key operations, credential workflows, and diagnostics.
 - Built-in vendor adapters for SafeNet/eToken and YubiKey PIV tokens.
 - Emulator-backed tests for core library and CLI flows.
-- Offline testing with SafeNet Fusion, YubiKey NEO, and YubiKey 4.2.8 profiles in the [PIV emulator](docs/emulator.md).
+- Offline testing with SafeNet Fusion, YubiKey NEO, YubiKey 4.2.8, and YubiKey 5C NFC profiles in the [PIV emulator](docs/emulator.md).
 
 ## Repository layout
 
