@@ -75,8 +75,8 @@ encrypted and it makes no guarantee about sudden power loss.
 
 | Image | Selection and reads | Credential and object changes |
 | --- | --- | --- |
-| `fusion-public@1` | PIV and SafeNet channels; label, serial, slots, CHUID and credential metadata; shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, writes to modeled public objects |
-| `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | Same command family as Fusion, with independent cells |
+| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, initialization, primary slot key generation, signing, certificate management and slot resets |
+| `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | PIN verification, PIN and PUK changes, PIN unblock, AES-128 management authentication, and writes and clears of bound public cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
@@ -95,6 +95,52 @@ encrypted and it makes no guarantee about sudden power loss.
 For credential-only comparisons with NEO and YubiKey 4, use the public
 `@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
 profile. An older build may report a snapshot from a newer profile as corrupt.
+
+### SafeNet eToken Fusion
+
+Create a new `fusion-public@1` card to start with empty certificate slots and
+no CHUID. The card has a synthetic label and serial for discovery. Initial
+retry counts are five for PIN and PUK and sixteen for the management key.
+Tests can supply certificates and CHUID through `ImageSpec.Cells` and seed
+normal or blocked credentials through `ImageSpec.Retries`.
+
+The updated Fusion profile reports the `v4.00` admin version, a representative
+four-byte DF39 status, the 70 mirror identifiers in DF34 and the 27 admin
+object identifiers in DF35. It also exposes PIV Discovery (`7E`) and the
+admin object descriptors used by `InitializeToken`. New Fusion sessions
+return `6881` for those admin reads until channel 1 selects the admin applet.
+Mirror `FFF355` reads the label and `FFF356` reads the synthetic serial.
+The expanded credential metadata reads the current counters from the card
+state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
+`Le=00` reports the remaining PIN attempts,
+including `63C0` when blocked. Empty PUK VERIFY reports `6A88`. Empty
+`FFF323` reports `6A82`. These reads leave the saved counters intact.
+
+Previously saved Fusion instances retain their embedded profile and initial
+state. Create a new card to use the updated profile and the empty image. Use
+`RestoreImage` to return a saved instance to its own starting state.
+
+Through the SafeNet SDK, Fusion supports `InitializeToken` with CHUID
+provisioning and container cleanup, and `ResetSlot` for the four primary
+slots. After management authentication, clearing an observed generation container's
+`7F48` or `7F49` object and clearing a PIV certificate or mirror update
+separate parts of the virtual state. `ImageSpec.FusionGeneration` can seed
+two boolean presence markers per vendor object ID for tests. Each successful
+write persists independently so a partial reset can be tested and retried
+after reopening the card. Use the SDK for the initialization flow in virtual mode.
+
+The simulator generates and signs with RSA-1024, RSA-2048, P-256, and
+P-384 in the four primary slots. Generation uses the SafeNet adapter and
+management authentication, including the P-256 parameter writes.
+`piv.Client.SignRSA` and `piv.Client.SignECDSA` exercise the generated keys
+after PIN verification. The key survives certificate replacement or removal
+and reopens with the card snapshot. A slot reset clears the private key and
+its public objects. Use newly created instances for these operations.
+
+The P-256 setup follows the recorded SafeNet generation exchange, and a
+physical Fusion run verified the P-256 certificate and signing lifecycle.
+The RSA-1024, RSA-2048 and P-384 paths follow the SDK algorithm selection and
+were verified offline in the simulator. [SafeNet hardware observations](safenet-fusion.md#reset-and-credential-hardware-checks)
 
 ### YubiKey 5C NFC profiles
 
@@ -316,7 +362,7 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 
 ### Modeled APDUs
 
-| Exchange | Fusion and split SafeNet | NEO `@2` | YubiKey 4.2.8 `@2` |
+| Exchange | Fusion and split SafeNet | `neo-public@2` | `yubikey4-public@2` |
 | --- | --- | --- | --- |
 | SELECT (`A4`) | PIV; admin on channel 1; vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
 | GET DATA (`CB`) | Bound public objects and mirrors, CHUID, label and admin metadata | Bound public objects and CHUID | Bound public objects and CHUID |
@@ -325,8 +371,9 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | VERIFY (`20`) | Card PIN and passive counter | Card PIN and passive counter; passive PUK reports unavailable | Card PIN and passive counter; passive PUK gives `6A80` |
 | CHANGE REFERENCE (`24`) | PIN and PUK | PIN and PUK | PIN and PUK |
 | RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
-| GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response | | |
-| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands | | |
+| GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-1024, RSA-2048, P-256, and P-384 keys in the four primary slots | | |
+| GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response. Fusion also supports RSA and ECDSA signing with generated keys after PIN verification | | |
+| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup and clearing the private key (`7F48`) and generated public part (`7F49`) | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
 Use `piv sim restore` to restore a virtual card's initial objects and

@@ -38,11 +38,7 @@ func TestSplitSafeNetAdapterFallbacks(t *testing.T) {
 	}
 	const mirror = 0xfff30a
 	initial := testReadObject(t, client, mirror)
-	fusion, err := catalog.Builtin().Image("fusion-public@1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, ok := catalog.Builtin().Artifact(fusion.Cells["slot9c-cert"].ArtifactID)
+	cert, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
 	if !ok {
 		t.Fatal("fixture certificate is missing")
 	}

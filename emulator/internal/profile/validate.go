@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -34,6 +35,12 @@ func Resolve(spec Spec) (Profile, State, error) {
 	}
 	slots := p.userSlots()
 	s := State{Cells: make(map[string]Cell, len(p.Cells)), Slots: make(map[byte]Slot, len(slots))}
+	if len(spec.FusionGeneration) != 0 {
+		s.FusionGeneration = make(map[uint]FusionGenerationObject, len(spec.FusionGeneration))
+		for tag, initial := range spec.FusionGeneration {
+			s.FusionGeneration[tag] = FusionGenerationObject{FusionGenerationState: initial}
+		}
+	}
 	for id := range p.Cells {
 		s.Cells[id] = Cell{}
 	}
@@ -272,6 +279,27 @@ func validateCells(p Profile, s State, checkFixtures bool) error {
 			return errors.New("state.Slots has invalid private key state")
 		}
 	}
+	for tag, object := range s.FusionGeneration {
+		if !p.FusionLifecycle || !FusionResettableGenerationTag(tag) || (!object.PrivatePresent && !object.PublicPresent) {
+			return errors.New("state.FusionGeneration has an invalid object")
+		}
+		if object.Algorithm == 0 {
+			if object.PrivateKeyPKCS8 != nil {
+				return errors.New("state.FusionGeneration fixture has private material")
+			}
+			continue
+		}
+		algorithm := FusionCryptoAlgorithm(object.Algorithm)
+		if !p.FusionCrypto || algorithm == "" || FusionGenerationTag(byte(tag)+0x90) != tag ||
+			object.PrivatePresent != (len(object.PrivateKeyPKCS8) != 0) {
+			return errors.New("state.FusionGeneration has invalid generated key state")
+		}
+		if object.PrivatePresent {
+			if _, err := cardcrypto.ParsePKCS8(algorithm, object.PrivateKeyPKCS8); err != nil {
+				return errors.New("state.FusionGeneration has an invalid generated private key")
+			}
+		}
+	}
 	return nil
 }
 
@@ -470,13 +498,14 @@ func validateDefinition(p Profile) error {
 	switch p.Driver {
 	case FusionDriver:
 		if p.AdapterKey != "safenet" || p.PUK.Max == 0 || p.MGM.Max == 0 ||
+			p.FusionLifecycle && !p.FusionQualifiedReads || p.FusionCrypto && !p.FusionLifecycle ||
 			!validFailureSW(p.UnselectedAdminSW) || !validFailureSW(p.ManagementRejectedSW) ||
 			p.YubiKeyMetadataSW != 0 || p.YubiKeySerialSW != 0 || p.YubiKeyPUKStatusSW != 0 ||
 			p.YubiKeyOCCMetadataSW != 0 || p.YubiKeyUSBMask != 0 || p.OTPSerial {
 			return errors.New("SafeNet profile capabilities are invalid")
 		}
 	case YubiKeyDriver:
-		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 ||
+		if p.AdapterKey != "yubikey" || p.PIVVersion == nil || p.MGM.Max != 0 || p.FusionQualifiedReads || p.FusionLifecycle || p.FusionCrypto ||
 			(p.PUTDataChaining && !native) || p.UnselectedAdminSW != 0 || p.ManagementRejectedSW != 0 ||
 			!validFailureSW(p.YubiKeyMetadataSW) || (p.YubiKeySerialSW != iso7816.SwSuccess && !validFailureSW(p.YubiKeySerialSW)) ||
 			!validFailureSW(p.YubiKeyPUKStatusSW) || (p.YubiKeyOCCMetadataSW != 0 && !validFailureSW(p.YubiKeyOCCMetadataSW)) {
@@ -621,9 +650,11 @@ func validateBindings(p Profile, aids map[string]string) error {
 		}
 		addresses[a] = true
 		if b.Kind == Computed {
-			if aids[a.AID] != Admin || a.Namespace != SafeNetMetadata || b.Cell != "" ||
-				b.WriteMGM || b.ClearEmpty || b.AbsentSW != 0 ||
-				(b.Property != "pin" && b.Property != "puk" && b.Property != "mgm") {
+			isRetry := aids[a.AID] == Admin && a.Namespace == SafeNetMetadata &&
+				(b.Property == "pin" || b.Property == "puk" || b.Property == "mgm")
+			isSerial := p.FusionQualifiedReads && aids[a.AID] == PIV && a.Namespace == PIVData &&
+				a.Selector == "FFF356" && b.Property == "serial"
+			if b.Cell != "" || b.WriteMGM || b.ClearEmpty || b.AbsentSW != 0 || (!isRetry && !isSerial) {
 				return errors.New("profile.Bindings has an invalid computed binding")
 			}
 			continue

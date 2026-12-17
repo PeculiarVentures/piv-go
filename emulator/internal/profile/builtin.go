@@ -101,10 +101,12 @@ var (
 		QualifiedYubiKey5C574CryptoID: qualifiedYubiKey5C574CryptoProfile(),
 	}
 	images = map[string]Image{
-		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
-			"label":       {Format: Raw, Data: []byte("eToken Fusion NFC PIV")},
-			"slot9c-cert": {ArtifactID: CertificateArtifact},
-		}),
+		"fusion-public@1": {
+			Spec: Spec{ID: "fusion-public@1", ProfileID: FusionID, Cells: map[string]CellSpec{
+				"label": {Format: Raw, Data: fusionLabel()},
+			}},
+			Description: "SafeNet eToken Fusion with empty CHUID and certificate containers",
+		},
 		"split-public@1": image("split-public@1", SplitID, "Independent public objects initialized with equal certificate bytes", map[string]CellSpec{
 			"label":              {Format: Raw, Data: []byte("SafeNet eToken (synthetic)")},
 			"chuid-mirror":       {ArtifactID: CHUIDArtifact},
@@ -178,13 +180,17 @@ func safeNetProfile(split bool) Profile {
 	p.PUK = p.PIN
 	p.MGM = RetryLimits{Min: 1, Max: 16, Default: 16, BlockedSW: 0x6983, Source: assumed(fusionDoc + "#wrong-management-key-on-the-tested-fusion-piv")}
 	p.Applets = append(p.Applets,
-		Applet{Name: Admin, AID: adminAID, Channel: 1, Initial: !split, Source: assumed(specRef)},
+		Applet{Name: Admin, AID: adminAID, Channel: 1, Source: assumed(specRef)},
 		Applet{Name: Vendor, Channel: 2, AcceptEmpty: true, Source: assumed(specRef)},
 	)
 	if split {
 		p.ID = SplitID
 		p.ReaderName = "SafeNet eToken (synthetic)"
 		p.Source = synthetic("unqualified SafeNet topology and explicit admin selection")
+	} else {
+		p.FusionQualifiedReads = true
+		p.FusionLifecycle = true
+		p.FusionCrypto = true
 	}
 	p.addPublicViews("5FC102", "FFF302", "chuid", split, false, hardware(fusionDoc+"#chuid-on-the-tested-device"))
 	for _, slot := range mainSlots {
@@ -198,19 +204,29 @@ func safeNetProfile(split bool) Profile {
 		p.addPublicViews("5FC1"+selector, "FFF3"+selector, "object-"+selector, split, true, assumed(fusionDoc))
 	}
 	for _, selector := range []string{"21", "22", "23", "27"} {
-		p.addCell("mirror-"+selector, "FFF3"+selector, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a80, true, assumed(fusionDoc))
+		absentSW, source := uint16(0x6a80), assumed(fusionDoc)
+		if !split && selector == "23" {
+			absentSW, source = 0x6a82, hardware(fusionDoc)
+		}
+		p.addCell("mirror-"+selector, "FFF3"+selector, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, absentSW, true, source)
 	}
 	p.addCell("label", "5FFF12", CellRule{Format: Raw, MaxSize: 256}, 0x6a82, false, hardware(fusionDoc))
+	if !split {
+		p.Bindings = append(p.Bindings,
+			Binding{Address: Address{hexBytes(pivAID), PIVData, "FFF355"}, Cell: "label", Kind: Raw, AbsentSW: 0x6a82, Source: hardware(fusionDoc)},
+			Binding{Address: Address{hexBytes(pivAID), PIVData, "FFF356"}, Kind: Computed, Property: "serial", Source: hardware(fusionDoc)},
+		)
+	}
 	p.Bindings = append(p.Bindings,
 		Binding{Address: Address{hexBytes(adminAID), SafeNetMetadata, "FF8180"}, Kind: Computed, Property: "pin", Source: hardware(fusionDoc)},
 		Binding{Address: Address{hexBytes(adminAID), SafeNetMetadata, "FF8181"}, Kind: Computed, Property: "puk", Source: hardware(fusionDoc)},
 		Binding{Address: Address{hexBytes(adminAID), SafeNetMetadata, "FF840B"}, Kind: Computed, Property: "mgm", Source: hardware(fusionDoc)},
 	)
-	cccSource := hardware(fusionDoc + "#empty-public-objects-during-reset")
 	if split {
-		cccSource = p.Source
+		p.Absence = []AbsenceRule{{hexBytes(pivAID), PIVData, "5FC107", 3, 0x6a80, p.Source}}
+	} else {
+		p.addFusionPublicAbsences()
 	}
-	p.Absence = []AbsenceRule{{hexBytes(pivAID), PIVData, "5FC107", 3, 0x6a80, cccSource}}
 	return p
 }
 

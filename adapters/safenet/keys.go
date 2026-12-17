@@ -240,9 +240,9 @@ func generationMetadataFields(data []byte) ([]*iso7816.TLV, error) {
 }
 
 func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
-	for index, parameter := range eccP256Parameters {
+	for index, parameter := range internalutil.SafeNetP256Parameters() {
 		inner := iso7816.EncodeTLV(0x80, []byte{algorithm})
-		inner = append(inner, iso7816.EncodeTLV(parameter.tag, parameter.value)...)
+		inner = append(inner, iso7816.EncodeTLV(parameter.Tag, parameter.Value)...)
 		write := operationbridge.WithOperationStep(client, operation.Step{Stage: "load ECC parameters", Role: operation.Prepare, Object: tag, Slot: byte(slot)})
 		if err := write.PutData(tag, iso7816.EncodeTLV(0x7F49, inner)); err != nil {
 			return safeNetWriteError(slot, "generate key", "load ECC parameters", index > 0, err)

@@ -95,10 +95,7 @@ func TestCatalogImagesAreIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chuidID := fusion.Cells["chuid"].ArtifactID
-	if chuidID == "" || neo.Cells["chuid"].ArtifactID != chuidID {
-		t.Fatal("profiles must share a CHUID artifact")
-	}
+	chuidID := neo.Cells["chuid"].ArtifactID
 	artifact, ok := cat.Artifact(chuidID)
 	if !ok || len(artifact.Data) == 0 {
 		t.Fatal("shared CHUID bytes are missing")
@@ -111,12 +108,13 @@ func TestCatalogImagesAreIndependent(t *testing.T) {
 	}
 
 	fusion.Cells["label"].Data[0] = 0
-	delete(fusion.Cells, "chuid")
+	fusion.Cells["chuid"] = catalog.CellSpec{ArtifactID: chuidID}
 	another, err := cat.Image("fusion-public@1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if label := string(another.Cells["label"].Data); label != "eToken Fusion NFC PIV" || another.Cells["chuid"].ArtifactID != chuidID {
+	label := another.Cells["label"].Data
+	if len(label) != 64 || !bytes.Contains(label, []byte("eToken Fusion NFC PIV")) || len(another.Cells) != 1 {
 		t.Fatal("changing one image affected a subsequent lookup")
 	}
 	p, _ := cat.Profile(fusion.ProfileID)

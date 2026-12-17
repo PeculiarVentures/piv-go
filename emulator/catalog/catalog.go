@@ -27,6 +27,9 @@ type ImageSpec = profile.Spec
 // CellSpec describes an initial cell, using either an artifact ID or inline bytes.
 type CellSpec = profile.CellSpec
 
+// FusionGenerationState seeds the presence of the SafeNet 7F48 and 7F49 objects.
+type FusionGenerationState = profile.FusionGenerationState
+
 // RetrySpec optionally overrides initial PIN, PUK and management retry counters.
 type RetrySpec = profile.RetrySpec
 
