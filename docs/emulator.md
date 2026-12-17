@@ -75,7 +75,7 @@ encrypted and it makes no guarantee about sudden power loss.
 
 | Image | Selection and reads | Credential and object changes |
 | --- | --- | --- |
-| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, writes to modeled public objects |
+| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, initialization, primary slot key generation, signing, certificate management and slot resets |
 | `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | Same command family as Fusion, with independent cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
@@ -128,6 +128,19 @@ separate parts of the virtual state. `ImageSpec.FusionGeneration` can seed
 two boolean presence markers per vendor object ID for tests. Each successful
 write persists independently so a partial reset can be tested and retried
 after reopening the card. Use the SDK for the initialization flow in virtual mode.
+
+The simulator generates and signs with RSA-1024, RSA-2048, P-256, and
+P-384 in the four primary slots. Generation uses the SafeNet adapter and
+management authentication, including the P-256 parameter writes.
+`piv.Client.SignRSA` and `piv.Client.SignECDSA` exercise the generated keys
+after PIN verification. The key survives certificate replacement or removal
+and reopens with the card snapshot. A slot reset clears the private key and
+its public objects. Use newly created instances for these operations.
+
+The P-256 setup follows the recorded SafeNet generation exchange, and a
+physical Fusion run verified the P-256 certificate and signing lifecycle.
+The RSA-1024, RSA-2048 and P-384 paths follow the SDK algorithm selection and
+were verified offline in the simulator. [SafeNet hardware observations](safenet-fusion.md#reset-and-credential-hardware-checks)
 
 ### YubiKey 5C NFC profiles
 

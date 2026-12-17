@@ -104,10 +104,10 @@ func TestFusionResetSlotPersistsPartialClear(t *testing.T) {
 			assertFusionObjectPair(t, client, piv.ObjectCertCardAuth, 0xfff301, false)
 			saved := readSavedFusion(t, dev, repo, "fusion-reset")
 			want := catalog.FusionGenerationState{PublicPresent: fault}
-			if got := saved.Current.FusionGeneration[fusionCardAuthGeneration]; got != want {
+			if got := saved.Current.FusionGeneration[fusionCardAuthGeneration].FusionGenerationState; got != want {
 				t.Fatalf("generation object after reset = %+v, want %+v", got, want)
 			}
-			if saved.Current.FusionGeneration[0xff900a] != image.FusionGeneration[0xff900a] {
+			if saved.Current.FusionGeneration[0xff900a].FusionGenerationState != image.FusionGeneration[0xff900a] {
 				t.Fatal("reset changed another slot")
 			}
 			if fault {

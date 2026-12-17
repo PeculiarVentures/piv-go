@@ -21,7 +21,7 @@ func fusionDiscovery(p profile.Profile) []byte {
 	return iso7816.EncodeTLV(0x7e, data)
 }
 
-func fusionClearGeneration(state *profile.State, session *cardSession, selector, value []byte) modelResponse {
+func fusionWriteGeneration(p profile.Profile, state *profile.State, session *cardSession, selector, value []byte) modelResponse {
 	response := modelResponse{SW: swSecurityStatus, Selector: fmt.Sprintf("%X", selector)}
 	if !session.mgm {
 		return response
@@ -32,13 +32,20 @@ func fusionClearGeneration(state *profile.State, session *cardSession, selector,
 	switch {
 	case bytes.Equal(value, []byte{0x7f, 0x48, 0}):
 		after.PrivatePresent = false
+		after.PrivateKeyPKCS8 = nil
 	case bytes.Equal(value, []byte{0x7f, 0x49, 0}):
 		after.PublicPresent = false
+		if slot := fusionPrimarySlot(tag); slot != 0 {
+			session.fusionP256Parameters[slot-0x9a] = 0
+		}
 	default:
 		response.SW = swWrongData
+		if p.FusionCrypto && fusionLoadP256Parameter(session, tag, value) {
+			response.SW = swOK
+		}
 		return response
 	}
-	if after != before {
+	if after.FusionGenerationState != before.FusionGenerationState {
 		state.FusionGeneration = maps.Clone(state.FusionGeneration)
 		if after.PrivatePresent || after.PublicPresent {
 			state.FusionGeneration[tag] = after
@@ -101,7 +108,7 @@ func fusionMirrorMetadata(p profile.Profile, state *profile.State, selector []by
 	return iso7816.EncodeTLV(0xe2, data)
 }
 
-func fusionGenerationMetadata(tag uint, object profile.FusionGenerationState) []byte {
+func fusionGenerationMetadata(tag uint, object profile.FusionGenerationObject) []byte {
 	accessSize, templateSize := 6, 4
 	reference := byte(tag)
 	credential := tag == 0xff840e
@@ -117,7 +124,10 @@ func fusionGenerationMetadata(tag uint, object profile.FusionGenerationState) []
 	}
 	status, algorithm, public := byte(0x03), byte(0xff), byte(0)
 	if object.PrivatePresent || object.PublicPresent {
-		status, algorithm = 0x05, 0x11 // Synthetic P-256 object markers.
+		status, algorithm = 0x05, object.Algorithm
+		if algorithm == 0 {
+			algorithm = 0x11 // Synthetic P-256 object markers.
+		}
 	}
 	if object.PublicPresent {
 		public = 0x55

@@ -3,7 +3,9 @@ package profile
 import (
 	"fmt"
 
+	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 // FusionGenerationTags returns the observed DF35 discovery list in applet order.
@@ -23,6 +25,30 @@ func FusionResettableGenerationTag(tag uint) bool {
 		return true
 	}
 	return tag >= 0xff9010 && tag <= 0xff9023
+}
+
+func FusionGenerationTag(slot byte) uint {
+	switch piv.Slot(slot) {
+	case piv.SlotAuthentication, piv.SlotSignature, piv.SlotKeyManagement, piv.SlotCardAuth:
+		return 0xff9000 | uint(slot-0x90)
+	default:
+		return 0
+	}
+}
+
+func FusionCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
+	switch algorithm {
+	case piv.AlgRSA1024:
+		return cardcrypto.RSA1024
+	case piv.AlgRSA2048:
+		return cardcrypto.RSA2048
+	case piv.AlgECCP256:
+		return cardcrypto.ECDSAP256
+	case piv.AlgECCP384:
+		return cardcrypto.ECDSAP384
+	default:
+		return ""
+	}
 }
 
 func (p *Profile) addFusionPublicAbsences() {

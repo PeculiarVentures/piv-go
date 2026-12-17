@@ -31,6 +31,8 @@ type cardSession struct {
 	pin      bool
 	pinFresh bool // A successful VERIFY available to the next transmitted command.
 	mgm      bool
+	// Masks of P-256 parameter fields loaded for primary slots 9A through 9E.
+	fusionP256Parameters [5]byte
 }
 
 func newCardSession(p profile.Profile) cardSession {
@@ -94,6 +96,7 @@ func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cm
 				session.pin = false
 			}
 			session.mgm = false
+			session.fusionP256Parameters = [5]byte{}
 			*challenge = nil
 		}
 		return modelResponse{Data: app.FCI, SW: swOK}

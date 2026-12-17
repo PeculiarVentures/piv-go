@@ -190,6 +190,7 @@ func safeNetProfile(split bool) Profile {
 	} else {
 		p.FusionQualifiedReads = true
 		p.FusionLifecycle = true
+		p.FusionCrypto = true
 	}
 	p.addPublicViews("5FC102", "FFF302", "chuid", split, false, hardware(fusionDoc+"#chuid-on-the-tested-device"))
 	for _, slot := range mainSlots {

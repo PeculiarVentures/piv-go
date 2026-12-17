@@ -171,7 +171,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	// first frame. Rejecting or abandoning that command consumes the PIN.
 	pinFresh := d.session.pinFresh
 	d.session.pinFresh = false
-	signChain := yubiKeySigningCommand(p, cmd) && isYubiKeyRSA(cmd.P1)
+	signChain := (yubiKeySigningCommand(p, cmd) || fusionSigningCommand(p, cmd)) && isRSAAlgorithm(cmd.P1)
 	putChain := p.PUTDataChaining && cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff
 	importChain := len(p.YubiKeyImportAlgorithms) != 0 && cmd.INS == piv.InsImportKey
 	canChain := (signChain || putChain || importChain) && cmd.CLA&^0x10 == 0 && d.session.selected[cmd.Channel] == profile.PIV
@@ -310,7 +310,7 @@ func commandClass(p profile.Profile, c apdu.Command) CommandClass {
 	case 0x2C:
 		return CommandResetRetry
 	case 0x47:
-		if modernYubiKey {
+		if modernYubiKey || p.FusionCrypto && !c.Proprietary {
 			return CommandGenerateKey
 		}
 	case piv.InsImportKey:
@@ -318,7 +318,7 @@ func commandClass(p profile.Profile, c apdu.Command) CommandClass {
 			return CommandImportKey
 		}
 	case 0x87:
-		if yubiKeySigningCommand(p, c) {
+		if yubiKeySigningCommand(p, c) || fusionSigningCommand(p, c) {
 			return CommandSign
 		}
 		if p.YubiKeyX25519Agreement && c.P1 == piv.AlgX25519 && c.P2 != byte(piv.SlotManagement) && !c.Proprietary {

@@ -137,7 +137,7 @@ func yubiKeyImportData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]by
 }
 
 func yubiKeyInstallKey(p profile.Profile, state *profile.State, reference piv.Slot, slot profile.Slot, key cardcrypto.Key) ([]byte, error) {
-	template, err := yubiKeyPublicTemplate(slot.Algorithm, key.Public())
+	template, err := keyPublicTemplate(slot.Algorithm, key.Public())
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +229,7 @@ func yubiKeyDeleteKey(state *profile.State, session *cardSession, cmd apdu.Comma
 	return resp
 }
 
-func yubiKeyPublicTemplate(algorithm byte, public crypto.PublicKey) ([]byte, error) {
+func keyPublicTemplate(algorithm byte, public crypto.PublicKey) ([]byte, error) {
 	object, err := piv.EncodePublicKeyObject(algorithm, public)
 	if err != nil {
 		return nil, err

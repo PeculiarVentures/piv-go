@@ -9,6 +9,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func dispatchFusion(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
@@ -30,11 +31,15 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 		return responseStatus(iso7816.SwReferencedDataNotFound), nil
 	case cmd.INS == 0x87 && cmd.P1 == 0x08 && cmd.P2 == 0x9b:
 		return fusionAuthenticate(p, &state.MGM, session, challenge, cmd)
+	case p.FusionCrypto && cmd.INS == 0x47:
+		return fusionGenerateKey(state, session, cmd)
+	case p.FusionCrypto && cmd.INS == 0x87 && cmd.P2 != byte(piv.SlotManagement):
+		return fusionSign(state, session, cmd)
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
 		if p.FusionLifecycle {
 			selector, value, ok := parseSelector(cmd.Data, 0x5c)
 			if ok && len(selector) == 3 && profile.FusionResettableGenerationTag(fusionTag(selector)) {
-				return fusionClearGeneration(state, session, selector, value), nil
+				return fusionWriteGeneration(p, state, session, selector, value), nil
 			}
 		}
 		return writePublicData(p, state, session, cmd)
