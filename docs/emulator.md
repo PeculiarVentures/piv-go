@@ -76,7 +76,7 @@ encrypted and it makes no guarantee about sudden power loss.
 | Image | Selection and reads | Credential and object changes |
 | --- | --- | --- |
 | `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, initialization, primary slot key generation, signing, certificate management and slot resets |
-| `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | Same command family as Fusion, with independent cells |
+| `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | PIN verification, PIN and PUK changes, PIN unblock, AES-128 management authentication, and writes and clears of bound public cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
@@ -362,7 +362,7 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 
 ### Modeled APDUs
 
-| Exchange | Fusion and split SafeNet | NEO `@2` | YubiKey 4.2.8 `@2` |
+| Exchange | Fusion and split SafeNet | `neo-public@2` | `yubikey4-public@2` |
 | --- | --- | --- | --- |
 | SELECT (`A4`) | PIV; admin on channel 1; vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
 | GET DATA (`CB`) | Bound public objects and mirrors, CHUID, label and admin metadata | Bound public objects and CHUID | Bound public objects and CHUID |
@@ -371,8 +371,9 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | VERIFY (`20`) | Card PIN and passive counter | Card PIN and passive counter; passive PUK reports unavailable | Card PIN and passive counter; passive PUK gives `6A80` |
 | CHANGE REFERENCE (`24`) | PIN and PUK | PIN and PUK | PIN and PUK |
 | RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
-| GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response | | |
-| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands | | |
+| GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-1024, RSA-2048, P-256, and P-384 keys in the four primary slots | | |
+| GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response. Fusion also supports RSA and ECDSA signing with generated keys after PIN verification | | |
+| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup and clearing the private key (`7F48`) and generated public part (`7F49`) | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
 Use `piv sim restore` to restore a virtual card's initial objects and

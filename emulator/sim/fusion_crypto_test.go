@@ -18,6 +18,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
+	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -130,6 +131,93 @@ func TestFusionCryptoLifecycle(t *testing.T) {
 			}
 			if err := checkFusionSignature(client, tc.algorithm, tc.slot, key); !iso7816.IsStatus(err, 0x6a86) {
 				t.Fatalf("signing after key deletion: %v", err)
+			}
+		})
+	}
+}
+
+func TestFusionResetGeneratedKeyPersistsPartialClear(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		occurrence     int
+		stage          string
+		privatePresent bool
+	}{
+		{"before private clear", 3, "clear private key", true},
+		{"before generation public clear", 4, "clear generation public object", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				id            = "fusion-generated-key-reset"
+				slot          = piv.SlotSignature
+				algorithm     = piv.AlgECCP256
+				generationTag = 0xff900c
+				mirrorTag     = 0xfff30a
+			)
+			repo := store.NewMemory()
+			dev, kit := createTestCard(t, repo, "fusion-public@1", id)
+			client, rt, _ := selectTestCard(t, dev)
+			adapter := rt.Adapter.(*safenet.Adapter)
+			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(rt.Session)
+			key, err := adapter.GenerateKey(rt.Session, slot, algorithm, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := adapter.PutCertificate(rt.Session, slot, fusionTestCertificate(t, key)); err != nil {
+				t.Fatal(err)
+			}
+			signAfterPIN := func(client *piv.Client) error {
+				t.Helper()
+				if err := client.VerifyPIN(kit.PIN()); err != nil {
+					t.Fatalf("verify PIN: %v", err)
+				}
+				return checkFusionSignature(client, algorithm, slot, key)
+			}
+			if err := signAfterPIN(client); err != nil {
+				t.Fatalf("signing before reset: %v", err)
+			}
+
+			// The SDK clears the certificate and mirror before writing 7F48 and 7F49.
+			fault := sim.Fault{Class: sim.CommandPutDataFinal, Point: sim.FaultRejectBefore, Occurrence: tc.occurrence}
+			if err := dev.InjectFault(fault); err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.ResetSlotWithResult(rt.Session, slot)
+			var partial *adapters.SlotMutationError
+			if !errors.As(err, &partial) || partial.Stage != tc.stage {
+				t.Fatalf("interrupted reset at %q: %v", tc.stage, err)
+			}
+			saved := readSavedFusion(t, dev, repo, id)
+			generation := saved.Current.FusionGeneration[generationTag]
+			hasKey := len(generation.PrivateKeyPKCS8) != 0
+			if generation.Algorithm != algorithm || !generation.PublicPresent || generation.PrivatePresent != tc.privatePresent || hasKey != tc.privatePresent {
+				t.Fatalf("saved generation after interruption: algorithm %02X, public %t, private %t, key material %t",
+					generation.Algorithm, generation.PublicPresent, generation.PrivatePresent, hasKey)
+			}
+
+			dev = reopenTestCard(t, repo, id)
+			client, rt, _ = selectTestCard(t, dev)
+			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(rt.Session)
+			assertFusionObjectPair(t, client, piv.ObjectCertDigitalSig, mirrorTag, false)
+			err = signAfterPIN(client)
+			if tc.privatePresent && err != nil {
+				t.Fatalf("signing with the retained key: %v", err)
+			}
+			if !tc.privatePresent && !iso7816.IsStatus(err, 0x6a86) {
+				t.Fatalf("signing after the private clear: %v", err)
+			}
+			result, err := rt.Adapter.(*safenet.Adapter).ResetSlotWithResult(rt.Session, slot)
+			if err != nil || result.Outcome != adapters.KeyDeletionPhysical {
+				t.Fatalf("resumed slot reset: %+v, %v", result, err)
+			}
+			saved = readSavedFusion(t, dev, repo, id)
+			if _, present := saved.Current.FusionGeneration[generationTag]; present {
+				t.Fatal("resumed slot reset left a generation object")
+			}
+			dev = reopenTestCard(t, repo, id)
+			client, _, _ = selectTestCard(t, dev)
+			if err := signAfterPIN(client); !iso7816.IsStatus(err, 0x6a86) {
+				t.Fatalf("signing after the resumed reset: %v", err)
 			}
 		})
 	}
