@@ -168,6 +168,7 @@ type SlotView struct {
 	KeyState              adapters.SlotState       `json:"key_state,omitempty"`
 	ManagedKeyState       adapters.SlotState       `json:"managed_key_state,omitempty"`
 	FusionContainerState  adapters.SlotState       `json:"fusion_container_state,omitempty"`
+	FusionContainerError  string                   `json:"fusion_container_error,omitempty"`
 	ReplacementKeyPresent bool                     `json:"replacement_key_present,omitempty"`
 	PublicKeyError        string                   `json:"public_key_error,omitempty"`
 	PublicKeyConsistent   bool                     `json:"public_key_consistent"`

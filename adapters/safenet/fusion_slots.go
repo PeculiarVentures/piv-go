@@ -21,7 +21,14 @@ const (
 	fusionSlotStateImported   = 0xAA
 )
 
-var errFusionAdminVersionUnsupported = errors.New("expected a verified SafeNet admin applet version v4.00")
+var (
+	// ErrFusionAdminVersionUnsupported reports an unsupported or unverified admin applet version.
+	ErrFusionAdminVersionUnsupported = errors.New("expected a verified SafeNet admin applet version v4.00")
+	// ErrFusionSlotMetadataInvalid reports metadata that cannot establish the container state.
+	ErrFusionSlotMetadataInvalid = errors.New("invalid or unexpected SafeNet slot metadata")
+	// ErrFusionSlotMetadataWrongReference reports metadata for a different slot.
+	ErrFusionSlotMetadataWrongReference = errors.New("SafeNet metadata key reference does not match")
+)
 
 // SupportsRetiredSlots reports whether the session names a Fusion reader.
 // It uses the reader name without performing card I/O.
@@ -58,7 +65,7 @@ func (a *Adapter) FusionSlotStatus(session *adapters.Session, slot piv.Slot) (ad
 		case metadata.installed():
 			state = adapters.SlotStatePresent
 		default:
-			return fmt.Errorf("SafeNet metadata does not establish the status of slot %s", slot)
+			return fmt.Errorf("%w: response does not establish the status of slot %s", ErrFusionSlotMetadataInvalid, slot)
 		}
 		return nil
 	})
@@ -75,7 +82,7 @@ func checkFusionAdminVersion(client *piv.Client) error {
 		return fmt.Errorf("read SafeNet admin applet version: %w", err)
 	}
 	if !proof.SuccessfulResponse() || !bytes.Equal(reply.Data, iso7816.EncodeTLV(0xDF30, []byte("v4.00"))) {
-		return errFusionAdminVersionUnsupported
+		return ErrFusionAdminVersionUnsupported
 	}
 	return nil
 }
@@ -102,14 +109,14 @@ func readFusionSlotMetadata(client *piv.Client, target fusionSlot, stage string,
 		return fusionSlotMetadata{}, fmt.Errorf("read SafeNet metadata for slot %s: %w", target.slot, err)
 	}
 	if !proof.SuccessfulResponse() {
-		return fusionSlotMetadata{}, errors.New("SafeNet slot metadata response is unverified")
+		return fusionSlotMetadata{}, fmt.Errorf("%w: response is unverified", ErrFusionSlotMetadataInvalid)
 	}
 	metadata, err := parseFusionSlotMetadata(data)
 	if err != nil {
-		return fusionSlotMetadata{}, err
+		return fusionSlotMetadata{}, fmt.Errorf("%w: %w", ErrFusionSlotMetadataInvalid, err)
 	}
 	if metadata.slot != byte(target.slot) {
-		return fusionSlotMetadata{}, fmt.Errorf("SafeNet metadata key reference does not match slot %s", target.slot)
+		return fusionSlotMetadata{}, fmt.Errorf("%w slot %s", ErrFusionSlotMetadataWrongReference, target.slot)
 	}
 	return metadata, nil
 }

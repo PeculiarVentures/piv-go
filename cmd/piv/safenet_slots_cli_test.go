@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -36,19 +37,108 @@ func TestSafeNetRetiredSlotShowCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	unknown := showFusionSlot(t, device, "82")
-	if unknown.FusionContainerState != adapters.SlotStateUnknown || unknown.KeyState != adapters.SlotStateUnknown {
+	if unknown.FusionContainerState != adapters.SlotStateUnknown || unknown.KeyState != adapters.SlotStateUnknown || unknown.FusionContainerError == "" {
 		t.Fatalf("unreadable container = %+v", unknown)
 	}
 	assertFusionImportCommands(t, device.Events(), 0, false)
 
 	cli, stdout, _, _ := fusionImportTestCLI(t, device, "", nil)
-	if err := executeCLI(cli, "slot", "show", "82"); err != nil || !strings.Contains(stdout.String(), "Fusion container state  present") {
+	if err := executeCLI(cli, "slot", "show", "82"); err != nil || !strings.Contains(stdout.String(), "Fusion container state  present") || strings.Contains(stdout.String(), "Fusion container error") {
 		t.Fatalf("text slot details = %q, %v", stdout, err)
 	}
 	cli, stdout, _, _ = fusionImportTestCLI(t, device, "", nil)
-	if err := executeCLI(cli, "slot", "list", "--json"); err != nil || strings.Contains(stdout.String(), "fusion_container_state") {
+	if err := executeCLI(cli, "slot", "list", "--json"); err != nil || strings.Contains(stdout.String(), "fusion_container_") {
 		t.Fatalf("slot list response = %s, %v", stdout, err)
 	}
+}
+
+func TestSafeNetFusionSlotShowDiagnostics(t *testing.T) {
+	const secret = "synthetic-credential-do-not-print"
+	const reader = "SafeNet eToken Fusion"
+	certificate, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
+	if !ok {
+		t.Fatal("missing synthetic certificate")
+	}
+	certObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, certificate.Data))
+	wrongReference := []byte{0x83, 1, 0x83, 0x8A, 1, 3, 0x80, 1, 0xFF, 0x9D, 1, 0}
+	const communicationError = "Card communication failed while reading Fusion slot metadata"
+	for _, tc := range []struct {
+		name, version, want string
+		metadata            []byte
+		status              uint16
+		transport           error
+	}{
+		{name: "unsupported version", version: "v4.01", want: "SafeNet admin applet version is unsupported or unverified (expected v4.00)"},
+		{name: "invalid metadata", version: "v4.00", metadata: []byte{0x83, 0x01}, status: iso7816.SwSuccess, want: "Invalid or unexpected Fusion slot metadata"},
+		{name: "wrong reference", version: "v4.00", metadata: wrongReference, status: iso7816.SwSuccess, want: "Fusion slot metadata has the wrong key reference"},
+		{name: "security status", version: "v4.00", status: iso7816.SwSecurityNotSatisfied, want: "Fusion slot metadata unavailable (card status 6982)"},
+		{name: "missing metadata", version: "v4.00", status: iso7816.SwReferencedDataNotFound, want: "Fusion slot metadata unavailable (card status 6A88)"},
+		{name: "transport error wrapping a status", version: "v4.00", transport: fmt.Errorf("%s: %w", secret, iso7816.StatusError(iso7816.SwSecurityNotSatisfied)), want: communicationError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, jsonOutput := range []bool{false, true} {
+				card := newReadyCard().(*emulator.Card)
+				card.SetResponse(0xCB, nil, iso7816.SwFileNotFound)
+				card.RegisterPrefixHandler([]byte{0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x0D}, func(*emulator.Card, []byte) ([]byte, error) {
+					return emulator.BuildSuccessResponse(certObject), nil
+				})
+				card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0xDF, 0x30}, func(*emulator.Card, []byte) ([]byte, error) {
+					return emulator.BuildSuccessResponse(iso7816.EncodeTLV(0xDF30, []byte(tc.version))), nil
+				})
+				card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0x3F, 0xFF}, func(*emulator.Card, []byte) ([]byte, error) {
+					if tc.transport != nil {
+						return nil, tc.transport
+					}
+					return emulator.BuildResponse(tc.metadata, tc.status), nil
+				})
+				targets := app.NewTargetResolver(fakeCardContextFactory{
+					builders: map[string]func() piv.Card{reader: func() piv.Card { return card }},
+				}, nil, bytes.NewReader(nil), io.Discard)
+				cli, stdout, stderr := newTestCLI(t, targets, bytes.NewReader(nil))
+				args := []string{"slot", "show", "82", "--reader", reader, "--adapter", "safenet"}
+				if jsonOutput {
+					args = append(args, "--json")
+				}
+				if err := executeCLI(cli, args...); err != nil {
+					t.Fatalf("show slot: %v, output %s", err, stdout)
+				}
+				if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+					t.Fatal("slot diagnostics exposed the transport error")
+				}
+				if jsonOutput {
+					slot := decodeFusionCommand[app.SlotShowResult](t, stdout, "slot-show").Slot
+					if slot.FusionContainerError != tc.want || slot.FusionContainerState != adapters.SlotStateUnknown || !slot.CertPresent || slot.PublicKeySource != adapters.PublicKeySourceCertificate {
+						t.Fatalf("slot view = %+v", slot)
+					}
+				} else if !strings.Contains(stdout.String(), "Fusion container state  unknown\n") || !strings.Contains(stdout.String(), "Fusion container error  "+tc.want+"\n") || !strings.Contains(stdout.String(), "certificate") {
+					t.Fatalf("slot details = %q", stdout)
+				}
+			}
+		})
+	}
+}
+
+func TestSafeNetSlotShowOmitsFusionDiagnosticsOnNonFusionReader(t *testing.T) {
+	device := newFusionImportDevice(t)
+	cli, stdout, _, _ := fusionImportTestCLI(t, device, "SafeNet eToken 5110", nil)
+	if err := executeCLI(cli, "slot", "show", "9d", "--json"); err != nil || strings.Contains(stdout.String(), "fusion_container_") {
+		t.Fatalf("non-Fusion slot details = %s, %v", stdout, err)
+	}
+}
+
+func TestSafeNetFusionSlotShowTransactionFailure(t *testing.T) {
+	device := newFusionImportDevice(t)
+	if err := device.InjectFault(sim.Fault{Point: sim.FaultRejectBefore, Class: sim.CommandMetadata, Occurrence: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := device.InjectFault(sim.Fault{Point: sim.FaultEndFails, Occurrence: 2}); err != nil {
+		t.Fatal(err)
+	}
+	cli, stdout, _, card := fusionImportTestCLI(t, device, "", nil)
+	if err := executeCLI(cli, "slot", "show", "82", "--json"); err == nil || strings.Contains(stdout.String(), "fusion_container_") {
+		t.Fatalf("transaction failure returned slot details = %s, %v", stdout, err)
+	}
+	assertFusionImportTransactions(t, card, 2)
 }
 
 func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
@@ -234,7 +324,11 @@ func showFusionSlot(t *testing.T, device *sim.Device, slot string) app.SlotView 
 		t.Fatalf("show slot %s: %v, output %s", slot, err, stdout)
 	}
 	assertFusionImportTransactions(t, card, 2)
-	return decodeFusionCommand[app.SlotShowResult](t, stdout, "slot-show").Slot
+	result := decodeFusionCommand[app.SlotShowResult](t, stdout, "slot-show").Slot
+	if result.FusionContainerState != adapters.SlotStateUnknown && strings.Contains(stdout.String(), `"fusion_container_error"`) {
+		t.Fatalf("successful slot status included a diagnostic: %s", stdout)
+	}
+	return result
 }
 
 func assertFusionRetiredCertificate(t *testing.T, device *sim.Device) {

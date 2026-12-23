@@ -107,7 +107,7 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, la
 				return err
 			}
 			if err := checkFusionAdminVersion(scoped.Client); err != nil {
-				if errors.Is(err, errFusionAdminVersionUnsupported) {
+				if errors.Is(err, ErrFusionAdminVersionUnsupported) {
 					return fmt.Errorf("%w: %w", err, adapters.ErrUnsupportedToken)
 				}
 				return err

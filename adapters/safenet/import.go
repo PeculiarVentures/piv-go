@@ -118,7 +118,7 @@ func (a *Adapter) checkImportSlot(session *adapters.Session, target fusionSlot) 
 		return err
 	}
 	if err := checkFusionAdminVersion(session.Client); err != nil {
-		if errors.Is(err, errFusionAdminVersionUnsupported) {
+		if errors.Is(err, ErrFusionAdminVersionUnsupported) {
 			return fmt.Errorf("%w: %w", ErrImportTargetUnsupported, err)
 		}
 		return err

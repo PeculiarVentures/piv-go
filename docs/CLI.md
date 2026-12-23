@@ -419,7 +419,12 @@ piv key delete 82 --reader "$READER" --dry-run
 
 `slot show` reports the Fusion key container separately from public storage.
 An occupied container with missing public objects can indicate an interrupted
-import. An unknown state is insufficient evidence that the slot is empty.
+import. If the container state is `unknown`, check **Fusion container error**
+(`fusion_container_error` in JSON). For example, a card that denies the
+metadata read can return `6982`. The CLI still shows available public
+information. An unknown state does not establish that the slot is empty.
+Retired-slot cleanup stops if it cannot verify the container metadata.
+See [interrupted imports](safenet-fusion.md#interrupted-imports-and-unknown-metadata).
 
 If you intend to discard the slot contents, use `key delete` or
 `setup reset-slot` on that slot. Either command removes the **key,

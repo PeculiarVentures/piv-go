@@ -25,6 +25,21 @@ func requireFusionForRetiredSlot(runtime *adapters.Runtime, slot piv.Slot) error
 	return nil
 }
 
+func fusionContainerError(err error) string {
+	switch {
+	case errors.Is(err, safenet.ErrFusionAdminVersionUnsupported):
+		return "SafeNet admin applet version is unsupported or unverified (expected v4.00)"
+	case errors.Is(err, safenet.ErrFusionSlotMetadataWrongReference):
+		return "Fusion slot metadata has the wrong key reference"
+	case errors.Is(err, safenet.ErrFusionSlotMetadataInvalid):
+		return "Invalid or unexpected Fusion slot metadata"
+	}
+	if status, ok := piv.CommandResponseStatus(err); ok {
+		return fmt.Sprintf("Fusion slot metadata unavailable (card status %04X)", status)
+	}
+	return "Card communication failed while reading Fusion slot metadata"
+}
+
 func fusionRetiredPublicReadError(err error, slot piv.Slot, object string, absent bool) error {
 	hint := fmt.Sprintf("inspect slot state with piv slot show %s on the same reader", SlotHex(slot))
 	if absent {

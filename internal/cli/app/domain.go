@@ -245,6 +245,7 @@ func describeSelectedSlot(ctx context.Context, target *ResolvedTarget, slot piv.
 			state, err := adapter.FusionSlotStatus(runtime.Session, slot)
 			if err != nil {
 				state = adapters.SlotStateUnknown
+				result.FusionContainerError = fusionContainerError(err)
 			}
 			result.FusionContainerState = state
 		}

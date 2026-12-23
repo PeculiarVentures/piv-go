@@ -137,21 +137,30 @@ Each template held a full-width modulus, exponent 65537 and the trailer
 `71 01 00 FE 00`. [RSA public template evidence](https://github.com/PeculiarVentures/piv-go/issues/67)
 
 With a reader name containing `SafeNet Fusion` or `eToken Fusion`, the adapter
-recognizes this exact layout in the standard and mirror public objects for
-`9A`, `9C`, `9D` and `9E`. SDK callers can pass the reader name with
-`adapters.WithReaderName` when creating a session. The adapter decodes a
+recognizes this exact layout in the [mapped standard and mirror objects](#managed-key-import)
+for all 24 PIV key slots, including retired slots `82`–`95`. SDK callers
+can pass the reader name with `adapters.WithReaderName` when creating a
+session. The adapter decodes a
 copy with the corrected nested length using the standard parser and retains
 the original bytes for comparisons. It reports a stored public key and an
 absent certificate for this layout. Generic `piv` key reads use strict BER
-and reject the short template. A template moved to the mirror during
-certificate installation uses canonical BER lengths. RSA-3072 is available
-for Fusion certificate matching and key recovery during certificate removal.
+and reject the short template. On primary slots, a template moved to the
+mirror during certificate installation uses canonical BER lengths. RSA-3072
+is available for certificate matching and key recovery during certificate
+removal on those slots.
 
-Offline replay reproduced both captured RSA mirror responses byte for byte
-and exercised SDK reads and deletion for both sizes using the simulator's
-alias model. The hardware capture covered only the `9D` mirror. Confirm both
-`5FC10B` and `FFF30B` on a disposable Fusion before deleting each RSA key
-size, then confirm the public objects are empty after reconnecting.
+The only physical captures of this layout are from the `9D` mirror.
+An offline check replayed the captured public response fragments for both
+RSA sizes at each retired slot's addresses. Reads returned the expected
+modulus and exponent in all 120 cases across three storage layouts
+(standard only, mirror only and both). Simulator tests also exercise
+`DeleteKey` and `ResetSlot` with synthetic keys in this format. The SDK
+continues to write canonical lengths during import.
+
+On a disposable Fusion, check both `5FC10B` and `FFF30B` after a vendor
+import into `9D`, then repeat with the mapped objects of a retired slot
+if the module permits it. For each RSA size, verify the public key and
+confirm that both objects are empty after deletion and reconnection.
 
 ## Reset and credential hardware checks
 
@@ -324,7 +333,7 @@ management authentication.
 | --- | --- |
 | `present` | The vendor container is occupied. The key may be incomplete or unusable even if the public key is readable. |
 | `absent` | Metadata confirms `83=<slot>`, `8A=03`, `80=FF` and `9D=00`. Both public objects must also be empty for import. |
-| `unknown` | The reader could not establish the state. Stop and investigate before retrying. |
+| `unknown` | Check `fusion_container_error` for the reason. Stop and investigate before retrying. |
 
 Only clear the slot if you intend to discard its contents, including any
 certificate. `key delete` and `setup reset-slot` share the same operation
@@ -334,6 +343,30 @@ objects, then writes empty `7F48` and `7F49` to the selected component
 object. Success requires a fresh read of the empty metadata and confirmation
 that both public objects are empty. The SDK never retries a failed mutation
 automatically.
+
+### Interrupted imports and unknown metadata
+
+For retired slots, planning and applying a deletion or reset both require
+a verified slot reference and a recognized empty or occupied container.
+Unexpected or unreadable metadata stops the operation before management
+authentication or writes. Primary slots retain their existing preflight,
+which does not require a recognized container state before clearing.
+All Fusion slots require verified empty metadata after clearing.
+
+All 80 retired-slot metadata replies in the import and deletion captures
+describe empty containers. The simulator discards incomplete component
+writes on disconnect. It also models a key committed before the mirror
+was written. The card's behavior between those steps remains unverified.
+
+For [hardware qualification](https://github.com/PeculiarVentures/piv-go/issues/68),
+use a disposable card and fresh test keys in `9D` and `83`. Interrupt
+separate imports after the first component, partway through the components,
+after the last component and after the mirror write. Reconnect after each
+interruption. Record the status words, metadata fields `83`, `8A`, `80`
+and `9D`, and the state of both public objects. Omit credentials and
+private components from reports. If the state is recognized, test
+single-slot cleanup and verify neighboring keys. If the state is unknown,
+preserve the observations and stop before making further changes.
 
 ### Handling an already empty public object
 
