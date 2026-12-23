@@ -23,27 +23,32 @@ func fusionPrimarySlot(tag uint) byte {
 
 var fusionP256Parameters = internalutil.SafeNetP256Parameters()
 
-func fusionLoadP256Parameter(session *cardSession, tag uint, value []byte) bool {
-	slot := fusionPrimarySlot(tag)
-	outer, rest, err := iso7816.ParseTLV(value)
-	if slot == 0 || err != nil || len(rest) != 0 || outer.Tag != 0x7f49 {
+// The generation flow may clear the slot's public aliases after sending
+// the same six domain parameters that begin a P-256 import.
+func fusionGenerationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bool {
+	if cmd.CLA != 0 {
 		return false
 	}
-	fields, err := iso7816.ParseAllTLV(outer.Value)
-	if err != nil || len(fields) != 2 || fields[0].Tag != 0x80 || !bytes.Equal(fields[0].Value, []byte{piv.AlgECCP256}) {
+	if cmd.INS == 0x47 && cmd.P1 == 0 && cmd.P2 == slot {
+		return true
+	}
+	if cmd.INS != 0xdb || cmd.P1 != 0x3f || cmd.P2 != 0xff {
 		return false
 	}
-	for i, param := range fusionP256Parameters {
-		if fields[1].Tag == param.Tag && bytes.Equal(fields[1].Value, param.Value) {
-			session.fusionP256Parameters[slot-0x9a] |= 1 << i
-			return true
-		}
+	selector, value, ok := parseSelector(cmd.Data, 0x5c)
+	if !ok || !bytes.Equal(value, []byte{0x53, 0}) {
+		return false
 	}
-	return false
+	object, _ := piv.ObjectIDForSlot(piv.Slot(slot)) // A primary slot has a public object.
+	standard, found := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(object)))
+	alias, bound := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, selector))
+	return found && bound && standard.Cell == alias.Cell && alias.WriteMGM && alias.ClearEmpty
 }
 
 func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
 	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
+	p256Ready := session.fusionP256Ready == cmd.P2
+	session.fusionP256Ready = 0
 	tag := profile.FusionGenerationTag(cmd.P2)
 	if cmd.P1 != 0 || tag == 0 {
 		return resp, nil
@@ -66,7 +71,7 @@ func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Comm
 	if keyType == "" {
 		return resp, nil
 	}
-	if algorithm == piv.AlgECCP256 && session.fusionP256Parameters[cmd.P2-0x9a] != (1<<len(fusionP256Parameters))-1 {
+	if algorithm == piv.AlgECCP256 && !p256Ready {
 		resp.SW = swConditions
 		return resp, nil
 	}
@@ -91,19 +96,21 @@ func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Comm
 		Algorithm:             algorithm,
 		PrivateKeyPKCS8:       der,
 	}
-	session.fusionP256Parameters[cmd.P2-0x9a] = 0
 	resp.Data, resp.SW = public, swOK
 	return resp, nil
 }
 
 func fusionSigningCommand(p profile.Profile, cmd apdu.Command) bool {
-	return p.FusionCrypto && cmd.INS == 0x87 && !cmd.Proprietary &&
-		profile.FusionGenerationTag(cmd.P2) != 0 && profile.FusionCryptoAlgorithm(cmd.P1) != ""
+	if !p.FusionCrypto || cmd.INS != 0x87 || cmd.Proprietary {
+		return false
+	}
+	return profile.FusionGenerationTag(cmd.P2) != 0 && profile.FusionCryptoAlgorithm(cmd.P1) != "" ||
+		p.FusionSupportsImport(profile.FusionKeyTag(cmd.P2)) && profile.FusionImportAlgorithm(cmd.P1) != ""
 }
 
 func fusionSign(state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
 	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
-	object := state.FusionGeneration[profile.FusionGenerationTag(cmd.P2)]
+	object := state.FusionGeneration[profile.FusionKeyTag(cmd.P2)]
 	if object.Algorithm != cmd.P1 || len(object.PrivateKeyPKCS8) == 0 {
 		return resp, nil
 	}
@@ -120,7 +127,7 @@ func fusionSign(state *profile.State, session *cardSession, cmd apdu.Command) (m
 	if !ok {
 		return resp, nil
 	}
-	key, err := cardcrypto.ParsePKCS8(profile.FusionCryptoAlgorithm(cmd.P1), object.PrivateKeyPKCS8)
+	key, err := object.RestorePrivateKey()
 	if err != nil {
 		return modelResponse{}, ErrUnmodeled
 	}

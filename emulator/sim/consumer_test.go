@@ -139,12 +139,11 @@ func TestOfflinePublicObjectViews(t *testing.T) {
 		if err := client.PutData(0xfff310, updated); err != nil {
 			t.Fatal(err)
 		}
-		if pair.alias {
-			if !bytes.Equal(testReadObject(t, client, 0x5fc110), updated) {
-				t.Fatal("retired slot did not reflect the mirror write")
-			}
-		} else if _, err := client.GetData(0x5fc110); !errors.Is(err, iso7816.StatusError(0x6a80)) {
-			t.Fatalf("independent retired slot: got %v, want absent object", err)
+		if pair.alias && !bytes.Equal(testReadObject(t, client, 0x5fc10f), updated) {
+			t.Fatal("retired slot 84 did not reflect the Fusion mirror write")
+		}
+		if _, err := client.GetData(0x5fc110); !iso7816.IsStatus(err, 0x6a80) {
+			t.Fatalf("neighboring retired slot 85 with alias=%t: got %v, want absent object", pair.alias, err)
 		}
 		if err := conn.Close(); err != nil {
 			t.Fatal(err)

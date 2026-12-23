@@ -364,12 +364,13 @@ type FusionGenerationState struct {
 	PublicPresent  bool
 }
 
-// FusionGenerationObject keeps generated keys separate from the public
-// certificate and mirror. A public-only remainder retains its algorithm.
+// FusionGenerationObject keeps key material separate from the certificate
+// and mirror. A partially cleared object retains its algorithm and origin.
 type FusionGenerationObject struct {
 	FusionGenerationState
 	Algorithm       byte   `json:",omitempty"`
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
+	Imported        bool   `json:",omitempty"` // Omitted in legacy snapshots.
 }
 
 // CellSpec supplies either an artifact reference or bytes in the named format.

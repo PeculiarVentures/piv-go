@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"fmt"
+	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -38,8 +39,16 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
 		if p.FusionLifecycle {
 			selector, value, ok := parseSelector(cmd.Data, 0x5c)
-			if ok && len(selector) == 3 && profile.FusionResettableGenerationTag(fusionTag(selector)) {
-				return fusionWriteGeneration(p, state, session, selector, value), nil
+			if ok && len(selector) == 3 {
+				tag := fusionTag(selector)
+				if profile.FusionResettableGenerationTag(tag) {
+					return fusionWriteGeneration(p, state, session, selector, value), nil
+				}
+				if p.FusionCrypto && len(value) > 1 && value[0] == 0x7f &&
+					(value[1] == fusionPrivateComponent || value[1] == fusionPublicComponent) &&
+					slices.Contains(profile.FusionGenerationTags(), tag) {
+					return responseStatus(swWrongData), nil
+				}
 			}
 		}
 		return writePublicData(p, state, session, cmd)
@@ -54,6 +63,15 @@ func fusionSerial(p profile.Profile, serial uint32) []byte {
 	}
 	return fmt.Appendf(nil, "SIM%010d", serial)
 }
+
+// The empty vendor SELECT returned this FCI shape. Its opaque values are synthetic.
+var fusionVendorFCI = func() []byte {
+	proprietary := iso7816.EncodeTLV(0x73, make([]byte, 76))
+	proprietary = append(proprietary, iso7816.EncodeTLV(0x9f6e, make([]byte, 6))...)
+	proprietary = append(proprietary, iso7816.EncodeTLV(0x9f65, []byte{0})...)
+	name := iso7816.EncodeTLV(0x84, make([]byte, 8))
+	return iso7816.EncodeTLV(0x6f, append(name, iso7816.EncodeTLV(0xa5, proprietary)...))
+}()
 
 func fusionAdminInfo(p profile.Profile, session *cardSession, selector byte) (modelResponse, error) {
 	var data []byte

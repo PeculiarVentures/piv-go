@@ -4,7 +4,6 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rsa"
 	"errors"
 	"math/big"
@@ -12,9 +11,18 @@ import (
 
 // ImportP256 parses the fixed-width SEC 1 scalar used in the PIV import APDU.
 func ImportP256(scalar []byte) (Key, error) {
-	private, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalar)
+	return ImportECDSA(ECDSAP256, scalar)
+}
+
+// ImportECDSA parses a fixed-width SEC 1 scalar for the selected emulator curve.
+func ImportECDSA(algorithm Algorithm, scalar []byte) (Key, error) {
+	curve := algorithm.ecdsaCurve()
+	if curve == nil {
+		return Key{}, errors.New("unsupported ECDSA import algorithm")
+	}
+	private, err := ecdsa.ParseRawPrivateKey(curve, scalar)
 	if err != nil {
-		return Key{}, errors.New("invalid P-256 private scalar")
+		return Key{}, errors.New("invalid ECDSA private scalar")
 	}
 	return Key{private: private}, nil
 }
@@ -38,7 +46,7 @@ func ImportX25519(raw []byte) (Key, error) {
 
 const rsaImportExponent = 65537
 
-// ImportRSACRT reconstructs an RSA key from the five YubiKey import components.
+// ImportRSACRT reconstructs an RSA key from p, q, dP, dQ, and qInv, in that order.
 func ImportRSACRT(algorithm Algorithm, parts [5][]byte) (Key, error) {
 	invalid := errors.New("invalid RSA import parameters")
 	width := algorithm.rsaBits() / 8

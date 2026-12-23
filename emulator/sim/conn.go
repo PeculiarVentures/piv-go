@@ -59,6 +59,9 @@ func (c *Conn) BeginContext(ctx context.Context) error {
 	if err := c.available(); err != nil {
 		return err
 	}
+	if c.transactions == 0 {
+		c.discardFusionImport()
+	}
 	c.transactions++
 	return nil
 }
@@ -75,6 +78,9 @@ func (c *Conn) End() error {
 		return ErrNoTransaction
 	}
 	c.transactions--
+	if c.transactions == 0 {
+		c.discardFusionImport()
+	}
 	d.markMatches("")
 	if fault := d.takeFault("", FaultEndFails); fault.Point != "" {
 		c.damage()
@@ -112,6 +118,15 @@ func (c *Conn) damage() {
 	c.framing = engine.Framing{}
 	c.challenge = nil
 	c.chainPIN = false
+	c.discardFusionImport()
+}
+
+func (c *Conn) discardFusionImport() {
+	if c.dev.snapshot.Profile.FusionCrypto {
+		c.dev.session.fusionImport = nil
+		c.dev.session.fusionP256Ready = 0
+		c.framing.DiscardCommand(0xdb)
+	}
 }
 
 func (c *Conn) available() error {
@@ -165,6 +180,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	d.markMatches(e.Class)
 	if f := d.takeFault(e.Class, FaultRejectBefore); f.Point != "" {
 		e.Fault = f.Point
+		c.discardFusionImport()
 		return nil, notTransmitted{ErrTransport}
 	}
 	// PIN Always binds to the next transmitted command, starting at its
@@ -175,6 +191,11 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	putChain := p.PUTDataChaining && cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff
 	importChain := len(p.YubiKeyImportAlgorithms) != 0 && cmd.INS == piv.InsImportKey
 	canChain := (signChain || putChain || importChain) && cmd.CLA&^0x10 == 0 && d.session.selected[cmd.Channel] == profile.PIV
+	if p.FusionCrypto && putChain && canChain && cmd.Chain && !cmd.Extended && cmd.HasLe && cmd.Le == 256 {
+		// The vendor sends short Le=00 on intermediate PUT DATA frames.
+		// Like the SDK form without Le, that frame can only return a status.
+		cmd.HasLe, cmd.Le = false, -1
+	}
 	continuationLimit := p.MaxResponse
 	if p.MaxContinuationResponse != 0 {
 		continuationLimit = p.MaxContinuationResponse
@@ -194,6 +215,12 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		c.chainPIN = false
 	}
 	if reply != nil {
+		if cmd.Chain {
+			// The follow-up GENERATE and public alias clears are single frames.
+			d.session.fusionP256Ready = 0
+		} else {
+			c.discardFusionImport()
+		}
 		e.SW = binary.BigEndian.Uint16(reply[len(reply)-2:])
 		return reply, nil
 	}
