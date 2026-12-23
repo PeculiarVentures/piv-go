@@ -446,6 +446,11 @@ piv cert import 82 renewed.pem --reader "$READER" --mgm-stdin
 piv cert delete 82 --reader "$READER" --dry-run
 ```
 
+When both addresses expose matching key templates, the adapter checks
+the token label at `5FFF12` before writing. If the label is missing or
+unrecognized, import stops before prompting for management credentials.
+See the [Fusion label checks](safenet-fusion.md#retired-slot-certificates).
+
 The renewal must contain the same public key. Reimporting the identical
 certificate on a consistent slot requires no management authentication or
 write. To remove just the certificate, confirm the slot in the preview,
@@ -457,7 +462,11 @@ piv key public 82 --reader "$READER" --format pem
 ```
 
 After a partial failure, reconnect and inspect `slot show`, `cert export`
-and `key public` before attempting another change. Both `key delete` and
+and `key public` before attempting another change. An interrupted renewal
+can leave two different certificates for the same key. If import then
+reports an unavailable public key, follow the
+[certificate recovery steps](safenet-fusion.md#interrupted-renewal-with-independent-certificate-copies)
+before using `cert delete` and reinstalling. Both `key delete` and
 `setup reset-slot` erase the private key. Generation remains limited to
 primary slots. [Retired-slot hardware qualification](safenet-fusion.md#retired-slot-certificates)
 is pending.

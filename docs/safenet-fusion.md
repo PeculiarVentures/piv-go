@@ -139,12 +139,20 @@ write transaction and reports whether the certificate changed.
 [CLI examples](CLI.md#managing-a-certificate-in-a-fusion-retired-slot)
 
 The adapter checks both [mapped objects](#managed-key-import) before
-management authentication. A matching template can be the only public
-key in either view. When two copies contain just the same certificate,
-the existing Fusion label check permits comparison with its public key.
-Matching bytes alone cannot establish that two addresses share storage.
-Key matching establishes the stored association. A private-key operation
-is needed to prove possession.
+management authentication. A public-key template in just one view can
+establish a match. If both views expose matching templates, including
+recovered ones, a certificate write could replace the only copy. Before
+writing, the adapter therefore requires the token label at `5FFF12` to
+be `eToken Fusion NFC PIV` or `Token Fusion NFC PIV`. A missing or
+unrecognized label stops installation with
+`adapters.ErrCertificateKeyStorageUnavailable`. A direct `6A82` on the
+label read provides no evidence about the slot's storage layout.
+
+The same two labels allow later comparisons against the public key of
+an identical certificate exposed by both views when no template remains.
+The adapter still verifies both views after writing because identical
+bytes can also come from independent objects. A private-key operation is
+needed to prove possession.
 
 Certificate changes write only the selected standard object and mirror.
 With independent objects the mirror can retain the template while the
@@ -153,6 +161,23 @@ certificate, removal writes a recovered key template through the mirror
 and checks both views. It never clears `7F48` or `7F49` in the generation
 container. After an interrupted change, reconnect and inspect both the
 certificate and the public key before deciding whether to retry.
+
+### Interrupted renewal with independent certificate copies
+
+If both objects start with the same certificate and no separate template,
+renewal writes the standard object first. If the mirror still holds the old
+certificate, the adapter replaces it with a recovered public-key template.
+An interruption between these writes can leave two different certificates
+for the same key. A repeat import can then fail with
+`adapters.ErrCertificateKeyUnavailable` even when the standard object
+already holds the requested certificate.
+
+Reconnect and inspect both objects. Save the desired certificate and
+compare both public keys with the expected key. If they agree and the
+adapter accepts certificate-only removal, use `DeleteCertificate` to
+preserve a template, verify the public key again and install the desired
+certificate. Stop on conflicting keys or unreadable evidence. Do not use
+key deletion or a slot reset to recover a certificate.
 
 ### Qualification scope
 

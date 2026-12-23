@@ -66,12 +66,25 @@ func (s slotInspection) planRetiredCertificate(client *piv.Client, der []byte, k
 		return plan, err
 	}
 	plan.writeStandard = !bytes.Equal(s.standard.CertDER, der)
+	cleanMirror := s.mirror.CertState == adapters.SlotStatePresent && !bytes.Equal(s.mirror.CertDER, der)
+	if (plan.writeStandard || cleanMirror) && hasStoredCertificateKey(s.standard) && hasStoredCertificateKey(s.mirror) {
+		// Matching templates may be two views of a single object. If a
+		// write leaves only matching certificates, future changes must be
+		// able to use the label-gated certificate comparison.
+		known, err := hasFusionNFCTokenLabel(client)
+		if err != nil {
+			return plan, adapters.CertificateImportEvidenceError(err)
+		}
+		if !known {
+			return plan, fmt.Errorf("slot %s: unconfirmed shared storage contains matching key templates: %w", slot, adapters.ErrCertificateKeyStorageUnavailable)
+		}
+	}
 	if plan.writeStandard && hasStoredCertificateKey(s.standard) && !hasStoredCertificateKey(s.mirror) {
 		object, err := s.retiredStoredKeyObject(s.standard, s.standardTag, s.standardData)
 		plan.prepareMirror = object
 		return plan, err
 	}
-	if s.mirror.CertState == adapters.SlotStatePresent && !bytes.Equal(s.mirror.CertDER, der) {
+	if cleanMirror {
 		var err error
 		plan.cleanMirror = iso7816.EncodeTLV(0x53, nil)
 		if hasStoredCertificateKey(s.mirror) {

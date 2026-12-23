@@ -436,6 +436,10 @@ func (s slotInspection) hasSharedCertificate(client *piv.Client) (bool, error) {
 	if !sameCertificate && !sameTemplate {
 		return false, nil
 	}
+	return hasFusionNFCTokenLabel(client)
+}
+
+func hasFusionNFCTokenLabel(client *piv.Client) (bool, error) {
 	label, err := readSafeNetTokenLabel(client)
 	if err != nil {
 		status, _ := piv.CommandResponseStatus(err)

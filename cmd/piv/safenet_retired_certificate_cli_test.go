@@ -92,13 +92,30 @@ func TestSafeNetRetiredCertificateCLILifecycle(t *testing.T) {
 	if state := showFusionSlot(t, device, slot); state.FusionContainerState != adapters.SlotStatePresent || state.CertPresent || state.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
 		t.Fatalf("certificate deletion left slot state %+v", state)
 	}
-	cli, stdout, _, _ := fusionImportTestCLI(t, device, "", nil)
-	if err := executeCLI(cli, "key", "public", slot, "--format", "der"); err != nil {
-		t.Fatalf("export preserved public key: %v", err)
-	}
-	publicDER, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil || !bytes.Equal(stdout.Bytes(), publicDER) {
-		t.Fatalf("exported public key differs from the imported key (%v)", err)
+	assertFusionPublicKeyExport(t, device, slot, key.Public())
+}
+
+func TestSafeNetCertificateCLIRefusesUnconfirmedSharedStorage(t *testing.T) {
+	for _, slot := range []string{"82", "9c"} {
+		t.Run(slot, func(t *testing.T) {
+			device := newFusionTestDevice(t, func(image *catalog.ImageSpec) { delete(image.Cells, "label") })
+			key := newFusionImportKey(t, elliptic.P256(), 0)
+			seedFusionCertificateKey(t, device, slot, "p256", key)
+			der := newFusionCertificateDER(t, key, 1)
+			eventsBefore := len(device.Events())
+
+			// The certificate consumes stdin, leaving no management credential.
+			cli, stdout, stderr, card := fusionImportTestCLI(t, device, "", der)
+			err := executeCLI(cli, "cert", "import", slot, "-", "--json", "--trace", "off", "--mgm-stdin")
+			assertFusionImportError(t, err, stdout, 4, "unsupported-capability", adapters.ErrCertificateKeyStorageUnavailable.Error())
+			if stderr.Len() != 0 {
+				t.Fatalf("refused certificate import prompted for input: %q", stderr)
+			}
+			assertFusionImportTransactions(t, card, 2)
+			assertFusionImportCommands(t, device.Events()[eventsBefore:], 0, false)
+			assertFusionCertificateExport(t, device, slot, nil)
+			assertFusionPublicKeyExport(t, device, slot, key.Public())
+		})
 	}
 }
 
@@ -192,6 +209,18 @@ func assertFusionCertificateExport(t *testing.T, device *sim.Device, slot string
 	result := decodeFusionCommand[app.ArtifactResult](t, stdout, "cert-export")
 	if result.Data != base64.StdEncoding.EncodeToString(der) {
 		t.Fatalf("exported certificate in slot %s differs from expected DER", slot)
+	}
+}
+
+func assertFusionPublicKeyExport(t *testing.T, device *sim.Device, slot string, key crypto.PublicKey) {
+	t.Helper()
+	cli, stdout, _, _ := fusionImportTestCLI(t, device, "", nil)
+	if err := executeCLI(cli, "key", "public", slot, "--format", "der"); err != nil {
+		t.Fatalf("export preserved public key: %v", err)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil || !bytes.Equal(stdout.Bytes(), publicDER) {
+		t.Fatalf("exported public key differs from the imported key (%v)", err)
 	}
 }
 
