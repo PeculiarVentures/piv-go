@@ -89,7 +89,7 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 	switch {
 	case inputTag == 0x85:
 		output, err = key.AgreeECDH(input)
-	case isYubiKeyRSA(cmd.P1):
+	case isRSAAlgorithm(cmd.P1):
 		output, err = key.ApplyRSARepresentative(input)
 	default:
 		output, err = key.Sign(input, nil)
@@ -105,7 +105,7 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 	return resp, nil
 }
 
-func isYubiKeyRSA(algorithm byte) bool {
+func isRSAAlgorithm(algorithm byte) bool {
 	switch algorithm {
 	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096:
 		return true

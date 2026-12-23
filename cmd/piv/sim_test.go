@@ -201,6 +201,9 @@ func TestVirtualCardCLI(t *testing.T) {
 	if out, _ := check("", true, append(fusion, "doctor")...); !strings.Contains(out, `"virtual-reader"`) || strings.Contains(out, `"pcsc"`) {
 		t.Fatalf("expected virtual diagnostics: %s", out)
 	}
+	if out, _ := check("", false, append(fusion, "diag", "object", "read", "5FC102")...); !strings.Contains(out, `"not-found"`) {
+		t.Fatalf("expected absent CHUID on a new Fusion image: %s", out)
+	}
 	for _, diagnostic := range [][]string{{"diag", "object", "list"}, {"diag", "object", "read", "0101"}} {
 		out, _ := check("", false, append(fusion, diagnostic...)...)
 		if !strings.Contains(out, "does not model") {

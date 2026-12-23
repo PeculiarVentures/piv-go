@@ -68,6 +68,10 @@ management key if the selected profile requires them, one value per line.
 `--factory` explicitly loads the profile's test factory credentials. Consult
 `piv sim profiles --json` for the inputs supported by each profile.
 
+`fusion-public@1` starts with the synthetic label and serial used for SafeNet
+discovery and with empty certificate and CHUID objects. Use the SDK's
+`catalog.ImageSpec` to start a test with objects or specific retry counts.
+
 A virtual PIV command uses only the selected card, including when opening the
 store fails. Physical reader and adapter defaults, inherited trace settings,
 and credential environment variables are ignored in this mode. Use prompts or

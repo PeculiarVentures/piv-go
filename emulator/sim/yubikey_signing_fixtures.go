@@ -37,7 +37,7 @@ func seedYubiKeySigningFixtures(p profile.Profile, initial *profile.State) error
 			return fmt.Errorf("sim: generate slot %s signing fixture: %w", reference, err)
 		}
 		public := key.Public()
-		template, err := yubiKeyPublicTemplate(algorithm, public)
+		template, err := keyPublicTemplate(algorithm, public)
 		if err != nil {
 			return fmt.Errorf("sim: encode slot %s signing fixture public key: %w", reference, err)
 		}
