@@ -29,9 +29,13 @@ var safeNetMirrorTagsBySlot = map[piv.Slot]uint{
 }
 
 func safeNetAllowsWrongDataAsAbsence(tag uint) bool {
+	return tag == safeNetCHUIDAlias || isPrimaryPublicObjectTag(tag)
+}
+
+func isPrimaryPublicObjectTag(tag uint) bool {
 	switch tag {
 	case piv.ObjectCertPIVAuth, piv.ObjectCertDigitalSig, piv.ObjectCertKeyMgmt, piv.ObjectCertCardAuth,
-		safeNetAuthenticationMirrorTag, safeNetSignatureMirrorTag, safeNetKeyManagementMirrorTag, safeNetCardAuthMirrorTag, safeNetCHUIDAlias:
+		safeNetAuthenticationMirrorTag, safeNetSignatureMirrorTag, safeNetKeyManagementMirrorTag, safeNetCardAuthMirrorTag:
 		return true
 	default:
 		return false

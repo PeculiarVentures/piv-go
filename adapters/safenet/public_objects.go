@@ -1,6 +1,7 @@
 package safenet
 
 import (
+	"bytes"
 	"crypto"
 	"errors"
 	"fmt"
@@ -10,6 +11,42 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
+
+// publicObjectForParsing handles the exact RSA layout written by Fusion's
+// vendor module. Only the nested length is short. Keep the original read
+// for comparisons and pass the corrected copy to the standard parsers.
+func publicObjectForParsing(fusion bool, tag uint, data []byte) []byte {
+	if !fusion || !isPrimaryPublicObjectTag(tag) {
+		return data
+	}
+	var header []byte
+	switch len(data) {
+	case 279:
+		header = []byte{
+			0x53, 0x82, 0x01, 0x13,
+			0x7F, 0x49, 0x82, 0x01, 0x07,
+			0x81, 0x82, 0x01, 0x00,
+		}
+	case 407:
+		header = []byte{
+			0x53, 0x82, 0x01, 0x93,
+			0x7F, 0x49, 0x82, 0x01, 0x87,
+			0x81, 0x82, 0x01, 0x80,
+		}
+	default:
+		return data
+	}
+	// The modulus must use all 2048 or 3072 bits. Its fixed length ends
+	// immediately before the 65537 exponent and the 71/FE trailer.
+	if !bytes.HasPrefix(data, header) || data[len(header)]&0x80 == 0 ||
+		!bytes.HasSuffix(data, []byte{0x82, 0x03, 0x01, 0x00, 0x01, 0x71, 0x01, 0x00, 0xFE, 0x00}) {
+		return data
+	}
+	const templateLengthLowByteOffset = 8
+	corrected := bytes.Clone(data)
+	corrected[templateLengthLowByteOffset] += 2
+	return corrected
+}
 
 func readPublicObject(client *piv.Client, tag uint) ([]byte, error) {
 	data, err := client.GetData(tag)

@@ -125,6 +125,32 @@ counters stayed at 16/16 for the management key and 5/5 for the PIN. This run
 qualifies the tested P-256 certificate workflow. Private-key import and
 storage limits remain separate qualification work.
 
+## RSA public templates written by the vendor module
+
+For slot `9D`, SafeNet's PKCS#11 module wrote RSA-2048 and RSA-3072
+templates to `FFF30B` with the nested `7F49` length two bytes short.
+Reassembling `GET DATA` and `GET RESPONSE` reproduced the written bytes.
+The outer `53` values were 275 and 403 bytes long, respectively.
+Each template held a full-width modulus, exponent 65537 and the trailer
+`71 01 00 FE 00`. [RSA public template evidence](https://github.com/PeculiarVentures/piv-go/issues/67)
+
+With a reader name containing `SafeNet Fusion` or `eToken Fusion`, the adapter
+recognizes this exact layout in the standard and mirror public objects for
+`9A`, `9C`, `9D` and `9E`. SDK callers can pass the reader name with
+`adapters.WithReaderName` when creating a session. The adapter decodes a
+copy with the corrected nested length using the standard parser and retains
+the original bytes for comparisons. It reports a stored public key and an
+absent certificate for this layout. Generic `piv` key reads use strict BER
+and reject the short template. A template moved to the mirror during
+certificate installation uses canonical BER lengths. RSA-3072 is available
+for Fusion certificate matching and key recovery during certificate removal.
+
+Offline replay reproduced both captured RSA mirror responses byte for byte
+and exercised SDK reads and deletion for both sizes using the simulator's
+alias model. The hardware capture covered only the `9D` mirror. Confirm both
+`5FC10B` and `FFF30B` on a disposable Fusion before deleting each RSA key
+size, then confirm the public objects are empty after reconnecting.
+
 ## Reset and credential hardware checks
 
 On 2026-12-14, one SafeNet eToken Fusion PIV completed both the standard
