@@ -12,18 +12,21 @@ import (
 type CommandClass string
 
 const (
-	CommandSelect       CommandClass = "select"
-	CommandGetData      CommandClass = "get-data"
-	CommandPutData      CommandClass = "put-data"
-	CommandPutDataFinal CommandClass = "put-data-final"
-	CommandMetadata     CommandClass = "metadata"
-	CommandVerify       CommandClass = "verify"
-	CommandChangeRef    CommandClass = "change-ref"
-	CommandResetRetry   CommandClass = "reset-retry"
-	CommandGAChallenge  CommandClass = "ga-challenge"
-	CommandGAResponse   CommandClass = "ga-response"
-	CommandGetResponse  CommandClass = "get-response"
-	CommandVendor       CommandClass = "vendor"
+	CommandSelect           CommandClass = "select"
+	CommandGetData          CommandClass = "get-data"
+	CommandPutData          CommandClass = "put-data"
+	CommandPutDataFinal     CommandClass = "put-data-final"
+	CommandMetadata         CommandClass = "metadata"
+	CommandVerify           CommandClass = "verify"
+	CommandChangeRef        CommandClass = "change-ref"
+	CommandResetRetry       CommandClass = "reset-retry"
+	CommandGAChallenge      CommandClass = "ga-challenge"
+	CommandGAResponse       CommandClass = "ga-response"
+	CommandGenerateKey      CommandClass = "generate-key"
+	CommandDeleteKey        CommandClass = "delete-key"
+	CommandSetManagementKey CommandClass = "set-management-key"
+	CommandGetResponse      CommandClass = "get-response"
+	CommandVendor           CommandClass = "vendor"
 )
 
 // FaultPoint controls when a planned fault interrupts an operation.
@@ -65,7 +68,8 @@ func validateFault(f Fault) error {
 		switch f.Class {
 		case CommandSelect, CommandGetData, CommandPutData, CommandPutDataFinal,
 			CommandMetadata, CommandVerify, CommandChangeRef, CommandResetRetry,
-			CommandGAChallenge, CommandGAResponse, CommandGetResponse, CommandVendor:
+			CommandGAChallenge, CommandGAResponse, CommandGenerateKey, CommandDeleteKey,
+			CommandSetManagementKey, CommandGetResponse, CommandVendor:
 			return nil
 		}
 	}

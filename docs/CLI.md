@@ -90,9 +90,19 @@ piv --sim-store "$LAB" --sim-id yk4 pin change
 piv --sim-store "$LAB" --sim-id yk4 pin status
 ```
 
-The profiles cover public objects and credential workflows. Firmware-specific
-details apply to the modeled scenarios. Virtual cards do not provide signing,
-key generation, attestation, or Secure Messaging in this release.
+The YubiKey 5C NFC virtual profiles also cover slot generation and metadata.
+Use the 5.7.3 image to exercise native key deletion. Enter the synthetic
+management key when prompted.
+
+```sh
+piv sim create --store "$LAB" --id yk57 --image yubikey5c-nfc-5-7-3-public@1 --factory
+piv --sim-store "$LAB" --sim-id yk57 key generate 9a --alg ed25519
+piv --sim-store "$LAB" --sim-id yk57 key delete 9a
+```
+
+The simulator saves the public key and slot metadata for a generated key.
+Signing, private key import, attestation, and Secure Messaging remain outside
+the virtual profiles. See [Profile coverage](emulator.md#profile-coverage).
 
 ### Work with a physical card
 

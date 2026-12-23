@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -70,7 +71,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 	case profile.FusionDriver:
 		return dispatchFusion(p, state, session, challenge, serial, cmd)
 	case profile.YubiKeyDriver:
-		return dispatchYubiKey(p, serial, name, cmd)
+		return dispatchYubiKey(p, state, session, challenge, serial, cmd)
 	default:
 		return modelResponse{}, ErrUnmodeled
 	}
@@ -138,6 +139,35 @@ func readPublicData(p profile.Profile, state *profile.State, cmd apdu.Command) (
 	return modelResponse{}, ErrUnmodeled
 }
 
+func writePublicData(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
+	selector, value, ok := parseSelector(cmd.Data, 0x5c)
+	if !ok {
+		return responseStatus(swWrongData), nil
+	}
+	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
+	binding, ok := p.Binding(address)
+	if !ok || binding.Kind != profile.PIV53 || !binding.WriteMGM {
+		return modelResponse{}, ErrUnmodeled
+	}
+	resp := modelResponse{SW: swWrongData, Selector: binding.Address.Selector}
+	if !session.mgm {
+		resp.SW = swSecurityStatus
+		return resp, nil
+	}
+	rule := p.Cells[binding.Cell]
+	if len(value) > rule.MaxSize || !profile.ValidPIV53(value) {
+		return resp, nil
+	}
+	cell := profile.Cell{Present: true, Data: bytes.Clone(value)}
+	if binding.ClearEmpty && bytes.Equal(value, []byte{0x53, 0x00}) {
+		cell = profile.Cell{}
+	}
+	state.Cells = maps.Clone(state.Cells)
+	state.Cells[binding.Cell] = cell
+	resp.SW = swOK
+	return resp, nil
+}
+
 func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSession, cmd apdu.Command, alwaysCounter bool) modelResponse {
 	if cmd.HasLe || len(cmd.Data) != 0 && len(cmd.Data) != 8 {
 		// The profiles assume a malformed presentation with 6700 clears
@@ -157,8 +187,8 @@ func verifyPIN(limits profile.RetryLimits, retry *profile.Retry, session *cardSe
 			return responseStatus(retrySW(retry.Left))
 		}
 	}
-	value, ok := decodeReference(cmd.Data)
-	if !ok {
+	value := trimReferencePadding(cmd.Data)
+	if !profile.ValidReference(value) {
 		return responseStatus(swWrongData)
 	}
 	status := checkReference(limits, retry, value)
@@ -175,7 +205,7 @@ func (s *cardSession) updatePIN(limits profile.RetryLimits, status uint16) {
 }
 
 func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.Command) modelResponse {
-	current, next, status := referencePair(cmd)
+	current, next, status := referencePair(cmd, limits)
 	if status != swOK {
 		return responseStatus(status)
 	}
@@ -187,7 +217,7 @@ func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.
 }
 
 func resetRetry(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) modelResponse {
-	puk, nextPIN, status := referencePair(cmd)
+	puk, nextPIN, status := referencePair(cmd, p.PIN)
 	if status != swOK {
 		return responseStatus(status)
 	}
@@ -203,23 +233,29 @@ func resetRetry(p profile.Profile, state *profile.State, session *cardSession, c
 	return responseStatus(status)
 }
 
-func referencePair(cmd apdu.Command) (current []byte, next []byte, sw uint16) {
+func referencePair(cmd apdu.Command, replacement profile.RetryLimits) (current []byte, next []byte, sw uint16) {
 	if len(cmd.Data) != 16 || cmd.HasLe {
 		return nil, nil, swWrongLength
 	}
-	current, currentOK := decodeReference(cmd.Data[:8])
-	next, nextOK := decodeReference(cmd.Data[8:])
-	if !currentOK || !nextOK {
+	current = trimReferencePadding(cmd.Data[:8])
+	if !profile.ValidReference(current) {
+		return nil, nil, swWrongData
+	}
+	next = trimReferencePadding(cmd.Data[8:])
+	if !replacement.ValidReference(next) {
+		if replacement.ReferenceFormat != "" {
+			return nil, nil, swConditions
+		}
 		return nil, nil, swWrongData
 	}
 	return current, next, swOK
 }
 
-func decodeReference(data []byte) ([]byte, bool) {
+func trimReferencePadding(data []byte) []byte {
 	for len(data) != 0 && data[len(data)-1] == 0xff {
 		data = data[:len(data)-1]
 	}
-	return data, profile.ValidReference(data)
+	return data
 }
 
 func checkReference(limits profile.RetryLimits, retry *profile.Retry, value []byte) uint16 {
@@ -237,7 +273,7 @@ func checkReference(limits profile.RetryLimits, retry *profile.Retry, value []by
 	return retrySW(retry.Left)
 }
 
-func retrySW(left int) uint16 { return 0x63c0 | uint16(left) }
+func retrySW(left int) uint16 { return 0x63c0 | uint16(min(left, 15)) }
 
 func useAttempt(retry *profile.Retry) {
 	retry.Left--

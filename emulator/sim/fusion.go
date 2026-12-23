@@ -1,12 +1,10 @@
 package sim
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/rand"
 	"crypto/subtle"
 	"fmt"
-	"maps"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -29,7 +27,7 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 	case cmd.INS == 0x87 && cmd.P1 == 0x08 && cmd.P2 == 0x9b:
 		return fusionAuthenticate(p, &state.MGM, session, challenge, cmd)
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
-		return fusionPutData(p, state, session, cmd)
+		return writePublicData(p, state, session, cmd)
 	default:
 		return modelResponse{}, ErrUnmodeled
 	}
@@ -124,36 +122,4 @@ func fusionAuthenticate(p profile.Profile, retry *profile.Retry, session *cardSe
 	retry.Left = retry.Max
 	session.mgm = true
 	return responseStatus(swOK), nil
-}
-
-func fusionPutData(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
-	selector, value, ok := parseSelector(cmd.Data, 0x5c)
-	if !ok {
-		return responseStatus(swWrongData), nil
-	}
-	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
-	binding, ok := p.Binding(address)
-	if !ok {
-		return modelResponse{}, ErrUnmodeled
-	}
-	resp := modelResponse{SW: swWrongData, Selector: binding.Address.Selector}
-	if binding.Kind != profile.PIV53 || !binding.WriteMGM {
-		return modelResponse{}, ErrUnmodeled
-	}
-	if !session.mgm {
-		resp.SW = swSecurityStatus
-		return resp, nil
-	}
-	rule := p.Cells[binding.Cell]
-	if len(value) > rule.MaxSize || !profile.ValidPIV53(value) {
-		return resp, nil
-	}
-	cell := profile.Cell{Present: true, Data: bytes.Clone(value)}
-	if binding.ClearEmpty && bytes.Equal(value, []byte{0x53, 0x00}) {
-		cell = profile.Cell{}
-	}
-	state.Cells = maps.Clone(state.Cells)
-	state.Cells[binding.Cell] = cell
-	resp.SW = swOK
-	return resp, nil
 }

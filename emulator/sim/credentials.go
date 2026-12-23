@@ -15,6 +15,11 @@ import (
 // ErrInvalidCredentials means that a test kit does not match the profile.
 var ErrInvalidCredentials = errors.New("sim: incomplete or invalid test credentials")
 
+const (
+	factoryPIN = "123456"
+	factoryPUK = "12345678"
+)
+
 // Credentials holds explicitly supplied synthetic credentials for a test card.
 type Credentials struct {
 	pin string
@@ -50,8 +55,8 @@ func NewTestCredentials(image catalog.ImageSpec) (*Credentials, error) {
 	if p.PUK.Max != 0 {
 		c.puk = randomReference(8)
 	}
-	if p.MGM.Max != 0 {
-		c.mgm = make([]byte, 16)
+	if size := managementCredentialSize(p); size != 0 {
+		c.mgm = make([]byte, size)
 		_, _ = rand.Read(c.mgm)
 	}
 	return c, nil
@@ -64,11 +69,13 @@ func FactoryCredentials(image catalog.ImageSpec) (*Credentials, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Credentials{pin: "123456"}
+	c := &Credentials{pin: factoryPIN}
 	if p.PUK.Max != 0 {
-		c.puk = "12345678"
+		c.puk = factoryPUK
 	}
-	if p.MGM.Max != 0 {
+	if p.YubiKeyManagementAlgorithm != 0 {
+		c.mgm = []byte(yubiKeyFactoryManagementKey)
+	} else if p.MGM.Max != 0 {
 		c.mgm = []byte{1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8}
 	}
 	return c, nil
@@ -81,21 +88,31 @@ func randomReference(width int) string {
 }
 
 func fillCredentials(p profile.Profile, s *profile.State, c *Credentials) error {
-	if c == nil || !profile.ValidReference([]byte(c.pin)) {
+	if c == nil || !p.PIN.ValidReference([]byte(c.pin)) {
 		return ErrInvalidCredentials
 	}
-	if p.PUK.Max == 0 && c.puk != "" || p.PUK.Max != 0 && !profile.ValidReference([]byte(c.puk)) {
+	if p.PUK.Max == 0 && c.puk != "" || p.PUK.Max != 0 && !p.PUK.ValidReference([]byte(c.puk)) {
 		return ErrInvalidCredentials
 	}
-	if p.MGM.Max == 0 && len(c.mgm) != 0 || p.MGM.Max != 0 && len(c.mgm) != 16 {
+	if len(c.mgm) != managementCredentialSize(p) {
 		return ErrInvalidCredentials
 	}
 	s.PIN.Value = []byte(c.pin)
 	if p.PUK.Max != 0 {
 		s.PUK.Value = []byte(c.puk)
 	}
-	if p.MGM.Max != 0 {
+	if p.YubiKeyManagementAlgorithm != 0 {
+		s.ManagementAlgorithm = p.YubiKeyManagementAlgorithm
+		s.ManagementKey = slices.Clone(c.mgm)
+	} else if p.MGM.Max != 0 {
 		s.MGM.Value = slices.Clone(c.mgm)
 	}
 	return nil
+}
+
+func managementCredentialSize(p profile.Profile) int {
+	if p.MGM.Max != 0 {
+		return 16
+	}
+	return profile.ManagementKeySize(p.YubiKeyManagementAlgorithm)
 }

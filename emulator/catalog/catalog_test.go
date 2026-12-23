@@ -2,12 +2,54 @@ package catalog_test
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
+
+func TestYubiKey5Catalog(t *testing.T) {
+	cat := catalog.Builtin()
+	for _, tt := range []struct {
+		name    string
+		version catalog.Version
+	}{
+		{"yubikey5c-nfc-5-4-3", catalog.Version{5, 4, 3}},
+		{"yubikey5c-nfc-5-7-3", catalog.Version{5, 7, 3}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			image, err := cat.Image(tt.name + "-public@1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if image.ProfileID != tt.name+"@1" || len(image.Cells) != 2 ||
+				image.Cells["chuid"].ArtifactID != "chuid-synthetic@1" ||
+				image.Cells["slot9c-cert"].ArtifactID != "certificate-synthetic@1" {
+				t.Fatalf("unexpected image %v", image)
+			}
+			p, ok := cat.Profile(image.ProfileID)
+			if !ok || p.Firmware == nil || *p.Firmware != tt.version || p.PIVVersion == nil || *p.PIVVersion != tt.version {
+				t.Fatalf("unexpected profile versions for %s", image.ProfileID)
+			}
+			if p.ManagementKeyBytes != 24 || p.MGM != (catalog.RetryInfo{}) || p.PIN.Default != 3 || p.PUK.Default != 3 {
+				t.Fatalf("unexpected credential configuration for %s", image.ProfileID)
+			}
+			for slot := 0x82; slot <= 0x95; slot++ {
+				cert := p.Cells[fmt.Sprintf("slot%02x-cert", slot)]
+				key := p.Cells[fmt.Sprintf("slot%02x-key", slot)]
+				if cert.Format != catalog.FormatPIV53 || !cert.AcceptsCertificateDER || key.Format != catalog.FormatPIV53 || key.AcceptsCertificateDER {
+					t.Fatalf("unexpected retired slot %02X bindings", slot)
+				}
+			}
+			image.Retries.MGM = &catalog.RetryInit{Max: 1, Left: 1}
+			if err := cat.Validate(image); err == nil || !strings.Contains(err.Error(), "Retries.MGM") {
+				t.Fatalf("native management retry override was accepted: %v", err)
+			}
+		})
+	}
+}
 
 func TestValidateRejectsOversizedEncodedImage(t *testing.T) {
 	cat := catalog.Builtin()

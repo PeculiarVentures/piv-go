@@ -59,18 +59,20 @@ type RetryInfo struct {
 
 // ProfileInfo describes a built-in model and its image configuration.
 type ProfileInfo struct {
-	ID                 string
-	Driver             string
-	ReaderName         string
-	AdapterKey         string
-	ATR                []byte
-	Firmware           *Version
-	PIVVersion         *Version
-	Cells              map[string]CellInfo
-	PIN                RetryInfo
-	PUK                RetryInfo
-	MGM                RetryInfo
-	HasPUK             bool
+	ID         string
+	Driver     string
+	ReaderName string
+	AdapterKey string
+	ATR        []byte
+	Firmware   *Version
+	PIVVersion *Version
+	Cells      map[string]CellInfo
+	PIN        RetryInfo
+	PUK        RetryInfo
+	MGM        RetryInfo
+	HasPUK     bool
+	// ManagementKeyBytes is the credential length for a newly created card.
+	// A card can support management authentication without a retry counter.
 	ManagementKeyBytes int
 	Source             Source
 }
@@ -118,6 +120,8 @@ func (*Catalog) Profile(id string) (ProfileInfo, bool) {
 	}
 	if p.MGM.Max != 0 {
 		info.ManagementKeyBytes = 16
+	} else {
+		info.ManagementKeyBytes = profile.ManagementKeySize(p.YubiKeyManagementAlgorithm)
 	}
 	for name, rule := range p.Cells {
 		info.Cells[name] = CellInfo{rule.Format, rule.WrapDER, rule.MaxSize}
