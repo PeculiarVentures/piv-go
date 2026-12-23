@@ -130,15 +130,51 @@ Before continuing, confirm all of the following.
 
 The `-buildvcs=true` Go option records the checkout revision in the manifest.
 Each physical write command requires the exact reader, the expected serial,
-an explicit slot list and `--allow-write`. Enter the MGM as 32 hexadecimal
-digits and the PIN only at the hidden terminal prompts. Do not pass secrets
-as command arguments or redirect a transcript to the report directory.
+an explicit slot list and `--allow-write`.
+
+### Choose how to supply the MGM and PIN
+
+Physical stages S1–S7 accept `--mgm` (the current AES-128 key as 32 hex
+digits without separators) and `--pin` (1–8 UTF-8 bytes). Quote the PIN to
+preserve leading zeros. The checker prompts privately for each omitted
+value. Passing both runs without a terminal. Empty or repeated values are
+rejected. Omit both flags for S0, reader listing and simulator runs.
+
+**Use arguments only with disposable test credentials.** Values can appear
+in process listings, shell history and script logs. Disable shell tracing
+and keep command transcripts out of the results. The checker excludes the
+credentials from its reports. Never provide a PUK.
+
+For repeated runs, set `mgm` and `pin` once in your script or read them
+locally in Bash or Zsh after reviewing S0.
+
+```sh
+set +x
+printf 'Current MGM (32 hex digits): '
+IFS= read -rs mgm
+printf '\nCurrent PIN: '
+IFS= read -rs pin
+printf '\n'
+```
+
+The following commands reuse these values. To use hidden prompts instead,
+remove the `--mgm="$mgm" --pin="$pin"` line. To prompt only for the PIN,
+keep just `--mgm="$mgm"`. Run each stage once and review its results before
+continuing. Clear the variables with `unset mgm pin` when finished.
 
 ### S1 · Import in 9D
 
 ```sh
 go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --mgm="$mgm" --pin="$pin" \
   --allow-write --stage S1 --slots 9D --out "$work/card-S1"
+```
+
+PowerShell equivalent, with `$mgm` and `$pin` set to the current test card
+values as strings. Choose one of the two S1 commands.
+
+```powershell
+go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" --mgm="$mgm" --pin="$pin" --allow-write --stage S1 --slots 9D --out "$work/card-S1"
 ```
 
 The checker compares the imported P-256 public key after reconnecting,
@@ -150,6 +186,7 @@ Stop here for the smallest write test.
 
 ```sh
 go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --mgm="$mgm" --pin="$pin" \
   --allow-write --stage S2 --slots 83 --out "$work/card-S2"
 ```
 
@@ -166,6 +203,7 @@ authentications and leaves the certificate checks unmeasured.
 
 ```sh
 go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --mgm="$mgm" --pin="$pin" \
   --allow-write --stage S3 --slots 9C --out "$work/card-S3"
 ```
 
@@ -198,6 +236,8 @@ The partition is fixed even if you skipped an earlier stage. Together these
 cover 96 import pairs and 16 generation pairs. Generation includes legacy
 RSA-1024 only for compatibility testing. Skip it if local policy excludes it.
 
+The S4–S7 examples use hidden prompts. You can add the same
+`--mgm="$mgm" --pin="$pin"` arguments as above.
 For an additional physical check, select just the requested stage, slots and
 algorithm. Confirm that each slot is empty before proceeding. The first
 example runs all three S4 cases. The second selects two S5 slots. The

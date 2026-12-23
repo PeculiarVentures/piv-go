@@ -23,15 +23,21 @@ The default is S0, read-only inventory of a fresh fusion-public@1 simulator.
   --reader EXACT_NAME   Use this physical PC/SC reader exclusively when connected.
   --serial HEX          Require this exact card serial. Required for physical writes.
   --allow-write         Authorize a physical S1–S7 run on a disposable test card.
+  --mgm HEX             Current AES-128 management key (32 hex digits).
+  --pin PIN             Current PIN (1–8 UTF-8 bytes). Preserve leading zeros.
   --slots HEX[,HEX...]  Restrict to listed slots. Required for physical writes.
   --alg NAME            Restrict to p256, p384, rsa1024, rsa2048, or rsa3072.
   --skip-certificates   Omit the S2 certificate operations.
   --list-readers        Print exact physical reader names locally, then exit.
+
+Physical S1–S7 prompts privately for each omitted credential. Command-line
+values may appear in process listings, shell history and script logs.
 `
 
 type options struct {
 	stage, out, reader, algorithm string
 	serial                        []byte
+	cred                          credentials
 	slots                         map[piv.Slot]bool
 	skipCertificates, listReaders bool
 }
@@ -40,6 +46,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	opts, err := parseOptions(args)
+	defer clear(opts.cred.MGM)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -85,6 +92,7 @@ func parseOptions(args []string) (options, error) {
 	var opts options
 	var serial, slots string
 	var allowWrite bool
+	var credentialErr error
 	flags := flag.NewFlagSet("fusion-check", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&opts.stage, "stage", "S0", "")
@@ -94,9 +102,36 @@ func parseOptions(args []string) (options, error) {
 	flags.StringVar(&slots, "slots", "", "")
 	flags.StringVar(&opts.algorithm, "alg", "", "")
 	flags.BoolVar(&allowWrite, "allow-write", false, "")
+	flags.Func("mgm", "", func(value string) error {
+		if opts.cred.MGM != nil {
+			credentialErr = errors.New("Provide --mgm only once.")
+		} else {
+			opts.cred.MGM, credentialErr = decodeMGM([]byte(value))
+		}
+		return credentialErr
+	})
+	flags.Func("pin", "", func(value string) error {
+		// A missing PIN must not send the next flag (e.g. --help) to the card.
+		// A literal leading dash is unambiguous with --pin=VALUE.
+		token := args[len(args)-len(flags.Args())-1]
+		if opts.cred.PIN != "" {
+			credentialErr = errors.New("Provide --pin only once.")
+		} else if strings.HasPrefix(value, "-") && token == value {
+			credentialErr = errors.New("Provide a PIN after --pin. Use --pin=VALUE for a leading dash.")
+		} else if !validPIN(value) {
+			credentialErr = errInvalidPIN
+		} else {
+			opts.cred.PIN = value
+		}
+		return credentialErr
+	})
 	flags.BoolVar(&opts.skipCertificates, "skip-certificates", false, "")
 	flags.BoolVar(&opts.listReaders, "list-readers", false, "")
 	if err := flags.Parse(args); err != nil {
+		// The flag package includes the rejected value in its own error.
+		if credentialErr != nil {
+			return opts, credentialErr
+		}
 		if errors.Is(err, flag.ErrHelp) {
 			return opts, flag.ErrHelp
 		}
@@ -155,6 +190,9 @@ func parseOptions(args []string) (options, error) {
 	if allowWrite && (opts.reader == "" || opts.stage == "S0") {
 		return opts, errors.New("Use --allow-write with a physical reader and stage S1–S7.")
 	}
+	if (set["mgm"] || set["pin"]) && !allowWrite {
+		return opts, errors.New("Use --mgm and --pin only for physical S1–S7 with --allow-write.")
+	}
 	if opts.reader != "" && opts.stage != "S0" && (!allowWrite || len(opts.serial) == 0 || len(opts.slots) == 0) {
 		return opts, errors.New("Physical S1–S7 requires --allow-write, --serial, and an explicit --slots list.")
 	}
@@ -187,7 +225,7 @@ func (opts options) selectedPlan() []matrixRow {
 type physicalEnvironment struct {
 	open            func(string) (*backend, error)
 	configDir       func() (string, error)
-	readCredentials func(io.Writer) (credentials, error)
+	readCredentials func(io.Writer, credentials) (credentials, error)
 	syncDir         func(string) error
 }
 
@@ -224,7 +262,7 @@ func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Wr
 			if err != nil {
 				printMarkerFailure(stderr, path, err)
 				failure = "STOP_MARKER"
-			} else if cfg.Cred, err = physical.readCredentials(stderr); err != nil {
+			} else if cfg.Cred, err = physical.readCredentials(stderr, opts.cred); err != nil {
 				fmt.Fprintln(stderr, err)
 				failure = "CREDENTIAL_INPUT"
 				if errors.Is(err, errCredentialInterrupted) {

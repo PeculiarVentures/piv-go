@@ -25,6 +25,8 @@ var (
 	errPreviouslyStopped     = errors.New("physical run is active or stopped")
 	errCredentialInterrupted = errors.New("Physical credential entry interrupted.")
 	errCredentialTerminal    = errors.New("Physical write stages require an interactive terminal for hidden credential entry.")
+	errInvalidMGM            = errors.New("Enter the current AES-128 management key as 32 hexadecimal digits.")
+	errInvalidPIN            = errors.New("Enter the current card PIN as one to eight UTF-8 bytes without control characters.")
 )
 
 func stopMarkerPath(configDir string, serial []byte) string {
@@ -155,7 +157,34 @@ func syncDirectory(path string) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-func readPhysicalCredentials(prompt io.Writer) (cred credentials, err error) {
+func decodeMGM(encoded []byte) ([]byte, error) {
+	if len(encoded) != 32 {
+		return nil, errInvalidMGM
+	}
+	mgm := make([]byte, 16)
+	if _, err := hex.Decode(mgm, encoded); err != nil {
+		clear(mgm)
+		return nil, errInvalidMGM
+	}
+	return mgm, nil
+}
+
+func validPIN(pin string) bool {
+	if len(pin) < 1 || len(pin) > 8 || !utf8.ValidString(pin) {
+		return false
+	}
+	for _, r := range pin {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func readPhysicalCredentials(prompt io.Writer, supplied credentials) (cred credentials, err error) {
+	if supplied.MGM != nil && supplied.PIN != "" {
+		return supplied, nil
+	}
 	name := "/dev/tty"
 	if runtime.GOOS == "windows" {
 		name = "CONIN$"
@@ -197,31 +226,38 @@ func readPhysicalCredentials(prompt io.Writer) (cred credentials, err error) {
 		fmt.Fprint(prompt, "\r\n")
 		return secret, err
 	}
-	encoded, err := read("Current AES-128 management key (32 hex digits) > ", 32)
-	defer clear(encoded)
-	if errors.Is(err, errCredentialInterrupted) {
-		return cred, err
+	return completeCredentials(supplied, read)
+}
+
+func completeCredentials(cred credentials, read func(string, int) ([]byte, error)) (credentials, error) {
+	if cred.MGM == nil {
+		encoded, err := read("Current AES-128 management key (32 hex digits) > ", 32)
+		defer clear(encoded)
+		if errors.Is(err, errCredentialInterrupted) {
+			return credentials{}, err
+		}
+		if err != nil {
+			return credentials{}, errInvalidMGM
+		}
+		cred.MGM, err = decodeMGM(encoded)
+		if err != nil {
+			return credentials{}, err
+		}
 	}
-	if err != nil || len(encoded) != 32 {
-		return cred, errors.New("Enter the current AES-128 management key as 32 hexadecimal digits.")
+	if cred.PIN == "" {
+		pin, err := read("Current card PIN > ", 8)
+		defer clear(pin)
+		if errors.Is(err, errCredentialInterrupted) {
+			clear(cred.MGM)
+			return credentials{}, err
+		}
+		if err != nil || !validPIN(string(pin)) {
+			clear(cred.MGM)
+			return credentials{}, errInvalidPIN
+		}
+		cred.PIN = string(pin)
 	}
-	mgm := make([]byte, 16)
-	if _, err := hex.Decode(mgm, encoded); err != nil {
-		clear(mgm)
-		return cred, errors.New("Enter the current AES-128 management key as 32 hexadecimal digits.")
-	}
-	clear(encoded)
-	pin, err := read("Current card PIN > ", 8)
-	defer clear(pin)
-	if errors.Is(err, errCredentialInterrupted) {
-		clear(mgm)
-		return cred, err
-	}
-	if err != nil || len(pin) < 1 || !utf8.Valid(pin) {
-		clear(mgm)
-		return cred, errors.New("Enter the current card PIN as a value from one to eight bytes.")
-	}
-	return credentials{MGM: mgm, PIN: string(pin)}, nil
+	return cred, nil
 }
 
 func readSecretLine(ctx context.Context, readByte func(context.Context) (byte, error), limit int, afterCR *bool) ([]byte, error) {

@@ -203,7 +203,7 @@ func TestSimulatedPhysicalStopMarker(t *testing.T) {
 						return nil
 					}}, nil
 				},
-				readCredentials: func(io.Writer) (credentials, error) {
+				readCredentials: func(io.Writer, credentials) (credentials, error) {
 					prompts++
 					if err := checkStopMarker(path); err != nil {
 						t.Fatalf("marker created before prompt: %v", err)
@@ -283,6 +283,87 @@ func TestHiddenInputEditingAndInterrupt(t *testing.T) {
 		read := func(context.Context) (byte, error) { return input.ReadByte() }
 		if _, err := readSecretLine(t.Context(), read, 8, &afterCR); err == nil {
 			t.Fatal("invalid terminal input was accepted")
+		}
+	}
+}
+
+func TestPhysicalCredentialArguments(t *testing.T) {
+	const mgm = "0123456789aBcDEF0123456789aBcDEF"
+	const pin = "001204"
+	base := []string{"--reader", "Fusion", "--serial", "AB12", "--allow-write", "--stage", "S1", "--slots", "9D", "--out", "unused"}
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		prompts string
+	}{
+		{"both", []string{"--mgm", mgm, "--pin=" + pin}, ""},
+		{"only MGM", []string{"--mgm=" + mgm}, "PIN"},
+		{"only PIN", []string{"--pin", pin}, "MGM"},
+		{"neither", nil, "MGMPIN"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts, err := parseOptions(append(base, tt.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var prompted string
+			cred, err := completeCredentials(opts.cred, func(_ string, limit int) ([]byte, error) {
+				if limit == 32 {
+					prompted += "MGM"
+					return []byte(mgm), nil
+				}
+				prompted += "PIN"
+				return []byte(pin), nil
+			})
+			if err != nil || prompted != tt.prompts || cred.PIN != pin || !strings.EqualFold(fmt.Sprintf("%x", cred.MGM), mgm) {
+				t.Fatalf("unexpected credentials or prompts %q, error %v", prompted, err)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"--mgm="}, {"--pin="}, {"--mgm", "sentinel"}, {"--mgm", strings.Repeat("z", 32)},
+		{"--pin", "sentinel1"}, {"--pin", "bad\nPIN"}, {"--pin", "--help"},
+		{"--mgm", mgm, "--mgm", mgm}, {"--pin", pin, "--pin", "sentinel"},
+		{"--pin", pin, "--mgm", mgm, "--puk", "sentinel"},
+	} {
+		opts, err := parseOptions(append(base, args...))
+		clear(opts.cred.MGM)
+		if err == nil || strings.Contains(err.Error(), "sentinel") || strings.Contains(err.Error(), mgm) || strings.Contains(err.Error(), pin) {
+			t.Fatal("invalid credential flags accepted or echoed")
+		}
+	}
+}
+
+func TestPhysicalCredentialFlagsWithoutTerminal(t *testing.T) {
+	device, cfg := lifecycleFixture(t)
+	out := filepath.Join(t.TempDir(), "results")
+	mgm := fmt.Sprintf("%X", cfg.Cred.MGM)
+	opts, err := parseOptions([]string{
+		"--stage", "S1", "--out", out, "--reader", cfg.Reader, "--serial", fmt.Sprintf("%X", fmt.Appendf(nil, "%08X", device.Info().Serial)),
+		"--allow-write", "--slots", "9D", "--mgm", mgm, "--pin", cfg.Cred.PIN,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := newReport(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := t.TempDir()
+	env := physicalEnvironment{
+		configDir: func() (string, error) { return config, nil },
+		open: func(string) (*backend, error) {
+			return &backend{reader: cfg.Reader, info: backendInfo{Name: "pcsc"}, open: cfg.Open, close: func() error { return nil }}, nil
+		},
+		readCredentials: readPhysicalCredentials, syncDir: syncDirectory,
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runSelected(opts, opts.selectedPlan(), r, &stdout, &stderr, env); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("unattended S1 failed or prompted, exit %d", code)
+	}
+	for _, data := range [][]byte{stdout.Bytes(), readReport(t, out, "manifest.json"), readReport(t, out, "events.jsonl"), readReport(t, out, "matrix.csv"), readReport(t, out, "summary.md")} {
+		if bytes.Contains(data, []byte(cfg.Cred.PIN)) || bytes.Contains(bytes.ToUpper(data), []byte(mgm)) {
+			t.Fatal("a command-line credential appeared in the results")
 		}
 	}
 }
