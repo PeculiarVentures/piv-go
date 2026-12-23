@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -177,7 +178,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 				card.SetSuccessResponse(0xF6, nil)
 				response, err = service.KeyDelete(ctx, DeleteRequest{Global: options, Slot: piv.SlotSignature, Yes: true}, credential)
 			case "setup-reset-slot":
-				stubSafeNetResetSlotPreflight(t, card.Card)
+				stubSafeNetResetSlot(t, card)
 				response, err = service.SetupResetSlot(ctx, SetupResetSlotRequest{Global: options, Slot: piv.SlotSignature, Yes: true, ManagementKey: credential})
 				if countINS(card.TransmittedCommands, 0x87) != 2 || countINS(card.TransmittedCommands, 0xDB) != 3 {
 					t.Fatal("SafeNet reset must use one management authentication exchange and finish all three writes")
@@ -204,7 +205,7 @@ func TestSlotMutationReportsConfirmedWriteWhenFinalTransactionEndFails(t *testin
 
 func TestSetupResetSlotReturnsPartialMutationWithoutClaimingSuccess(t *testing.T) {
 	card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
-	stubSafeNetResetSlotPreflight(t, card.Card)
+	stubSafeNetResetSlot(t, card)
 	enqueueManagementAuthPair(card.Card, 1)
 	card.EnqueueResponse(0xDB, nil, iso7816.SwSuccess)
 	card.EnqueueResponse(0xDB, nil, iso7816.SwSecurityNotSatisfied)
@@ -226,12 +227,30 @@ func TestSetupResetSlotReturnsPartialMutationWithoutClaimingSuccess(t *testing.T
 	card.requireClosed(t, 1)
 }
 
-func stubSafeNetResetSlotPreflight(t *testing.T, card *emulator.Card) {
+func stubSafeNetResetSlot(t *testing.T, card *certificateTransactionCard) {
+	t.Helper()
+	card.directAPDUs = true
 	card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0xDF, 0x30}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
 		return emulator.BuildSuccessResponse(nil), nil
 	})
-	stubCertificateObjects(card, map[uint][]byte{
+	card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0x3F, 0xFF, 0x05, 0x4D, 0x03, 0xFF, 0x90, 0x0C}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+		metadata := iso7816.EncodeTLV(0xE2, []byte{0x83, 1, byte(piv.SlotSignature), 0x8A, 1, 3})
+		metadata = append(metadata, 0x80, 1, 0xFF, 0x9D, 1, 0)
+		return emulator.BuildSuccessResponse(metadata), nil
+	})
+	objects := map[uint][]byte{
 		0xFFF30A: certificateTestObject(mustTestCertificate(t)),
+	}
+	stubCertificateObjects(card.Card, objects)
+	card.RegisterINSHandler(0xDB, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+		command, err := iso7816.ParseCommand(raw)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.HasPrefix(command.Data, certificateObjectQuery(0xFFF30A)) {
+			delete(objects, 0xFFF30A)
+		}
+		return nil, emulator.ErrUnhandled
 	})
 }
 

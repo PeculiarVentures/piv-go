@@ -198,13 +198,14 @@ func TestFusionManagedImportChecksPreflightAndReadback(t *testing.T) {
 type fusionContinuedAbsence struct {
 	*fusionImportRecorder
 	tag              uint
+	status           uint16
 	waiting, handled bool
 }
 
 func (c *fusionContinuedAbsence) Transmit(frame []byte) ([]byte, error) {
 	if c.waiting && len(frame) >= 2 && frame[1] == 0xc0 {
 		c.waiting, c.handled = false, true
-		return []byte{0x6a, 0x80}, nil
+		return []byte{byte(c.status >> 8), byte(c.status)}, nil
 	}
 	response, err := c.fusionImportRecorder.Transmit(frame)
 	probe := append(append([]byte{0, 0xcb, 0x3f, 0xff, 5}, fusionImportSelector(c.tag)...), 0)
@@ -232,7 +233,7 @@ func TestFusionManagedImportRequiresDirectAbsenceStatus(t *testing.T) {
 			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-managed-import-absence")
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
-			transport := &fusionContinuedAbsence{fusionImportRecorder: recorder, tag: tc.tag}
+			transport := &fusionContinuedAbsence{fusionImportRecorder: recorder, tag: tc.tag, status: iso7816.SwWrongData}
 			session, trace := fusionManagedImportSession(device, transport, kit)
 			before := device.Info().Revision
 			err := safenet.NewAdapter().ImportKey(session, fusionImportSlot, fixture.algorithm, fixture.private, 0, 0)

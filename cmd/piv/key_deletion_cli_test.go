@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
-	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	"github.com/PeculiarVentures/piv-go/emulator"
+	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -18,9 +18,6 @@ import (
 )
 
 func TestSafeNetDeletionCLIReportsVendorReset(t *testing.T) {
-	const reader = "SafeNet eToken Fusion"
-	const env = "PIV_TEST_CLI_SLOT_DELETION_MGM"
-	t.Setenv(env, "01020304050607080102030405060708")
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -32,12 +29,12 @@ func TestSafeNetDeletionCLIReportsVendorReset(t *testing.T) {
 		{"reset apply", []string{"setup", "reset-slot", "9c", "--yes"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			card := safenet.NewDeleteKeyEmulatorCard()
-			targets := app.NewTargetResolver(fakeCardContextFactory{
-				builders: map[string]func() piv.Card{reader: func() piv.Card { return card }},
-			}, nil, bytes.NewReader(nil), io.Discard)
-			cli, stdout, stderr := newTestCLI(t, targets, bytes.NewReader(nil))
-			args := append(tc.args, "--reader", reader, "--non-interactive", "--mgm-env", env)
+			device := newFusionTestDevice(t, func(image *catalog.ImageSpec) {
+				image.Cells["slot9c-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
+				image.FusionGeneration = map[uint]catalog.FusionGenerationState{0xff900c: {PrivatePresent: true, PublicPresent: true}}
+			})
+			cli, stdout, stderr, _ := fusionImportTestCLI(t, device, "", nil)
+			args := append(tc.args, "--non-interactive", "--mgm-env", fusionImportMGMEnv)
 			if err := executeCLI(cli, args...); err != nil {
 				t.Fatalf("deletion CLI: %v, stdout = %q, stderr = %q", err, stdout, stderr)
 			}

@@ -21,6 +21,8 @@ func TestFusionRetiredSlotPublicObjects(t *testing.T) {
 	stored := retiredSlotPublicReply(t, key)
 	conflict := retiredSlotPublicReply(t, other)
 	absent := publicObjectReply{sw: iso7816.SwWrongData}
+	missingFile := publicObjectReply{sw: iso7816.SwFileNotFound}
+	missingReference := publicObjectReply{sw: iso7816.SwReferencedDataNotFound}
 	failedRead := errors.New("retired public object read failed")
 	for _, test := range []struct {
 		name             string
@@ -31,12 +33,15 @@ func TestFusionRetiredSlotPublicObjects(t *testing.T) {
 	}{
 		{name: "standard only", standard: stored, mirror: absent, wantKey: true},
 		{name: "mirror only", standard: absent, mirror: stored, wantKey: true},
+		{name: "mirror only after direct file not found", standard: missingFile, mirror: stored, wantKey: true},
 		{name: "both copies", standard: stored, mirror: stored, wantKey: true},
 		{name: "no copies", standard: absent, mirror: absent},
 		{name: "conflicting keys", standard: stored, mirror: conflict, wantError: piv.ErrPublicKeyConflict},
 		{name: "malformed standard", standard: publicObjectReply{data: []byte{0x53, 0x02, 0x7F}, sw: iso7816.SwSuccess}, mirror: stored, wantError: piv.ErrMalformedPublicObject},
 		{name: "unreadable mirror", standard: stored, mirror: publicObjectReply{err: failedRead}, wantError: failedRead},
 		{name: "continued wrong data", standard: publicObjectReply{sw: 0x6101}, mirror: stored, continued: &absent, wantError: iso7816.StatusError(iso7816.SwWrongData)},
+		{name: "continued file not found", standard: publicObjectReply{sw: 0x6101}, mirror: stored, continued: &missingFile, wantError: iso7816.StatusError(iso7816.SwFileNotFound)},
+		{name: "continued reference not found", standard: publicObjectReply{sw: 0x6101}, mirror: stored, continued: &missingReference, wantError: iso7816.StatusError(iso7816.SwReferencedDataNotFound)},
 		{name: "wrong data from transport", standard: stored, mirror: publicObjectReply{err: iso7816.StatusError(iso7816.SwWrongData)}, wantError: iso7816.StatusError(iso7816.SwWrongData)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -56,7 +61,7 @@ func TestFusionRetiredSlotPublicObjects(t *testing.T) {
 			}
 			public, err := adapter.ReadPublicKey(session, slot)
 			if test.wantError != nil {
-				if !errors.Is(err, test.wantError) || !errors.Is(description.PublicKeyError, test.wantError) ||
+				if !errors.Is(err, test.wantError) || errors.Is(err, piv.ErrPublicKeyNotFound) || !errors.Is(description.PublicKeyError, test.wantError) ||
 					description.PublicKey != nil || description.KeyState != adapters.SlotStateError || public != nil {
 					t.Fatalf("unreliable retired slot evidence: public key error %v, description error %v", err, description.PublicKeyError)
 				}
@@ -71,6 +76,31 @@ func TestFusionRetiredSlotPublicObjects(t *testing.T) {
 				}
 			} else if !errors.Is(err, piv.ErrPublicKeyNotFound) || public != nil {
 				t.Fatalf("missing retired public key returned %v", err)
+			}
+		})
+	}
+}
+
+func TestStrictFusionPublicInspectionPreservesLegacyRSAObjectScope(t *testing.T) {
+	legacy := newFusionRSATestObject(t, 2048)
+	for _, slot := range []piv.Slot{piv.SlotKeyManagement, 0x83} {
+		t.Run(slot.String(), func(t *testing.T) {
+			target, err := fusionSlotForSlot(slot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := emulator.NewCard()
+			card.SetSuccessResponse(0xCB, legacy.short)
+			raw, description, err := target.inspectPublicObject(piv.NewClient(card), target.mirrorTag, "inspect Fusion mirror")
+			if err != nil || !bytes.Equal(raw, legacy.short) {
+				t.Fatalf("strict inspection changed the raw object: %v", err)
+			}
+			if piv.IsRetiredSlot(slot) {
+				if description.PublicKey != nil || !errors.Is(description.PublicKeyError, piv.ErrMalformedPublicObject) {
+					t.Fatal("retired inspection accepted primary short RSA layout")
+				}
+			} else if description.PublicKeyError != nil || !piv.PublicKeysEqual(description.PublicKey, legacy.public) {
+				t.Fatalf("strict primary inspection rejected legacy RSA object: %v", description.PublicKeyError)
 			}
 		})
 	}

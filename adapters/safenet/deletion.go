@@ -65,7 +65,11 @@ func (a *Adapter) ResetSlotWithResult(session *adapters.Session, slot piv.Slot) 
 }
 
 func (a *Adapter) applyKeyDeletion(session *adapters.Session, slot piv.Slot, id, label string, plan *adapters.KeyDeletionPlan) (_ adapters.KeyDeletionResult, err error) {
-	tracker := operation.New(id)
+	newTracker := operation.New
+	if session != nil && isFusionReader(session.ReaderName) {
+		newTracker = operation.NewSensitive
+	}
+	tracker := newTracker(id)
 	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	if plan != nil {
 		if plan.Slot != slot {
@@ -82,7 +86,15 @@ func (a *Adapter) applyKeyDeletion(session *adapters.Session, slot piv.Slot, id,
 func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, label string, tracker *operation.Tracker) (adapters.KeyDeletionPlan, adapters.KeyDeletionResult, error) {
 	var plan adapters.KeyDeletionPlan
 	var result adapters.KeyDeletionResult
-	generationTag, err := generationObjectTag(slot)
+	if err := requireSessionClient(session); err != nil {
+		return plan, result, err
+	}
+	fusion := isFusionReader(session.ReaderName)
+	retired := piv.IsRetiredSlot(slot)
+	if retired && !fusion {
+		return plan, result, fmt.Errorf("SafeNet retired slot %s requires a Fusion reader: %w", slot, piv.ErrUnsupportedSlot)
+	}
+	target, err := fusionSlotForSlot(slot)
 	if err != nil {
 		return plan, result, err
 	}
@@ -90,20 +102,45 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, la
 		tracker.SetStage("transaction")
 	}
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
+		if retired {
+			if err := selectAdminApplet(scoped.Client); err != nil {
+				return err
+			}
+			if err := checkFusionAdminVersion(scoped.Client); err != nil {
+				if errors.Is(err, errFusionAdminVersionUnsupported) {
+					return fmt.Errorf("%w: %w", err, adapters.ErrUnsupportedToken)
+				}
+				return err
+			}
+			metadata, err := readFusionSlotMetadata(scoped.Client, target, "inspect deletion metadata", operation.Read)
+			if err != nil {
+				return err
+			}
+			if metadata != target.emptyMetadata() && !metadata.installed() {
+				return fmt.Errorf("SafeNet metadata does not establish the status of slot %s", slot)
+			}
+		}
 		if tracker != nil {
 			tracker.SetStage("inspect slot")
 		}
-		inspection, err := a.inspectSlot(scoped, slot, true)
+		inspection, err := a.inspectSlotForDeletion(scoped, target, fusion)
 		if err != nil {
 			return err
 		}
 		for _, object := range []struct {
 			tag         uint
+			stage       string
 			description adapters.SlotDescription
-		}{{inspection.standardTag, inspection.standard}, {inspection.mirrorTag, inspection.mirror}} {
+		}{
+			{inspection.standardTag, "inspect standard slot object", inspection.standard},
+			{inspection.mirrorTag, "inspect mirror slot object", inspection.mirror},
+		} {
 			d := object.description
 			allowInvalidCertificateRemoval(&d)
 			if d.PublicKeyError != nil && !errors.Is(d.PublicKeyError, piv.ErrPublicKeyConflict) {
+				if tracker != nil && fusion {
+					tracker.SetStage(object.stage)
+				}
 				return fmt.Errorf("inspect SafeNet slot %s object %06X: %w", slot, object.tag, d.PublicKeyError)
 			}
 		}
@@ -111,61 +148,112 @@ func (a *Adapter) changeKeyDeletion(session *adapters.Session, slot piv.Slot, la
 		if tracker == nil {
 			return nil
 		}
-		if err := a.clearSlotForDeletion(scoped, slot, generationTag, inspection, label); err != nil {
+		if err := a.clearSlotForDeletion(scoped, target, inspection, label); err != nil {
 			return err
+		}
+		if fusion {
+			if err := verifyFusionSlotDeletion(scoped.Client, target, label); err != nil {
+				return err
+			}
 		}
 		result = adapters.KeyDeletionResult{
 			Strategy: adapters.KeyDeletionVendorReset, Outcome: adapters.KeyDeletionPhysical, PrivateKeyState: adapters.SlotStateAbsent,
 		}
 		tracker.Confirm()
+		scoped.Observe(adapters.LogLevelInfo, a, "delete-slot", "completed SafeNet %s for slot %s", label, slot)
 		return nil
 	})
 	return plan, result, err
 }
 
-func (a *Adapter) clearSlotForDeletion(session *adapters.Session, slot piv.Slot, generationTag uint, i slotInspection, label string) error {
+func (a *Adapter) inspectSlotForDeletion(session *adapters.Session, target fusionSlot, fusion bool) (slotInspection, error) {
+	if !fusion {
+		return a.inspectSlot(session, target.slot, true)
+	}
+	// A missing-object status from GET RESPONSE cannot justify skipping a
+	// required public clear. Inspect both mapped objects with direct proof.
+	_, standard, _ := target.inspectPublicObject(session.Client, target.standardTag, "inspect standard slot object")
+	_, mirror, _ := target.inspectPublicObject(session.Client, target.mirrorTag, "inspect mirror slot object")
+	return slotInspection{fusion: true, standardTag: target.standardTag, mirrorTag: target.mirrorTag, standard: standard, mirror: mirror}, nil
+}
+
+func (a *Adapter) clearSlotForDeletion(session *adapters.Session, target fusionSlot, i slotInspection, label string) error {
+	slot := target.slot
 	session.Observe(adapters.LogLevelInfo, a, "delete-slot", "starting SafeNet %s for slot %s", label, slot)
 	if err := authenticateForMutation(session, a); err != nil {
 		return fmt.Errorf("authenticate management key: %w", err)
 	}
-	if err := selectAdminApplet(session.Client); err != nil {
-		return err
+	if !piv.IsRetiredSlot(slot) {
+		if err := selectAdminApplet(session.Client); err != nil {
+			return err
+		}
+		if err := readVersion(session.Client); err != nil {
+			return err
+		}
 	}
-	if err := readVersion(session.Client); err != nil {
+	write := func(stage string, role operation.Role, tag uint, value []byte) error {
+		clear, proof := operationbridge.WithCommandEvidence(session.Client, operation.Step{
+			Stage: stage, Role: role, Object: tag, Slot: byte(slot), Required: role == operation.Prepare,
+		})
+		var err error
+		if tag == target.standardTag {
+			err = clear.DeleteCertificate(slot)
+		} else {
+			err = clear.PutData(tag, value)
+		}
+		if err == nil && i.fusion && !proof.SuccessfulResponse() {
+			return errors.New("SafeNet slot clear response is unverified")
+		}
 		return err
 	}
 	var wrote bool
 	empty := iso7816.EncodeTLV(0x53, nil)
 	if i.standard.CertState != adapters.SlotStateAbsent || i.standard.PublicKey != nil {
-		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
-			Stage: "clear standard slot object", Role: operation.Prepare, Object: i.standardTag, Slot: byte(slot), Required: true,
-		})
-		if err := clear.DeleteCertificate(slot); err != nil {
-			return safeNetWriteError(slot, label, "clear standard slot object", wrote, err)
+		const stage = "clear standard slot object"
+		if err := write(stage, operation.Prepare, target.standardTag, empty); err != nil {
+			return safeNetWriteError(slot, label, stage, wrote, err)
 		}
 		wrote = true
 	}
 	if i.mirror.CertState != adapters.SlotStateAbsent || i.mirror.PublicKey != nil {
-		clear := operationbridge.WithOperationStep(session.Client, operation.Step{
-			Stage: "clear mirror public object", Role: operation.Prepare, Object: i.mirrorTag, Slot: byte(slot), Required: true,
-		})
-		if err := clear.PutData(i.mirrorTag, empty); err != nil {
-			return safeNetWriteError(slot, label, "clear mirror public object", wrote, err)
+		const stage = "clear mirror public object"
+		if err := write(stage, operation.Prepare, target.mirrorTag, empty); err != nil {
+			return safeNetWriteError(slot, label, stage, wrote, err)
 		}
 		wrote = true
 	}
-	clearPrivate := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear private key", Role: operation.Target, Object: generationTag, Slot: byte(slot)})
-	if err := clearPrivate.PutData(generationTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
+	const privateStage = "clear private key"
+	if err := write(privateStage, operation.Target, target.generationTag, iso7816.EncodeTLV(0x7F48, nil)); err != nil {
 		if internalutil.CardWriteMayHaveChanged(err) {
-			return safeNetMutation(slot, label, "clear private key", true, err)
+			return safeNetMutation(slot, label, privateStage, true, err)
 		}
-		return safeNetWriteError(slot, label, "clear private key", wrote, err)
+		return safeNetWriteError(slot, label, privateStage, wrote, err)
 	}
-	clearPublic := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear generation public object", Role: operation.Target, Object: generationTag, Slot: byte(slot)})
-	if err := clearPublic.PutData(generationTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
-		return safeNetMutation(slot, label, "clear generation public object", true, err)
+	const publicStage = "clear generation public object"
+	if err := write(publicStage, operation.Target, target.generationTag, iso7816.EncodeTLV(0x7F49, nil)); err != nil {
+		return safeNetMutation(slot, label, publicStage, true, err)
 	}
-	session.Observe(adapters.LogLevelInfo, a, "delete-slot", "completed SafeNet %s for slot %s", label, slot)
+	return nil
+}
+
+func verifyFusionSlotDeletion(client *piv.Client, target fusionSlot, label string) error {
+	const metadataStage = "verify cleared generation metadata"
+	metadata, err := readFusionSlotMetadata(client, target, metadataStage, operation.Verify)
+	if err != nil {
+		return safeNetMutation(target.slot, label, metadataStage, true, err)
+	}
+	if metadata != target.emptyMetadata() {
+		return safeNetMutation(target.slot, label, metadataStage, true, errors.New("SafeNet metadata does not confirm an empty slot"))
+	}
+	for _, tag := range []uint{target.standardTag, target.mirrorTag} {
+		empty, err := verifySafeNetObjectCleared(client, tag, iso7816.EncodeTLV(0x53, nil), true)
+		if !empty {
+			if err == nil {
+				err = errors.New("public object is not empty")
+			}
+			return safeNetMutation(target.slot, label, "verify cleared object", true, fmt.Errorf("SafeNet public object %06X: %w", tag, err))
+		}
+	}
 	return nil
 }
 

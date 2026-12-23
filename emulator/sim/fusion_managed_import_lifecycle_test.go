@@ -13,6 +13,27 @@ import (
 )
 
 func TestFusionManagedImportPrimarySlots(t *testing.T) {
+	var slots []fusionLifecycleSlots
+	for i, target := range fusionPrimaryImportTargets {
+		slots = append(slots, fusionLifecycleSlots{target, fusionPrimaryImportTargets[(i+1)%len(fusionPrimaryImportTargets)]})
+	}
+	testFusionManagedImportSlots(t, slots)
+}
+
+func TestFusionManagedImportRetiredSlotLifecycle(t *testing.T) {
+	retired := fusionRetiredImportTargets()
+	last := len(retired) - 1
+	testFusionManagedImportSlots(t, []fusionLifecycleSlots{
+		{retired[0], retired[1]}, {retired[1], retired[2]}, {retired[last], retired[last-1]},
+	})
+}
+
+type fusionLifecycleSlots struct {
+	target, neighbor fusionImportTarget
+}
+
+func testFusionManagedImportSlots(t *testing.T, slots []fusionLifecycleSlots) {
+	t.Helper()
 	for _, tc := range []struct {
 		name      string
 		algorithm byte
@@ -33,11 +54,10 @@ func TestFusionManagedImportPrimarySlots(t *testing.T) {
 				fixture = newFusionRSAFixture(t, tc.algorithm, tc.rsaBits)
 			}
 			neighborFixture := newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
-			for i, target := range fusionPrimaryImportTargets {
-				neighbor := fusionPrimaryImportTargets[(i+1)%len(fusionPrimaryImportTargets)]
-				t.Run(target.slot.String(), func(t *testing.T) {
+			for _, pair := range slots {
+				t.Run(pair.target.slot.String(), func(t *testing.T) {
 					t.Parallel()
-					testFusionManagedImportLifecycle(t, target, neighbor, fixture, neighborFixture)
+					testFusionManagedImportLifecycle(t, pair.target, pair.neighbor, fixture, neighborFixture)
 				})
 			}
 		})
@@ -131,23 +151,20 @@ func testFusionManagedImportLifecycle(t *testing.T, target, neighbor fusionImpor
 	checkTarget()
 	checkNeighbor()
 
-	result, err := adapter.DeleteKeyWithResult(session, slot)
+	plan, err := adapter.PlanKeyDeletion(session, slot)
+	if err != nil || !plan.Needed() || plan.Slot != slot || plan.Strategy != adapters.KeyDeletionVendorReset || plan.PrivateKeyState != adapters.SlotStateUnknown {
+		t.Fatalf("SDK deletion plan = %+v, %v", plan, err)
+	}
+	recorder.checkWrites(t, nil)
+	beforeLogs = fusionRawAPDULogCount(trace)
+	result, err := adapter.ApplyPlannedKeyDeletion(session, slot, plan)
 	if err != nil || result.Outcome != adapters.KeyDeletionPhysical || result.PrivateKeyState != adapters.SlotStateAbsent {
 		t.Fatalf("SDK deletion outcome %q: %v", result.Outcome, err)
 	}
-	var writes [][]byte
-	for _, clear := range []struct {
-		tag     uint
-		payload []byte
-	}{
-		{standard, []byte{0x53, 0}},
-		{target.mirror, []byte{0x53, 0}},
-		{target.generation, []byte{0x7f, 0x48, 0}},
-		{target.generation, []byte{0x7f, 0x49, 0}},
-	} {
-		writes = append(writes, fusionImportPutFrames(clear.tag, clear.payload, false)...)
+	if fusionRawAPDULogCount(trace) != beforeLogs {
+		t.Fatal("SDK deletion produced raw APDU log entries")
 	}
-	recorder.checkWrites(t, writes)
+	recorder.checkWrites(t, fusionManagedDeletionFrames(target, standard, true))
 	reopen()
 	fusionImportRead(t, conn, standard, nil, 0)
 	checkFusionImportDeleted(t, conn, client, target, fixture)
@@ -186,12 +203,44 @@ func TestFusionManagedImportRetiredSlots(t *testing.T) {
 	}
 	device = reopenTestCard(t, repo, id)
 	conn, _ = selectedCard(t, device)
-	session, _ = fusionManagedImportSession(device, conn, kit)
+	recorder = &fusionImportRecorder{Conn: conn}
+	session, _ = fusionManagedImportSession(device, recorder, kit)
 	for i, target := range targets {
 		standard := piv.ObjectCertRetiredKeyMgmtBase + uint(target.slot-0x82)
 		checkFusionManagedImportPublicKey(t, conn, session, target, standard, fixtures[i])
+		remove := adapter.DeleteKeyWithResult
+		if i%2 == 1 {
+			remove = adapter.ResetSlotWithResult
+		}
+		result, err := remove(session, target.slot)
+		if err != nil || result.Outcome != adapters.KeyDeletionPhysical || result.PrivateKeyState != adapters.SlotStateAbsent {
+			t.Fatalf("SDK removal of retired slot %s = %+v, %v", target.slot, result, err)
+		}
+		recorder.checkWrites(t, fusionManagedDeletionFrames(target, standard, true))
+	}
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	device = reopenTestCard(t, repo, id)
+	conn, client := selectedCard(t, device)
+	selectFusionAdmin(t, conn)
+	session, _ = fusionManagedImportSession(device, conn, kit)
+	for i, target := range targets {
+		standard := piv.ObjectCertRetiredKeyMgmtBase + uint(target.slot-0x82)
+		fusionImportRead(t, conn, standard, nil, 0)
+		checkFusionImportDeleted(t, conn, client, target, fixtures[i])
 	}
 	checkFusionManagedImportPublicKey(t, conn, session, fusionKeyManagementImportTarget, piv.ObjectCertKeyMgmt, neighbor)
+}
+
+func fusionManagedDeletionFrames(target fusionImportTarget, standard uint, publicObjectsPresent bool) [][]byte {
+	var frames [][]byte
+	if publicObjectsPresent {
+		frames = append(frames, fusionImportPutFrames(standard, []byte{0x53, 0}, false)...)
+		frames = append(frames, fusionImportPutFrames(target.mirror, []byte{0x53, 0}, false)...)
+	}
+	frames = append(frames, fusionImportPutFrames(target.generation, []byte{0x7f, 0x48, 0}, false)...)
+	return append(frames, fusionImportPutFrames(target.generation, []byte{0x7f, 0x49, 0}, false)...)
 }
 
 func checkFusionManagedImportPublicKey(t *testing.T, conn *sim.Conn, session *adapters.Session, target fusionImportTarget, standard uint, fixture fusionImportFixture) {

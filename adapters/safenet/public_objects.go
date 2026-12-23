@@ -97,7 +97,7 @@ func (target fusionSlot) inspectPublicObject(client *piv.Client, tag uint, stage
 		d.SetCertState(adapters.SlotStateError, err)
 		return nil, d, err
 	default:
-		return data, adapterslots.DescribeDataObject(data, nil), nil
+		return data, adapterslots.DescribeDataObject(publicObjectForParsing(true, tag, data), nil), nil
 	}
 }
 
