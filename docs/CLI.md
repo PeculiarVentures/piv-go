@@ -17,6 +17,7 @@ It is designed around token tasks rather than raw APDU sequences. The default fl
 - `diag` contains expert diagnostics such as object reads, TLV decoding, and raw APDU sends.
 - `config` stores CLI-layer defaults.
 - `version` prints build information.
+- `sim` creates, inspects, lists, restores, and deletes virtual cards.
 
 ## Global flags
 
@@ -28,6 +29,7 @@ It is designed around token tasks rather than raw APDU sequences. The default fl
 - `--trace` and `--trace-file` control diagnostic trace output.
 - `--verbose` enables additional human-readable detail.
 - `--color` controls color policy.
+- `--sim-store` and `--sim-id` select a saved virtual card. Supply both flags.
 
 When `--json` is enabled, stdout is reserved for JSON only. Human-facing notes, warnings, prompts, and trace output go to stderr.
 
@@ -38,6 +40,50 @@ disconnects the card before releasing its context. A reader-choice prompt
 checks the deadline before and after reading input from the terminal.
 
 ## Common workflows
+
+### Work with a virtual card
+
+On macOS and Linux, choose a private directory outside your source checkout for
+the local store. Use only synthetic credentials. Snapshots keep them in files
+protected by local filesystem permissions.
+
+```sh
+piv sim profiles
+piv sim create --store "$LAB" --id fusion-a --image fusion-public@1
+piv sim create --store "$LAB" --id neo-b --image neo-public@1 --factory
+piv sim list --store "$LAB"
+piv --sim-store "$LAB" --sim-id fusion-a devices
+piv --sim-store "$LAB" --sim-id fusion-a pin status
+piv --sim-store "$LAB" --sim-id fusion-a pin change
+piv --sim-store "$LAB" --sim-id fusion-a pin verify
+piv --sim-store "$LAB" --sim-id neo-b slot list
+piv sim inspect --store "$LAB" --id fusion-a
+piv sim restore --store "$LAB" --id fusion-a --confirm-id fusion-a
+piv sim delete --store "$LAB" --id neo-b --confirm-id neo-b
+```
+
+`create` prompts for synthetic credentials with echo disabled on a terminal.
+When stdin is redirected, supply the PIN, followed by the PUK and hexadecimal
+management key if the selected profile requires them, one value per line.
+`--factory` explicitly loads the profile's test factory credentials. Consult
+`piv sim profiles --json` for the inputs supported by each profile.
+
+A virtual PIV command uses only the selected card, including when opening the
+store fails. Physical reader and adapter defaults, inherited trace settings,
+and credential environment variables are ignored in this mode. Use prompts or
+the command's `--*-stdin` flags for credentials. Raw APDU commands and tracing
+are disabled. Confirm a restore or deletion by typing the virtual card ID or
+by passing `--confirm-id`.
+
+If a save has an unknown outcome, the command reports `partial-failure`
+(exit code 7). Check `piv sim list` and the saved revision in `piv sim inspect`
+before repeating the operation.
+
+The profiles cover public objects and credential workflows. Firmware-specific
+details apply to the modeled scenarios. Virtual cards do not provide signing,
+key generation, attestation, or Secure Messaging in this release.
+
+### Work with a physical card
 
 List readers and PIV readiness:
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
+	"github.com/PeculiarVentures/piv-go/internal/cli/simcmd"
 	"github.com/spf13/cobra"
 )
 
@@ -38,6 +39,10 @@ type cli struct {
 	jsonOutput     bool
 	nonInteractive bool
 	verbose        bool
+	simStore       string
+	simID          string
+	simRequested   bool
+	simulating     bool
 }
 
 func newCLI(stdin io.Reader, stdout io.Writer, stderr io.Writer) (*cli, error) {
@@ -75,6 +80,7 @@ func (c *cli) rootCommand() *cobra.Command {
 	}
 	root.SetOut(c.stdout)
 	root.SetErr(c.stderr)
+	root.SetIn(c.stdin)
 	root.PersistentFlags().StringVar(&c.reader, "reader", "", "Select a PC/SC reader by name")
 	root.PersistentFlags().StringVar(&c.adapter, "adapter", "", "Adapter override: auto, standard, safenet, or yubikey")
 	root.PersistentFlags().BoolVar(&c.jsonOutput, "json", false, "Emit JSON to stdout")
@@ -84,6 +90,8 @@ func (c *cli) rootCommand() *cobra.Command {
 	root.PersistentFlags().StringVar(&c.traceFile, "trace-file", "stderr", "Trace destination path or stderr")
 	root.PersistentFlags().BoolVar(&c.verbose, "verbose", false, "Include additional diagnostic detail")
 	root.PersistentFlags().StringVar(&c.color, "color", "", "Color policy: auto, always, or never")
+	root.PersistentFlags().StringVar(&c.simStore, "sim-store", "", "Use the simulator store at this directory")
+	root.PersistentFlags().StringVar(&c.simID, "sim-id", "", "Select a virtual card by ID (requires --sim-store)")
 
 	root.AddCommand(
 		c.newDevicesCommand(),
@@ -99,12 +107,17 @@ func (c *cli) rootCommand() *cobra.Command {
 		c.newDiagCommand(),
 		c.newConfigCommand(),
 		c.newVersionCommand(),
+		simcmd.NewCommand(),
 	)
 	root.InitDefaultCompletionCmd()
 	return root
 }
 
 func (c *cli) execute(cmd *cobra.Command, action func(context.Context, app.GlobalOptions) (app.Response, error)) error {
+	// A preceding flag missing its value can swallow a simulator selector.
+	// Still require a valid virtual selection before any card command runs.
+	c.simulating = c.simRequested || flagChanged(cmd, "sim-store") || flagChanged(cmd, "sim-id")
+	defer func() { c.simulating = false }()
 	global, err := c.resolveGlobalOptions(cmd)
 	if err != nil {
 		mapped := c.mapper.Map(err)
@@ -117,7 +130,18 @@ func (c *cli) execute(cmd *cobra.Command, action func(context.Context, app.Globa
 		ctx, cancel = context.WithTimeout(ctx, global.Timeout)
 		defer cancel()
 	}
+	var simulation *simExecution
+	if c.simulating {
+		previousInfo, previousMutations, previousDiag := c.info, c.mutations, c.diag
+		defer func() {
+			c.info, c.mutations, c.diag = previousInfo, previousMutations, previousDiag
+		}()
+		simulation = c.useSimulatedTargets(ctx)
+	}
 	response, err := action(ctx, global)
+	if simulation != nil {
+		err = simulation.resultError(err)
+	}
 	if err != nil {
 		mapped := c.mapper.Map(err)
 		_ = c.formatter.WriteError(c.stdout, c.stderr, mapped, global.JSON)
@@ -135,12 +159,23 @@ func (c *cli) execute(cmd *cobra.Command, action func(context.Context, app.Globa
 }
 
 func (c *cli) resolveGlobalOptions(cmd *cobra.Command) (app.GlobalOptions, error) {
-	cfg, err := c.config.Load()
+	loadConfig := c.config.Load
+	if c.simulating {
+		if err := c.validateSimulatedOptions(cmd); err != nil {
+			return app.GlobalOptions{}, err
+		}
+		loadConfig = c.config.LoadForVirtualCard
+	}
+	cfg, err := loadConfig()
 	if err != nil {
 		return app.GlobalOptions{}, err
 	}
-	reader, readerOrigin := app.ResolveStringSetting(flagChanged(cmd, "reader"), c.reader, os.Getenv("PIV_READER"), cfg.DefaultReader, "")
-	adapter, adapterOrigin := app.ResolveStringSetting(flagChanged(cmd, "adapter"), c.adapter, os.Getenv("PIV_ADAPTER"), cfg.Adapter, "auto")
+	var readerEnv, adapterEnv, traceEnv string
+	if !c.simulating {
+		readerEnv, adapterEnv, traceEnv = os.Getenv("PIV_READER"), os.Getenv("PIV_ADAPTER"), os.Getenv("PIV_TRACE")
+	}
+	reader, readerOrigin := app.ResolveStringSetting(flagChanged(cmd, "reader"), c.reader, readerEnv, cfg.DefaultReader, "")
+	adapter, adapterOrigin := app.ResolveStringSetting(flagChanged(cmd, "adapter"), c.adapter, adapterEnv, cfg.Adapter, "auto")
 	if adapter == "" {
 		adapter = "auto"
 		if adapterOrigin == "" {
@@ -151,7 +186,7 @@ func (c *cli) resolveGlobalOptions(cmd *cobra.Command) (app.GlobalOptions, error
 	if err != nil {
 		return app.GlobalOptions{}, err
 	}
-	trace, traceOrigin, err := app.ResolveTraceSetting(flagChanged(cmd, "trace"), c.trace, os.Getenv("PIV_TRACE"), cfg.Trace, app.TraceOff)
+	trace, traceOrigin, err := app.ResolveTraceSetting(flagChanged(cmd, "trace"), c.trace, traceEnv, cfg.Trace, app.TraceOff)
 	if err != nil {
 		return app.GlobalOptions{}, err
 	}
@@ -159,6 +194,7 @@ func (c *cli) resolveGlobalOptions(cmd *cobra.Command) (app.GlobalOptions, error
 	certFmt, certOrigin := app.ResolveStringSetting(false, "", "", cfg.Export.CertFormat, "pem")
 	publicFmt, publicOrigin := app.ResolveStringSetting(false, "", "", cfg.Export.PublicFormat, "pem")
 	return app.GlobalOptions{
+		Virtual:             c.simulating,
 		Reader:              reader,
 		ReaderOrigin:        readerOrigin,
 		Adapter:             adapter,
@@ -273,15 +309,21 @@ func flagChanged(cmd *cobra.Command, name string) bool {
 	return flag != nil && flag.Changed
 }
 
-func secretRequest(label string, prompt string, envOverride string, defaultEnv string, stdin bool) app.SecretRequest {
+func (c *cli) secretRequest(label string, prompt string, envOverride string, defaultEnv string, stdin bool) app.SecretRequest {
 	envVar := defaultEnv
 	if envOverride != "" {
 		envVar = envOverride
 	}
+	if c.simulating {
+		envVar = ""
+	}
 	return app.SecretRequest{Label: label, Prompt: prompt, EnvVar: envVar, ReadFromStdin: stdin}
 }
 
-func secretSourceUsed(envOverride string, defaultEnv string, stdin bool) bool {
+func (c *cli) secretSourceUsed(envOverride string, defaultEnv string, stdin bool) bool {
+	if c.simulating {
+		return stdin
+	}
 	if stdin || envOverride != "" {
 		return true
 	}

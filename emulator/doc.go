@@ -1,3 +1,4 @@
-// Package emulator provides APDU-oriented card doubles and trace helpers for
-// tests and adapter emulation flows.
+// Package emulator provides programmable APDU card doubles and trace helpers.
+// Use the sim subpackage for stateful card models and the replay subpackage
+// for strict transcript tests.
 package emulator

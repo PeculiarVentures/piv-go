@@ -1,0 +1,296 @@
+package sim
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"reflect"
+	"slices"
+
+	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/engine"
+	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
+)
+
+var _ piv.DirectAPDUCard = (*Conn)(nil)
+
+// Conn exchanges APDU frames on one virtual card connection. Use the handle
+// returned by Connect as a pointer.
+type Conn struct {
+	dev          *Device
+	number       uint64
+	retired      error
+	unusable     bool
+	transactions uint64
+	framing      engine.Framing
+	challenge    []byte
+}
+
+func (*Conn) String() string   { return "sim.Conn" }
+func (*Conn) GoString() string { return "sim.Conn" }
+
+// DirectAPDUResponses attests to one direct response per successful exchange.
+func (c *Conn) DirectAPDUResponses(transport any) bool { return c == transport }
+
+// Begin acquires a virtual transaction.
+func (c *Conn) Begin() error { return c.BeginContext(context.Background()) }
+
+// BeginContext acquires a transaction after pending exchanges, subject to ctx.
+func (c *Conn) BeginContext(ctx context.Context) error {
+	d := c.dev
+	canceled := ctx.Done()
+	select {
+	case <-canceled:
+		return ctx.Err()
+	case d.gate <- struct{}{}:
+	}
+	select {
+	case <-canceled:
+		d.unlock()
+		return ctx.Err()
+	default:
+	}
+	defer d.unlock()
+	if err := c.available(); err != nil {
+		return err
+	}
+	c.transactions++
+	return nil
+}
+
+// End releases one level of a virtual transaction.
+func (c *Conn) End() error {
+	d := c.dev
+	d.lock()
+	defer d.unlock()
+	if err := c.live(); err != nil {
+		return err
+	}
+	if c.transactions == 0 {
+		return ErrNoTransaction
+	}
+	c.transactions--
+	d.markMatches("")
+	if fault := d.takeFault("", FaultEndFails); fault.Point != "" {
+		c.damage()
+		d.events.append(Event{
+			Kind: "end", Connection: c.number, Fault: fault.Point,
+			RevisionBefore: d.revision, RevisionAfter: d.revision,
+		})
+		return ErrTransport
+	}
+	return nil
+}
+
+// Close discards the connection's transaction levels and framing state.
+func (c *Conn) Close() error {
+	d := c.dev
+	d.lock()
+	defer d.unlock()
+	c.retire(ErrClosed)
+	return nil
+}
+
+func (c *Conn) retire(cause error) {
+	if c.retired == nil {
+		c.retired = cause
+		c.transactions = 0
+		c.damage()
+	}
+	if c.dev.active == c {
+		c.dev.active = nil
+	}
+}
+
+func (c *Conn) damage() {
+	c.unusable = true
+	c.framing = engine.Framing{}
+	c.challenge = nil
+}
+
+func (c *Conn) available() error {
+	if err := c.live(); err != nil {
+		return err
+	}
+	if c.unusable {
+		return ErrUnusable
+	}
+	return nil
+}
+
+func (c *Conn) live() error {
+	if c.retired != nil {
+		return c.retired
+	}
+	if c.dev.active != c || c.dev.stopped != nil {
+		return ErrClosed
+	}
+	return nil
+}
+
+// Transmit exchanges one APDU without retrying, following continuations, or
+// combining output from more than one frame.
+func (c *Conn) Transmit(raw []byte) ([]byte, error) {
+	d := c.dev
+	d.lock()
+	defer d.unlock()
+	if err := c.available(); err != nil {
+		return nil, notTransmitted{err}
+	}
+
+	e := Event{
+		Kind: "apdu", Connection: c.number,
+		RevisionBefore: d.revision, RevisionAfter: d.revision,
+	}
+	var publication store.Publication
+	defer func() {
+		d.events.append(e)
+		d.notePublication(publication, e)
+	}()
+
+	p := d.snapshot.Profile
+	cmd, err := apdu.Parse(raw)
+	if err != nil || !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+		e.Class = CommandVendor
+		return nil, c.unmodeled(&e)
+	}
+	e.Class = commandClass(cmd)
+	d.markMatches(e.Class)
+	if f := d.takeFault(e.Class, FaultRejectBefore); f.Point != "" {
+		e.Fault = f.Point
+		return nil, notTransmitted{ErrTransport}
+	}
+	allowChain := p.PUTDataChaining && d.session.selected[cmd.Channel] == profile.PIV
+	cmd, reply, err := c.framing.Prepare(cmd, allowChain, p.MaxCommand, p.MaxResponse)
+	if err != nil {
+		return nil, c.unmodeled(&e)
+	}
+	if reply != nil {
+		e.SW = binary.BigEndian.Uint16(reply[len(reply)-2:])
+		return reply, nil
+	}
+
+	before := d.snapshot.Current
+	// Counters are values. Model handlers replace credential byte slices
+	// and copy the cell map before replacing an object, so reads can share
+	// the persisted state without changing it or copying its payloads.
+	next := before
+	session := d.session
+	challenge := slices.Clone(c.challenge)
+	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd)
+	if err != nil {
+		return nil, c.unmodeled(&e)
+	}
+	e.Selector = out.Selector
+	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, p.MaxResponse)
+	if err != nil {
+		return nil, c.unmodeled(&e)
+	}
+	if applied {
+		var fault Fault
+		if !reflect.DeepEqual(before, next) {
+			publication, fault, err = c.commitCommand(&e, next)
+			if err != nil {
+				return nil, err
+			}
+			e.RevisionAfter = d.revision
+			e.CounterChanges = changedCounters(before, next)
+		}
+		d.session = session
+		c.challenge = challenge
+		if fault.Point == FaultDropAfterCommit {
+			e.Fault = fault.Point
+			c.damage()
+			return nil, ErrTransport
+		}
+	}
+	e.SW = binary.BigEndian.Uint16(reply[len(reply)-2:])
+	return reply, nil
+}
+
+func (c *Conn) commitCommand(e *Event, next profile.State) (store.Publication, Fault, error) {
+	d := c.dev
+	if err := profile.Validate(d.snapshot.Profile, next); err != nil {
+		return store.Publication{}, Fault{}, c.unmodeled(e)
+	}
+	f := d.takeFault(e.Class, FaultAbortBeforeCommit, FaultDropAfterCommit, FaultCommitUnknown)
+	if f.Point == FaultAbortBeforeCommit {
+		e.Fault = f.Point
+		c.damage()
+		return store.Publication{}, f, ErrTransport
+	}
+	if f.Point == FaultCommitUnknown {
+		if f.CommitNew {
+			// Publish without revealing the resulting revision to the device.
+			if _, _, err := d.publish(next); err != nil {
+				e.Fault = d.commitFailure(err)
+				c.damage()
+				return store.Publication{}, f, err
+			}
+		}
+		e.Fault = d.commitFailure(store.ErrCommitUnknown)
+		return store.Publication{}, f, store.ErrCommitUnknown
+	}
+	publication, err := d.commit(next)
+	if err != nil {
+		e.Fault = d.commitFailure(err)
+		c.damage()
+		return store.Publication{}, f, err
+	}
+	return publication, f, nil
+}
+
+func (c *Conn) unmodeled(e *Event) error {
+	e.Kind = "unmodeled"
+	c.dev.unmodeled++
+	c.damage()
+	return ErrUnmodeled
+}
+
+func commandClass(c apdu.Command) CommandClass {
+	switch c.INS {
+	case 0xA4:
+		return CommandSelect
+	case 0xCB:
+		if c.Proprietary {
+			return CommandMetadata
+		}
+		return CommandGetData
+	case 0xDB:
+		if c.Chain {
+			return CommandPutData
+		}
+		return CommandPutDataFinal
+	case 0xF7:
+		return CommandMetadata
+	case 0x20:
+		return CommandVerify
+	case 0x24:
+		return CommandChangeRef
+	case 0x2C:
+		return CommandResetRetry
+	case 0x87:
+		if c.P1 == 0x08 && c.P2 == 0x9B {
+			switch fusionAuthStep(c.Data) {
+			case 0x81:
+				return CommandGAChallenge
+			case 0x82:
+				return CommandGAResponse
+			}
+		}
+	case 0xC0:
+		return CommandGetResponse
+	}
+	return CommandVendor
+}
+
+type notTransmitted struct{ cause error }
+
+func (e notTransmitted) Error() string { return e.cause.Error() }
+
+func (e notTransmitted) Is(target error) bool {
+	return target == iso7816.ErrNotTransmitted || errors.Is(e.cause, target)
+}
