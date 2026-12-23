@@ -6,7 +6,10 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-var errCardTransport = errors.New("card transport failed")
+var (
+	errCardTransport = errors.New("card transport failed")
+	errStopMarker    = errors.New("could not reserve the physical stop marker")
+)
 
 type testCase struct {
 	Stage                             string
@@ -25,13 +28,14 @@ type emitFunc func(kind string, data any) error
 type openFunc func() (piv.Card, error)
 
 type runConfig struct {
-	Open       openFunc
-	Reader     string
-	Serial     []byte
-	Cred       credentials
-	Emit       emitFunc
-	ShowSerial func([]byte)
-	State      *stageState
+	Open            openFunc
+	Reader          string
+	Serial          []byte
+	Cred            credentials
+	Emit            emitFunc
+	ShowSerial      func([]byte)
+	State           *stageState
+	BeforeSensitive func() error
 }
 
 type result struct {

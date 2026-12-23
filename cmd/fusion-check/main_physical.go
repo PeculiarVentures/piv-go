@@ -1,73 +1,146 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
 
-type stopMarker struct{ path string }
-
-var errPreviouslyStopped = errors.New("physical run is active or stopped")
-
-func reservePhysicalRun(serial []byte, stderr io.Writer) (*stopMarker, string) {
-	configDir, err := os.UserConfigDir()
-	if err == nil {
-		var marker *stopMarker
-		marker, err = acquireStopMarker(configDir, serial)
-		if err == nil {
-			return marker, ""
-		}
-	}
-	if errors.Is(err, errPreviouslyStopped) {
-		fmt.Fprintln(stderr, "A persistent stop marker exists for this serial. Physical writes are blocked.")
-	} else {
-		fmt.Fprintln(stderr, "Could not persist the physical stop marker. Physical writes are blocked.")
-	}
-	return nil, "STOP_MARKER"
+type stopMarker struct {
+	path string
+	info os.FileInfo
 }
 
-func acquireStopMarker(configDir string, serial []byte) (*stopMarker, error) {
-	dir := filepath.Join(configDir, "fusion-check", "stops")
+var (
+	errPreviouslyStopped     = errors.New("physical run is active or stopped")
+	errCredentialInterrupted = errors.New("Physical credential entry interrupted.")
+	errCredentialTerminal    = errors.New("Physical write stages require an interactive terminal for hidden credential entry.")
+)
+
+func stopMarkerPath(configDir string, serial []byte) string {
+	key := sha256.Sum256(serial)
+	return filepath.Join(configDir, "fusion-check", "stops", hex.EncodeToString(key[:])+".stop")
+}
+
+func checkStopMarker(path string) error {
+	_, err := os.Lstat(path)
+	if err == nil {
+		return errPreviouslyStopped
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func acquireStopMarker(path string, syncDir func(string) error) (*stopMarker, error) {
+	dir := filepath.Dir(path)
+	toolDir := filepath.Dir(dir)
+	configDir := filepath.Dir(toolDir)
+	if err := ensureConfigDirectory(configDir, syncDir); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	key := sha256.Sum256(serial)
-	path := filepath.Join(dir, hex.EncodeToString(key[:])+".stop")
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return nil, errPreviouslyStopped
-	}
+	file, err := os.CreateTemp(dir, ".reserve-*")
 	if err != nil {
 		return nil, err
 	}
+	pending := file.Name()
+	defer func() {
+		if pending != "" {
+			_ = os.Remove(pending)
+		}
+	}()
 	_, writeErr := io.WriteString(file, "Physical Fusion qualification is active or stopped.\n")
-	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+	info, statErr := file.Stat()
+	if err := errors.Join(writeErr, statErr, file.Sync(), file.Close()); err != nil {
 		return nil, err
 	}
-	// Persist both the marker and any directory entries created for it before
-	// the caller can open a card connection.
-	for _, entry := range []string{dir, filepath.Dir(dir), configDir, filepath.Dir(configDir)} {
-		if err := syncDirectory(entry); err != nil {
-			return nil, err
+	// Publish the prepared marker atomically. A racing process can create the
+	// final name first, in which case its marker remains authoritative.
+	if err := os.Link(pending, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, errPreviouslyStopped
+		}
+		return nil, err
+	}
+	marker := &stopMarker{path: path, info: info}
+	// Persist the marker and the qualification directories before transmission.
+	for _, entry := range []string{dir, toolDir, configDir} {
+		if err := syncDir(entry); err != nil {
+			return nil, errors.Join(err, marker.release(syncDir))
 		}
 	}
-	return &stopMarker{path: path}, nil
+	if err := os.Remove(pending); err != nil {
+		return nil, errors.Join(err, marker.release(syncDir))
+	}
+	pending = ""
+	return marker, nil
 }
 
-func (m *stopMarker) release() error {
+func printMarkerFailure(stderr io.Writer, path string, err error) {
+	if errors.Is(err, errPreviouslyStopped) {
+		fmt.Fprintf(stderr, "Physical writes are blocked by the persistent stop marker at %s\n", path)
+		return
+	}
+	fmt.Fprintln(stderr, "Could not persist or check the physical stop marker. Physical writes are blocked.")
+	if path != "" && errors.Is(checkStopMarker(path), errPreviouslyStopped) {
+		fmt.Fprintf(stderr, "Persistent stop marker at %s\n", path)
+	}
+}
+
+func ensureConfigDirectory(path string, syncDir func(string) error) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return errors.New("configuration path is not a directory")
+	}
+	parent := filepath.Dir(path)
+	if !errors.Is(err, os.ErrNotExist) || parent == path {
+		return err
+	}
+	if err := ensureConfigDirectory(parent, syncDir); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return syncDir(parent)
+}
+
+func (m *stopMarker) checkOwnership() error {
+	info, err := os.Lstat(m.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(m.info, info) {
+		return errPreviouslyStopped
+	}
+	return nil
+}
+
+func (m *stopMarker) release(syncDir func(string) error) error {
+	if err := m.checkOwnership(); err != nil {
+		return err
+	}
 	if err := os.Remove(m.path); err != nil {
 		return err
 	}
-	return syncDirectory(filepath.Dir(m.path))
+	return syncDir(filepath.Dir(m.path))
 }
 
 func syncDirectory(path string) error {
@@ -82,31 +155,53 @@ func syncDirectory(path string) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-func readPhysicalCredentials(prompt io.Writer) (credentials, error) {
-	var cred credentials
+func readPhysicalCredentials(prompt io.Writer) (cred credentials, err error) {
 	name := "/dev/tty"
 	if runtime.GOOS == "windows" {
 		name = "CONIN$"
 	}
 	tty, err := os.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
-		return cred, errors.New("Physical write stages require an interactive terminal for hidden credential entry.")
+		return cred, errCredentialTerminal
 	}
 	defer tty.Close()
 	fd := int(tty.Fd())
-	if !term.IsTerminal(fd) {
-		return cred, errors.New("Physical write stages require an interactive terminal for hidden credential entry.")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return cred, errCredentialTerminal
 	}
-	read := func(label string) ([]byte, error) {
+	defer func() {
+		if restoreErr := term.Restore(fd, state); restoreErr != nil {
+			clear(cred.MGM)
+			cred = credentials{}
+			err = errCredentialTerminal
+		}
+		if ctx.Err() != nil {
+			clear(cred.MGM)
+			cred = credentials{}
+			err = errCredentialInterrupted
+		}
+	}()
+	readByte, err := secretByteReader(fd)
+	if err != nil {
+		return cred, errCredentialTerminal
+	}
+	var afterCR bool
+	read := func(label string, limit int) ([]byte, error) {
 		if _, err := fmt.Fprint(prompt, label); err != nil {
 			return nil, err
 		}
-		secret, err := term.ReadPassword(fd)
-		fmt.Fprintln(prompt)
+		secret, err := readSecretLine(ctx, readByte, limit, &afterCR)
+		fmt.Fprint(prompt, "\r\n")
 		return secret, err
 	}
-	encoded, err := read("Current AES-128 management key (32 hex digits) > ")
+	encoded, err := read("Current AES-128 management key (32 hex digits) > ", 32)
 	defer clear(encoded)
+	if errors.Is(err, errCredentialInterrupted) {
+		return cred, err
+	}
 	if err != nil || len(encoded) != 32 {
 		return cred, errors.New("Enter the current AES-128 management key as 32 hexadecimal digits.")
 	}
@@ -116,11 +211,81 @@ func readPhysicalCredentials(prompt io.Writer) (credentials, error) {
 		return cred, errors.New("Enter the current AES-128 management key as 32 hexadecimal digits.")
 	}
 	clear(encoded)
-	pin, err := read("Current card PIN > ")
+	pin, err := read("Current card PIN > ", 8)
 	defer clear(pin)
-	if err != nil || len(pin) < 1 || len(pin) > 8 || slices.Contains(pin, 0xff) {
+	if errors.Is(err, errCredentialInterrupted) {
+		clear(mgm)
+		return cred, err
+	}
+	if err != nil || len(pin) < 1 || !utf8.Valid(pin) {
 		clear(mgm)
 		return cred, errors.New("Enter the current card PIN as a value from one to eight bytes.")
 	}
 	return credentials{MGM: mgm, PIN: string(pin)}, nil
+}
+
+func readSecretLine(ctx context.Context, readByte func(context.Context) (byte, error), limit int, afterCR *bool) ([]byte, error) {
+	const deleteSequence = "[3~"
+	secret := make([]byte, 0, limit)
+	var overflow int
+	var invalidControl bool
+	var deletePart int
+	for {
+		value, err := readByte(ctx)
+		if err != nil {
+			return secret, err
+		}
+		if *afterCR {
+			*afterCR = false
+			if value == '\n' {
+				continue
+			}
+		}
+		if deletePart != 0 {
+			if value == deleteSequence[deletePart-1] {
+				deletePart++
+				if deletePart <= len(deleteSequence) {
+					continue
+				}
+				value = 0x7f
+			} else {
+				invalidControl = true
+			}
+			deletePart = 0
+		}
+		switch value {
+		case 0x03:
+			return secret, errCredentialInterrupted
+		case '\r', '\n':
+			*afterCR = value == '\r'
+			if overflow != 0 || invalidControl {
+				return secret, errors.New("invalid credential input")
+			}
+			return secret, nil
+		case 0x04:
+			return secret, io.EOF
+		case 0x1b:
+			deletePart = 1
+		case 0x08, 0x7f:
+			if overflow > 0 {
+				overflow--
+			} else if len(secret) != 0 {
+				_, size := utf8.DecodeLastRune(secret)
+				clear(secret[len(secret)-size:])
+				secret = secret[:len(secret)-size]
+			}
+		case 0x15:
+			clear(secret)
+			secret = secret[:0]
+			overflow, invalidControl = 0, false
+		default:
+			if value < 0x20 {
+				invalidControl = true
+			} else if len(secret) == limit {
+				overflow++
+			} else {
+				secret = append(secret, value)
+			}
+		}
+	}
 }

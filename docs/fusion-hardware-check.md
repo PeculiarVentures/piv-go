@@ -12,9 +12,18 @@ smart-card tracing tools closed. Leave the card in the same reader.
 
 ## Prepare the checkout
 
-Run the examples from the repository root in a POSIX shell. If you received
-`fusion-check.bundle` instead of a remote branch, place it outside the
-working tree, then fetch it from an up-to-date clone of piv-go first.
+Run the examples from the repository root in a POSIX shell. For a GitHub
+checkout, update the temporary branch before running the checker, especially
+if you previously checked out `651faab`.
+
+```sh
+git fetch origin
+git switch test/fusion-hardware-qualification
+git merge --ff-only origin/test/fusion-hardware-qualification
+```
+
+If you received a current `fusion-check.bundle` instead, place it outside
+the working tree and fetch it from an up-to-date clone of piv-go.
 
 ```sh
 git fetch /path/to/fusion-check.bundle refs/heads/test/fusion-hardware-qualification:refs/heads/test/fusion-hardware-qualification
@@ -54,6 +63,16 @@ go run ./cmd/fusion-check --stage S2 --out "$work/sim-S2"
 go run ./cmd/fusion-check --stage S3 --out "$work/sim-S3"
 ```
 
+To reproduce the eight transport fault checks, run this simulator test.
+It drops five replies after commits and rejects three commands before
+transmission. Each case checks the last command sent and inspects the
+resulting slot on a separate read-only connection. Never simulate a lost
+response by unplugging a physical card.
+
+```sh
+go test ./cmd/fusion-check -run '^TestLifecycleStopsAtSimulatorFault$' -count=1 -v
+```
+
 ## S0 · Inspect the physical card
 
 Find the exact PC/SC reader name. Copy it locally, including any spaces
@@ -71,10 +90,24 @@ cat "$work/card-S0/summary.md"
 ```
 
 S0 reads the card identity, admin version, PIN and MGM retry metadata and
-all 24 key slots. It does not present credentials. Review `summary.md`.
-Copy the hexadecimal
-serial printed by S0 exactly as displayed. Do not convert the printed
-number on the card or include the serial in the results you share.
+all 24 key slots without presenting credentials. It repeats the reads
+after reconnecting. Review `summary.md` before entering any secrets.
+
+**Continue only after a complete inventory of 24 verified slots.**
+Check the metadata, standard object, mirror, SDK comparisons and the
+second read. Two identical errors, such as `6982` on both reads, cannot
+establish a slot's state. If a check fails, return the partial results
+and stop. A successful inventory can include occupied slots and low retry
+counts. It does not authorize writes.
+
+On Fusion a direct `6A82` without data can mean an empty public object.
+This alone does not prove the slot is empty. Both public views and the
+container metadata must agree. A failed GET RESPONSE after `61xx` cannot
+establish absence.
+
+Copy the hexadecimal serial printed by S0 exactly as displayed. Do not
+convert the printed number on the card or include the serial in the results
+you share.
 
 ```sh
 printf 'Hex serial from S0: '
@@ -201,12 +234,43 @@ signing for that slot. In either case a test key can remain on the card.
 A fresh S0 inspection with a new output directory is the only follow-up
 to run before review.
 
-The checker reserves a local stop file under `fusion-check/stops` in the
-user configuration directory before an active hardware run. It releases the
-reservation on clean completion. If the process exits unexpectedly or the
-check fails, keep the marker in place. It prevents another active run for
-that serial under the same user profile. Do not switch computers or user
-profiles to bypass it.
+### Local stop marker
+
+A `.stop` file prevents this checker from starting another active run for
+the same serial under your user profile. The file does not change card
+credentials or retry counters. S0 remains available.
+
+Before asking for credentials, the checker looks for an existing marker.
+It creates one immediately before the first sensitive exchange. Cancelling
+either prompt with Ctrl-C records `INTERRUPTED`. Neither cancellation nor
+a failure of the initial read-only checks creates a marker. The local
+configuration directory must support hard links and, on macOS and Linux,
+directory synchronization. If reservation fails, the checker stops before
+presenting credentials to the card.
+
+A rejected credential can consume a retry even if no key was
+written. After a rejection, lost response or uncertain write, leave the
+marker in place. Do not switch user profiles or computers to retry.
+
+### Reviewing a stale marker
+
+An earlier build (`651faab`) could leave a marker even before it contacted
+the card. To review a blocked run, use the marker path shown locally by the
+checker. The file lives under `fusion-check/stops` in the user configuration
+directory. Keep that path private.
+
+1. Confirm that all active checker processes for this card have exited.
+   Preserve the original results. Run S0 again with a new output directory.
+2. Have the maintainer compare both inventories, including identity, retry
+   counters and target slot state, and inspect the failure evidence. An
+   incomplete log or a zero count alone cannot prove that nothing was sent.
+3. Only if the maintainer confirms the marker is stale, for example after
+   cancellation at the old credential prompt, move **that single file**
+   to a private archive outside the stops directory. Keep other markers.
+   If a credential was rejected, anything may remain on the card, or the
+   cause is uncertain, leave the file in place and stop for investigation.
+4. Repeat S0 and review all prerequisites before scheduling a new active
+   stage. Never use marker removal to restore card retries.
 
 ## What to send back
 

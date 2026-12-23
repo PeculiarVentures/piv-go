@@ -52,6 +52,8 @@ func inventorySlotTags(slot piv.Slot) (metadata, standard, mirror uint) {
 type readReply struct {
 	data []byte
 	sw   uint16
+	// An unsuccessful continuation does not attest to a direct status.
+	unattested bool
 }
 
 func inventoryRead(client *piv.Client, cmd *iso7816.Command, tag uint) (readReply, error) {
@@ -60,12 +62,14 @@ func inventoryRead(client *piv.Client, cmd *iso7816.Command, tag uint) (readRepl
 	if err != nil {
 		return readReply{}, classifyFailure(err)
 	}
+	reply := readReply{data: resp.Data, sw: resp.StatusWord()}
 	if !evidence.SuccessfulResponse() {
 		if _, direct := evidence.DirectResponse(); !direct || resp.IsSuccess() {
-			return readReply{}, qualifyFailure("VERIFICATION", "card read response could not be attested")
+			reply.unattested = true
+			return reply, qualifyFailure("VERIFICATION", "card read response could not be attested")
 		}
 	}
-	return readReply{data: resp.Data, sw: resp.StatusWord()}, nil
+	return reply, nil
 }
 
 func inventoryMetadata(client *piv.Client, tag uint) (readReply, error) {
@@ -82,8 +86,9 @@ func inventoryPublic(client *piv.Client, tag uint, le int) (readReply, error) {
 }
 
 type inventoryProfile struct {
-	Admin string `json:"admin"`
-	Label string `json:"label_class,omitempty"`
+	Admin         string `json:"admin"`
+	Label         string `json:"label_class,omitempty"`
+	adminSelected bool
 }
 
 func verifyInventoryIdentity(client *piv.Client, serial *[]byte) error {
@@ -119,6 +124,7 @@ func readInventoryProfile(client *piv.Client, includeLabel bool) (inventoryProfi
 		return profile, err
 	}
 	if selected.sw == iso7816.SwSuccess {
+		profile.adminSelected = true
 		version, err := inventoryRead(client, &iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 8}, 0xDF30)
 		if err != nil {
 			return profile, err
@@ -165,8 +171,12 @@ func isFusionNFCLabel(data []byte) bool {
 type retryLimit struct{ Max, Left int }
 type retryLimits struct{ PIN, MGM retryLimit }
 
+func (limits retryLimits) available() bool {
+	return limits.PIN.Max > 0 && limits.MGM.Max > 0
+}
+
 func (limits retryLimits) full() bool {
-	return limits.PIN.Max > 0 && limits.PIN.Max == limits.PIN.Left && limits.MGM.Max > 0 && limits.MGM.Max == limits.MGM.Left
+	return limits.available() && limits.PIN.Max == limits.PIN.Left && limits.MGM.Max == limits.MGM.Left
 }
 
 func readRetryLimits(client *piv.Client) (retryLimits, error) {
@@ -257,13 +267,18 @@ type slotObservation struct {
 	keyMetadata                         *slotMetadata
 }
 
-func readSlotObservation(client *piv.Client, slot piv.Slot) (slotObservation, error) {
+func readSlotObservation(client *piv.Client, slot piv.Slot, includeMetadata bool) (slotObservation, error) {
 	object := slotObservation{slot: slot}
 	object.metadataTag, object.standardTag, object.mirrorTag = inventorySlotTags(slot)
 	var err error
-	object.metadata, err = inventoryMetadata(client, object.metadataTag)
-	if err != nil {
-		return object, err
+	if includeMetadata {
+		object.metadata, err = inventoryMetadata(client, object.metadataTag)
+		if err != nil {
+			return object, err
+		}
+		if object.metadata.sw == iso7816.SwSuccess {
+			object.keyMetadata = parseSlotMetadata(object.metadata.data, slot)
+		}
 	}
 	object.standard, err = inventoryPublic(client, object.standardTag, 256)
 	if err != nil {
@@ -272,9 +287,6 @@ func readSlotObservation(client *piv.Client, slot piv.Slot) (slotObservation, er
 	object.mirror, err = inventoryPublic(client, object.mirrorTag, 256)
 	if err != nil {
 		return object, err
-	}
-	if object.metadata.sw == iso7816.SwSuccess {
-		object.keyMetadata = parseSlotMetadata(object.metadata.data, slot)
 	}
 	return object, nil
 }
@@ -300,6 +312,9 @@ func (o slotObservation) empty() bool {
 }
 
 func (r readReply) emptyPublic() bool {
+	if r.unattested {
+		return false
+	}
 	switch r.sw {
 	case iso7816.SwSuccess:
 		return len(r.data) == 2 && r.data[0] == 0x53 && r.data[1] == 0x00
@@ -311,12 +326,21 @@ func (r readReply) emptyPublic() bool {
 }
 
 func (o slotObservation) comparable() bool {
+	return o.metadataState() != adapters.SlotStateUnknown &&
+		(o.standard.sw == iso7816.SwSuccess && !o.standard.unattested || o.standard.emptyPublic()) &&
+		(o.mirror.sw == iso7816.SwSuccess && !o.mirror.unattested || o.mirror.emptyPublic())
+}
+
+func (o slotObservation) metadataState() adapters.SlotState {
 	m := o.keyMetadata
-	known := m != nil && (*m == (slotMetadata{byte(o.slot), 0x03, 0xFF, 0x00}) ||
-		m.status8A == 0x05 && m.algorithm80 != 0xFF && (m.state9D == 0x00 || m.state9D == 0x55 || m.state9D == 0xAA))
-	return known &&
-		(o.standard.sw == iso7816.SwSuccess || o.standard.emptyPublic()) &&
-		(o.mirror.sw == iso7816.SwSuccess || o.mirror.emptyPublic())
+	switch {
+	case m != nil && *m == (slotMetadata{byte(o.slot), 0x03, 0xFF, 0x00}):
+		return adapters.SlotStateAbsent
+	case m != nil && m.status8A == 0x05 && m.algorithm80 != 0xFF && (m.state9D == 0x00 || m.state9D == 0x55 || m.state9D == 0xAA):
+		return adapters.SlotStatePresent
+	default:
+		return adapters.SlotStateUnknown
+	}
 }
 
 func (o slotObservation) conflictingPublic() bool {
@@ -333,9 +357,12 @@ func (o slotObservation) conflictingPublic() bool {
 
 func sameSlotObservation(a, b slotObservation) bool {
 	return a.slot == b.slot &&
-		a.metadata.sw == b.metadata.sw && bytes.Equal(a.metadata.data, b.metadata.data) &&
-		a.standard.sw == b.standard.sw && bytes.Equal(a.standard.data, b.standard.data) &&
-		a.mirror.sw == b.mirror.sw && bytes.Equal(a.mirror.data, b.mirror.data)
+		sameReadReply(a.metadata, b.metadata) && sameReadReply(a.standard, b.standard) &&
+		sameReadReply(a.mirror, b.mirror)
+}
+
+func sameReadReply(a, b readReply) bool {
+	return !a.unattested && !b.unattested && a.sw != 0 && a.sw == b.sw && bytes.Equal(a.data, b.data)
 }
 
 type objectEvidence struct {
@@ -362,11 +389,148 @@ type snapshotEvidence struct {
 	SDKMetadata string         `json:"sdk_metadata,omitempty"`
 }
 
+type inventoryPass struct {
+	profile    inventoryProfile
+	recognized bool
+	limits     retryLimits
+	slots      slotSet
+	evidence   map[piv.Slot]snapshotEvidence
+}
+
+type inventoryAudit struct {
+	Profile  string               `json:"profile"`
+	Counters string               `json:"counters"`
+	Slots    []inventorySlotAudit `json:"slots"`
+}
+
+type inventorySlotAudit struct {
+	Slot     string   `json:"slot"`
+	Metadata bool     `json:"metadata_verified"`
+	Standard bool     `json:"standard_verified"`
+	Mirror   bool     `json:"mirror_verified"`
+	SDK      bool     `json:"sdk_consistent"`
+	Reopened bool     `json:"reopen_verified"`
+	Issues   []string `json:"issues,omitempty"`
+}
+
+func auditInventory(initial, reopened inventoryPass) inventoryAudit {
+	audit := inventoryAudit{Profile: "unverified", Counters: "unverified"}
+	if initial.recognized && reopened.recognized {
+		if initial.profile == reopened.profile {
+			audit.Profile = "verified"
+		} else {
+			audit.Profile = "changed after reopening"
+		}
+	}
+	if initial.limits.available() && reopened.limits.available() {
+		switch {
+		case initial.limits != reopened.limits:
+			audit.Counters = "changed after reopening"
+		case !initial.limits.full():
+			audit.Counters = "below configured limits"
+		default:
+			audit.Counters = "full"
+		}
+	}
+	for _, slot := range fusionSlots {
+		audit.Slots = append(audit.Slots, auditInventorySlot(slot, initial, reopened))
+	}
+	return audit
+}
+
+func auditInventorySlot(slot piv.Slot, initial, reopened inventoryPass) inventorySlotAudit {
+	audit := inventorySlotAudit{Slot: slot.String(), Metadata: true, Standard: true, Mirror: true, SDK: true}
+	for _, visit := range []struct {
+		name string
+		pass inventoryPass
+	}{{"initial", initial}, {"reopened", reopened}} {
+		o := visit.pass.slots[slot]
+		e := visit.pass.evidence[slot]
+		issue := func(detail string) { audit.Issues = append(audit.Issues, visit.name+" "+detail) }
+		if o.metadataState() == adapters.SlotStateUnknown {
+			audit.Metadata = false
+			issue("metadata " + observationType(e.Metadata))
+		}
+		standardOK := validPublicEvidence(e.Standard)
+		mirrorOK := validPublicEvidence(e.Mirror)
+		if !standardOK {
+			audit.Standard = false
+			issue("standard object " + observationType(e.Standard))
+		}
+		if !mirrorOK {
+			audit.Mirror = false
+			issue("mirror object " + observationType(e.Mirror))
+		}
+		if standardOK && mirrorOK && o.conflictingPublic() {
+			issue("public views conflict")
+		}
+		if o.metadataState() == adapters.SlotStateAbsent && o.hasStoredPublicTemplate() {
+			issue("stored public template conflicts with empty vendor metadata")
+		}
+		if e.SDKMetadata != "match" {
+			audit.SDK = false
+			issue("SDK metadata " + sdkStatus(e.SDKMetadata))
+		}
+		switch e.SDKPublic {
+		case "match-empty", "match-key", "sdk-recovers-vendor-rsa-template":
+		default:
+			audit.SDK = false
+			issue("SDK public " + sdkStatus(e.SDKPublic))
+		}
+	}
+	switch {
+	case !audit.Metadata || !audit.Standard || !audit.Mirror:
+		audit.Issues = append(audit.Issues, "reopen comparison incomplete")
+	case !sameSlotObservation(initial.slots[slot], reopened.slots[slot]):
+		audit.Issues = append(audit.Issues, "reopened observations changed")
+	default:
+		audit.Reopened = true
+	}
+	return audit
+}
+
+func (o slotObservation) hasStoredPublicTemplate() bool {
+	for _, reply := range []readReply{o.standard, o.mirror} {
+		if description, valid := observedPublicKey(reply); valid && description.StoredTemplateKey != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func validPublicEvidence(e objectEvidence) bool {
+	return e.Type == "empty" || e.Type == "certificate" || e.Type == "public-template"
+}
+
+func observationType(e objectEvidence) string {
+	if e.Type == "" {
+		return "unobserved"
+	}
+	return e.Type
+}
+
+func sdkStatus(status string) string {
+	if status == "" {
+		return "unobserved"
+	}
+	return status
+}
+
 func (o slotObservation) evidence(step string) snapshotEvidence {
 	evidence := snapshotEvidence{
 		Step: step, Slot: o.slot.String(), Empty: o.empty(),
-		Metadata: objectEvidence{Tag: fmt.Sprintf("%06X", o.metadataTag), SW: fmt.Sprintf("%04X", o.metadata.sw), Length: len(o.metadata.data)},
+		Metadata: o.metadata.objectEvidence(o.metadataTag),
 		Standard: o.standard.publicEvidence(o.standardTag), Mirror: o.mirror.publicEvidence(o.mirrorTag),
+	}
+	switch o.metadataState() {
+	case adapters.SlotStateAbsent:
+		evidence.Metadata.Type = "empty-container"
+	case adapters.SlotStatePresent:
+		evidence.Metadata.Type = "installed-container"
+	default:
+		if o.metadata.sw == iso7816.SwSuccess && !o.metadata.unattested {
+			evidence.Metadata.Type = "unclassified"
+		}
 	}
 	if m := o.keyMetadata; m != nil {
 		evidence.Ref = fmt.Sprintf("%02X", m.type83)
@@ -377,12 +541,24 @@ func (o slotObservation) evidence(step string) snapshotEvidence {
 	return evidence
 }
 
+func (r readReply) objectEvidence(tag uint) objectEvidence {
+	e := objectEvidence{Tag: fmt.Sprintf("%06X", tag), Length: len(r.data), Type: "unobserved"}
+	if r.sw != 0 {
+		e.SW = fmt.Sprintf("%04X", r.sw)
+		e.Type = "unavailable"
+	}
+	if r.unattested {
+		e.Type = "unverified"
+	}
+	return e
+}
+
 func (r readReply) publicEvidence(tag uint) objectEvidence {
-	e := objectEvidence{Tag: fmt.Sprintf("%06X", tag), SW: fmt.Sprintf("%04X", r.sw), Length: len(r.data), Type: "unavailable"}
+	e := r.objectEvidence(tag)
 	switch {
 	case r.emptyPublic():
 		e.Type = "empty"
-	case r.sw == iso7816.SwSuccess:
+	case r.sw == iso7816.SwSuccess && !r.unattested:
 		d, valid := observedPublicKey(r)
 		switch {
 		case !valid:
@@ -431,34 +607,43 @@ func vendorShortRSATemplate(data []byte) bool {
 	}
 }
 
-func sdkInventoryEvidence(a *safenet.Adapter, session *adapters.Session, o slotObservation, evidence *snapshotEvidence) {
+func sdkInventoryEvidence(a *safenet.Adapter, session *adapters.Session, g *guard, o slotObservation, evidence *snapshotEvidence) error {
 	state, err := a.FusionSlotStatus(session, o.slot)
 	switch {
-	case err != nil || o.keyMetadata == nil:
+	case err != nil || o.metadataState() == adapters.SlotStateUnknown:
 		evidence.SDKMetadata = "unverified"
-	case state == adapters.SlotStateAbsent && o.keyMetadata.status8A == 0x03:
-		evidence.SDKMetadata = "match"
-	case state == adapters.SlotStatePresent && o.keyMetadata.status8A == 0x05:
+	case state == o.metadataState():
 		evidence.SDKMetadata = "match"
 	default:
 		evidence.SDKMetadata = "mismatch"
 	}
+	if g.halted() {
+		return errors.Join(errGuardPolicy, err)
+	}
 	d, err := a.DescribeSlot(session, o.slot)
 	if err != nil || d.PublicKeyError != nil {
 		evidence.SDKPublic = "unverified"
-		return
+		if g.halted() {
+			return errors.Join(errGuardPolicy, err, d.PublicKeyError)
+		}
+		return nil
 	}
 	evidence.SDKPublic = compareInventoryPublic(d, o, evidence)
+	if g.halted() {
+		return errGuardPolicy
+	}
+	return nil
 }
 
 func compareInventoryPublic(d adapters.SlotDescription, o slotObservation, e *snapshotEvidence) string {
-	if d.PublicKey == nil && o.standard.emptyPublic() && o.mirror.emptyPublic() {
+	if d.PublicKey == nil && d.CertState == adapters.SlotStateAbsent && o.standard.emptyPublic() && o.mirror.emptyPublic() {
 		return "match-empty"
 	}
 	if d.PublicKey == nil {
 		return "mismatch"
 	}
 	recovered := false
+	var expectedCertificate []byte
 	for _, view := range []struct {
 		r readReply
 		e objectEvidence
@@ -470,7 +655,17 @@ func compareInventoryPublic(d adapters.SlotDescription, o slotObservation, e *sn
 		if !ok || public.PublicKey == nil || !piv.PublicKeysEqual(d.PublicKey, public.PublicKey) {
 			return "mismatch"
 		}
+		if public.CertState == adapters.SlotStatePresent {
+			if expectedCertificate != nil && !bytes.Equal(expectedCertificate, public.CertDER) {
+				return "mismatch"
+			}
+			expectedCertificate = public.CertDER
+		}
 		recovered = recovered || view.e.TemplateLength > 0 && view.e.ActualLength == view.e.TemplateLength+2
+	}
+	if expectedCertificate == nil && d.CertState != adapters.SlotStateAbsent ||
+		expectedCertificate != nil && (d.CertState != adapters.SlotStatePresent || !bytes.Equal(expectedCertificate, d.CertDER)) {
+		return "mismatch"
 	}
 	if recovered {
 		return "sdk-recovers-vendor-rsa-template"
@@ -482,7 +677,7 @@ func observedPublicKey(reply readReply) (adapters.SlotDescription, bool) {
 	if reply.emptyPublic() {
 		return adapters.SlotDescription{CertState: adapters.SlotStateAbsent}, true
 	}
-	if reply.sw != iso7816.SwSuccess {
+	if reply.sw != iso7816.SwSuccess || reply.unattested {
 		return adapters.SlotDescription{}, false
 	}
 	data := reply.data
@@ -493,7 +688,7 @@ func observedPublicKey(reply readReply) (adapters.SlotDescription, bool) {
 		data[8] += 2
 	}
 	d := adapterslots.DescribeDataObject(data, nil)
-	return d, d.PublicKeyError == nil
+	return d, d.PublicKeyError == nil && d.PublicKey != nil
 }
 
 func verifyOwnedPublic(observed slotObservation, public crypto.PublicKey, certificate []byte) error {
@@ -536,6 +731,7 @@ func withInventoryConnection(cfg runConfig, tc testCase, callback func(*adapters
 		return 0, qualifyFailure("TRANSPORT", "opening a fresh card connection failed")
 	}
 	g := newGuard(card, tc, cfg.Emit)
+	g.beforeSensitive = cfg.BeforeSensitive
 	defer func() {
 		mgm = g.authCount()
 		if closeErr := g.Close(); closeErr != nil && err == nil {

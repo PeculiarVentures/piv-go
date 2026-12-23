@@ -167,7 +167,7 @@ func TestSimulatorStageStopsWithoutRetryOrCleanup(t *testing.T) {
 			}
 			rows := (options{stage: trial.stage}).selectedPlan()
 			cfg := runConfig{Open: func() (piv.Card, error) { return device.Connect() }, Reader: device.Info().ReaderName, Cred: cred}
-			failure := runRows(cfg, rows, r)
+			failure, _ := runRows(cfg, rows, r)
 			m := newManifest(trial.stage, "STOPPED", failure, backendInfo{Name: "sim"}, rows)
 			if err := r.finish(m, rows); err != nil {
 				t.Fatal(err)

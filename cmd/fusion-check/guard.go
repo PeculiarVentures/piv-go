@@ -24,6 +24,8 @@ type guard struct {
 	card piv.Card
 	tc   testCase
 	emit emitFunc
+	// Set by the connection owner before the guard is used.
+	beforeSensitive func() error
 
 	name       string
 	stop       error
@@ -226,6 +228,14 @@ func (g *guard) Transmit(raw []byte) ([]byte, error) {
 	action, ok := g.allow(cmd)
 	if !ok {
 		return nil, g.block(number)
+	}
+	if action.critical() && g.beforeSensitive != nil {
+		if err := g.beforeSensitive(); err != nil {
+			g.latch(errStopMarker)
+			_ = g.trace(number, cmd, action, nil, "stop-marker-failure")
+			return nil, errors.Join(iso7816.ErrNotTransmitted, errStopMarker)
+		}
+		g.beforeSensitive = nil
 	}
 
 	g.admit(action)

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 )
 
 type matrixRow struct {
@@ -29,6 +30,7 @@ type report struct {
 	inventoryProfile  inventoryProfile
 	inventoryCounters retryLimits
 	inventorySlots    map[string]snapshotEvidence
+	inventoryAudit    inventoryAudit
 }
 
 type eventRecord struct {
@@ -102,6 +104,8 @@ func (r *report) emitFor(tc testCase) emitFunc {
 				r.inventoryCounters = evidence
 			case snapshotEvidence:
 				r.inventorySlots[evidence.Slot] = evidence
+			case inventoryAudit:
+				r.inventoryAudit = evidence
 			}
 		}
 		return r.failed
@@ -150,11 +154,13 @@ func newManifest(stage, status, failure string, source backendInfo, rows []matri
 }
 
 func (r *report) finish(m manifest, rows []matrixRow) error {
+	return r.finishWithSync(m, rows, syncDirectory)
+}
+
+func (r *report) finishWithSync(m manifest, rows []matrixRow, syncDir func(string) error) error {
 	eventsErr := errors.Join(r.failed, r.events.Sync(), r.events.Close())
-	if eventsErr != nil {
-		m.Status, m.Failure = "STOPPED", "OUTPUT"
-	}
-	matrixErr := writeEvidence(r.dir, "matrix.csv", func(w io.Writer) error {
+	matrixFile, matrixOpenErr := createEvidence(r.dir, "matrix.csv")
+	matrixErr := writeEvidence(matrixFile, matrixOpenErr, func(w io.Writer) error {
 		writer := csv.NewWriter(w)
 		header := []string{"case_id", "stage", "operation", "slot", "algorithm", "selected", "outcome",
 			"create", "metadata", "public", "signature", "certificate", "cleanup", "empty", "neighbors",
@@ -176,21 +182,25 @@ func (r *report) finish(m manifest, rows []matrixRow) error {
 		writer.Flush()
 		return writer.Error()
 	})
-	if matrixErr != nil {
+	summaryFile, summaryOpenErr := createEvidence(r.dir, "summary.md")
+	manifestFile, manifestOpenErr := createEvidence(r.dir, "manifest.json")
+	// Make the final filenames durable before writing either reported status.
+	directoryErr := errors.Join(syncDir(r.dir), syncDir(filepath.Dir(r.dir)))
+	if errors.Join(eventsErr, matrixErr, summaryOpenErr, manifestOpenErr, directoryErr) != nil {
 		m.Status, m.Failure = "STOPPED", "OUTPUT"
 	}
-	summaryErr := writeEvidence(r.dir, "summary.md", func(w io.Writer) error {
+	summaryErr := writeEvidence(summaryFile, summaryOpenErr, func(w io.Writer) error {
 		return r.writeSummary(w, m, rows)
 	})
 	if summaryErr != nil {
 		m.Status, m.Failure = "STOPPED", "OUTPUT"
 	}
-	manifestErr := writeEvidence(r.dir, "manifest.json", func(w io.Writer) error {
+	manifestErr := writeEvidence(manifestFile, manifestOpenErr, func(w io.Writer) error {
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(m)
 	})
-	return errors.Join(eventsErr, matrixErr, summaryErr, manifestErr, syncDirectory(r.dir), syncDirectory(filepath.Dir(r.dir)))
+	return errors.Join(eventsErr, matrixErr, directoryErr, summaryErr, manifestErr)
 }
 
 func (r *report) writeSummary(w io.Writer, m manifest, rows []matrixRow) error {
@@ -237,25 +247,79 @@ func (r *report) writeInventorySummary(w io.Writer) error {
 	if profile.Label == "" {
 		profile.Label = "unverified"
 	}
-	if _, err := fmt.Fprintf(w, "\n## Inventory\n\nAdmin `%s` · Label class `%s` · PIN retries `%s` · MGM retries `%s`.\n\n| Slot | Confirmed empty | Metadata SW | Standard object | Mirror object |\n| --- | --- | --- | --- | --- |\n",
+	if _, err := fmt.Fprintf(w, "\n## Inventory\n\nAdmin `%s` · Label class `%s` · PIN retries `%s` · MGM retries `%s`.\n",
 		profile.Admin, profile.Label, retrySummary(r.inventoryCounters.PIN), retrySummary(r.inventoryCounters.MGM)); err != nil {
+		return err
+	}
+	audits := make(map[string]inventorySlotAudit, len(fusionSlots))
+	var verified, metadata, standard, mirror, sdk, reopened int
+	for _, audit := range r.inventoryAudit.Slots {
+		audits[audit.Slot] = audit
+		if len(audit.Issues) == 0 {
+			verified++
+		}
+		if audit.Metadata {
+			metadata++
+		}
+		if audit.Standard {
+			standard++
+		}
+		if audit.Mirror {
+			mirror++
+		}
+		if audit.SDK {
+			sdk++
+		}
+		if audit.Reopened {
+			reopened++
+		}
+	}
+	if _, err := fmt.Fprintf(w, "\nProfile %s. Retry counters %s.\n\nVerified %d/%d slots. Across both reads, %d had validated metadata, %d validated standard views, %d validated mirror views, %d SDK consistency, and %d matching reopened observations.\n",
+		sdkStatus(r.inventoryAudit.Profile), sdkStatus(r.inventoryAudit.Counters),
+		verified, len(fusionSlots), metadata, standard, mirror, sdk, reopened); err != nil {
+		return err
+	}
+	if r.inventoryAudit.Counters == "below configured limits" {
+		if _, err := fmt.Fprintln(w, "\nActive stages require both counters to be full."); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(w, "\n| Slot | Confirmed empty | Metadata SW | Standard object | Mirror object | SDK metadata | SDK public | Issues |\n| --- | --- | --- | --- | --- | --- | --- | --- |"); err != nil {
 		return err
 	}
 	for _, slot := range fusionSlots {
 		e, exists := r.inventorySlots[slot.String()]
-		if !exists {
-			if _, err := fmt.Fprintf(w, "| `%s` | Unverified | — | — | — |\n", slot); err != nil {
-				return err
+		audit, audited := audits[slot.String()]
+		issues := "Unobserved"
+		empty := "Unverified"
+		if audited {
+			issues = strings.Join(audit.Issues, ", ")
+			if issues == "" {
+				issues = "—"
+				empty = emptySummary(e.Empty)
 			}
-			continue
 		}
-		if _, err := fmt.Fprintf(w, "| `%s` | %s | `%s` | `%s` %s (`%s`) | `%s` %s (`%s`) |\n",
-			slot, emptySummary(e.Empty), e.Metadata.SW, e.Standard.Tag, e.Standard.Type, e.Standard.SW,
-			e.Mirror.Tag, e.Mirror.Type, e.Mirror.SW); err != nil {
+		metadataSW := "—"
+		if exists && e.Metadata.SW != "" {
+			metadataSW = fmt.Sprintf("`%s`", e.Metadata.SW)
+		}
+		if _, err := fmt.Fprintf(w, "| `%s` | %s | %s | %s | %s | %s | %s | %s |\n",
+			slot, empty, metadataSW, inventoryObjectSummary(e.Standard), inventoryObjectSummary(e.Mirror),
+			sdkStatus(e.SDKMetadata), sdkStatus(e.SDKPublic), issues); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func inventoryObjectSummary(e objectEvidence) string {
+	if e.Tag == "" {
+		return "—"
+	}
+	if e.SW == "" {
+		return fmt.Sprintf("`%s` %s", e.Tag, e.Type)
+	}
+	return fmt.Sprintf("`%s` %s (`%s`)", e.Tag, e.Type, e.SW)
 }
 
 func retrySummary(counter retryLimit) string {
@@ -272,10 +336,9 @@ func emptySummary(empty bool) string {
 	return "No"
 }
 
-func writeEvidence(dir, name string, write func(io.Writer) error) error {
-	file, err := createEvidence(dir, name)
-	if err != nil {
-		return err
+func writeEvidence(file *os.File, openErr error, write func(io.Writer) error) error {
+	if openErr != nil {
+		return openErr
 	}
 	return errors.Join(write(file), file.Sync(), file.Close())
 }

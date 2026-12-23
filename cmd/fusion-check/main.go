@@ -76,7 +76,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Could not create the evidence bundle. Use a new directory with an existing, writable parent.")
 		return 1
 	}
-	return runSelected(opts, rows, report, stdout, stderr)
+	return runSelected(opts, rows, report, stdout, stderr, physicalEnvironment{
+		open: physicalBackend, configDir: os.UserConfigDir, readCredentials: readPhysicalCredentials, syncDir: syncDirectory,
+	})
 }
 
 func parseOptions(args []string) (options, error) {
@@ -182,16 +184,23 @@ func (opts options) selectedPlan() []matrixRow {
 	return rows
 }
 
-func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Writer) int {
+type physicalEnvironment struct {
+	open            func(string) (*backend, error)
+	configDir       func() (string, error)
+	readCredentials func(io.Writer) (credentials, error)
+	syncDir         func(string) error
+}
+
+func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Writer, physical physicalEnvironment) int {
 	source := backendInfo{Name: "sim", Image: simulatorImage}
 	openBackend := simulatorBackend
 	if opts.reader != "" {
 		source = backendInfo{Name: "pcsc"}
-		openBackend = func() (*backend, error) { return physicalBackend(opts.reader) }
+		openBackend = func() (*backend, error) { return physical.open(opts.reader) }
 	}
 	var failure string
 	var lock *stopMarker
-	var beganCases bool
+	var retainMarker bool
 	b, openErr := openBackend()
 	if openErr != nil {
 		failure = "BACKEND"
@@ -206,14 +215,33 @@ func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Wr
 	} else {
 		cfg := runConfig{Open: b.open, Reader: b.reader, Serial: opts.serial, Cred: b.cred}
 		if opts.reader != "" && opts.stage != "S0" {
-			lock, failure = reservePhysicalRun(opts.serial, stderr)
-			if failure == "" {
-				var err error
-				cfg.Cred, err = readPhysicalCredentials(stderr)
-				if err != nil {
-					failure = "CREDENTIAL_INPUT"
-					fmt.Fprintln(stderr, err)
+			var path string
+			configDir, err := physical.configDir()
+			if err == nil {
+				path = stopMarkerPath(configDir, opts.serial)
+				err = checkStopMarker(path)
+			}
+			if err != nil {
+				printMarkerFailure(stderr, path, err)
+				failure = "STOP_MARKER"
+			} else if cfg.Cred, err = physical.readCredentials(stderr); err != nil {
+				fmt.Fprintln(stderr, err)
+				failure = "CREDENTIAL_INPUT"
+				if errors.Is(err, errCredentialInterrupted) {
+					failure = "INTERRUPTED"
 				}
+			}
+			cfg.BeforeSensitive = func() error {
+				var err error
+				if lock != nil {
+					err = lock.checkOwnership()
+				} else {
+					lock, err = acquireStopMarker(path, physical.syncDir)
+				}
+				if err != nil {
+					printMarkerFailure(stderr, path, err)
+				}
+				return err
 			}
 		}
 		defer clear(cfg.Cred.MGM)
@@ -221,13 +249,25 @@ func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Wr
 			cfg.ShowSerial = func(serial []byte) { fmt.Fprintf(file, "Card serial (local only) %X\n", serial) }
 		}
 		if failure == "" {
-			beganCases = true
-			failure = runRows(cfg, rows, r)
+			failure, retainMarker = runRows(cfg, rows, r)
 		}
 		if err := b.close(); err != nil && failure == "" {
 			failure = "TRANSPORT"
 		}
 		source = b.info
+	}
+	if lock != nil {
+		switch {
+		case retainMarker:
+			fmt.Fprintf(stderr, "Physical writes remain blocked by the persistent stop marker at %s\n", lock.path)
+		default:
+			if err := lock.release(physical.syncDir); err != nil {
+				if failure == "" {
+					failure = "STOP_MARKER"
+				}
+				fmt.Fprintf(stderr, "Could not durably remove the persistent stop marker at %s\n", lock.path)
+			}
+		}
 	}
 	status := "COMPLETE"
 	if failure != "" {
@@ -238,16 +278,6 @@ func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Wr
 		failure = "OUTPUT"
 		fmt.Fprintln(stderr, "Could not finish the evidence bundle.")
 	}
-	if lock != nil {
-		if failure == "" || !beganCases {
-			if err := lock.release(); err != nil {
-				failure = "STOP_MARKER"
-				fmt.Fprintln(stderr, "Could not remove the persistent stop marker.")
-			}
-		} else {
-			fmt.Fprintln(stderr, "The persistent stop marker blocks further write runs for this serial.")
-		}
-	}
 	if failure != "" {
 		fmt.Fprintf(stderr, "%s stopped (%s). See the evidence bundle.\n", opts.stage, failure)
 		return 1
@@ -257,7 +287,7 @@ func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Wr
 	return 0
 }
 
-func runRows(cfg runConfig, rows []matrixRow, report *report) string {
+func runRows(cfg runConfig, rows []matrixRow, report *report) (failure string, retainMarker bool) {
 	if cfg.State == nil {
 		cfg.State = &stageState{}
 	}
@@ -266,36 +296,54 @@ func runRows(cfg runConfig, rows []matrixRow, report *report) string {
 		if !row.Selected {
 			continue
 		}
-		cfg.Emit = report.emitFor(row.Case)
-		if err := cfg.Emit("case-start", struct {
+		caseConfig := cfg
+		caseConfig.Emit = report.emitFor(row.Case)
+		if err := caseConfig.Emit("case-start", struct {
 			PlannedMGM int `json:"planned_mgm"`
 		}{row.Case.plannedMGM()}); err != nil {
-			return "OUTPUT"
+			return "OUTPUT", false
 		}
-		res, err := runCase(cfg, row.Case)
+		var sensitiveStarted bool
+		if cfg.BeforeSensitive != nil {
+			caseConfig.BeforeSensitive = func() error {
+				if err := cfg.BeforeSensitive(); err != nil {
+					return err
+				}
+				sensitiveStarted = true
+				return nil
+			}
+		}
+		res, err := runCase(caseConfig, row.Case)
+		retainMarker = sensitiveStarted && (res.Cleanup != pass || res.Empty != pass || res.Neighbors != pass || res.Remaining != "NONE")
+		if err == nil && retainMarker {
+			err = qualifyFailure("VERIFICATION", "physical case did not confirm cleanup")
+			res.Failure = "VERIFICATION"
+		}
 		row.Outcome = "PASS"
 		if res.Create == "SKIPPED" && err == nil {
 			row.Outcome = "SKIPPED"
 		}
 		if err != nil {
 			row.Outcome = "FAIL"
-			if res.Failure == "" {
+			if errors.Is(err, errStopMarker) {
+				res.Failure = "STOP_MARKER"
+			} else if res.Failure == "" {
 				res.Failure = "SDK"
 			}
 		}
 		row.Result = res
-		if err := cfg.Emit("case-end", struct {
+		if err := caseConfig.Emit("case-end", struct {
 			Outcome   string `json:"outcome"`
 			Step      string `json:"step,omitempty"`
 			Failure   string `json:"failure,omitempty"`
 			Remaining string `json:"remaining,omitempty"`
 			ActualMGM int    `json:"actual_mgm"`
 		}{row.Outcome, res.Step, res.Failure, res.Remaining, res.MGM}); err != nil {
-			return "OUTPUT"
+			return "OUTPUT", retainMarker
 		}
 		if err != nil {
-			return res.Failure
+			return res.Failure, retainMarker
 		}
 	}
-	return ""
+	return "", false
 }

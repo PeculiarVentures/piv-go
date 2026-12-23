@@ -146,7 +146,7 @@ func (r *lifecycle) clearKey() error {
 		phase = "reset-slot"
 		remove = r.adapter.ResetSlotWithResult
 	}
-	err := r.runAction(action{
+	return r.runAction(action{
 		step: phase, phase: phase, result: &r.report.Cleanup, mutates: true, uncertain: "POSSIBLE_KEY",
 		apply: func(session *adapters.Session) error {
 			res, err := remove(session, r.tc.Slot)
@@ -168,10 +168,6 @@ func (r *lifecycle) clearKey() error {
 			return nil
 		},
 	})
-	if err == nil {
-		r.report.Remaining = "NONE"
-	}
-	return err
 }
 
 func createSyntheticCertificate(signer crypto.Signer, serial int64) ([]byte, error) {

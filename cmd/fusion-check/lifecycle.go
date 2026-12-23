@@ -38,6 +38,8 @@ func classifyFailure(err error) *qualificationFailure {
 	var credential *piv.CredentialRejectedError
 	var end *piv.TransactionEndError
 	switch {
+	case errors.Is(err, errStopMarker):
+		return qualifyFailure("STOP_MARKER", "persistent stop protection could not be established")
 	case errors.Is(err, errGuardTrace):
 		return qualifyFailure("OUTPUT", "writing the redacted event failed")
 	case errors.Is(err, errGuardTransport), errors.Is(err, errCardTransport), errors.As(err, &end):
@@ -176,86 +178,89 @@ func (r *lifecycle) connection(active bool, fn func(*adapters.Session, *guard, i
 	return err
 }
 
-func (r *lifecycle) readSlots(session *adapters.Session, step string, reportSDK bool) (slotSet, error) {
+func (r *lifecycle) readSlots(session *adapters.Session, g *guard, step string, inventory *inventoryPass) (slotSet, error) {
 	slots := make(slotSet, len(fusionSlots))
 	for _, slot := range fusionSlots {
-		o, err := readSlotObservation(session.Client, slot)
-		if err != nil {
-			return nil, err
-		}
+		o, readErr := readSlotObservation(session.Client, slot, inventory == nil || inventory.profile.adminSelected)
 		slots[slot] = o
 		evidence := o.evidence(step)
-		if reportSDK {
-			sdkInventoryEvidence(r.adapter, session, o, &evidence)
+		if inventory != nil {
+			if readErr == nil && inventory.recognized {
+				readErr = sdkInventoryEvidence(r.adapter, session, g, o, &evidence)
+			}
+			inventory.evidence[slot] = evidence
 		}
 		if err := r.event("snapshot", evidence); err != nil {
-			return nil, err
+			return slots, err
+		}
+		if readErr != nil {
+			return slots, readErr
 		}
 	}
 	return slots, nil
 }
 
 func (r *lifecycle) runInventory() error {
-	var firstProfile inventoryProfile
-	var firstSlots slotSet
-	var firstLimits retryLimits
-	for _, step := range []string{"inventory", "inventory-reopen"} {
+	r.report.Metadata, r.report.Public = fail, fail
+	var visits [2]inventoryPass
+	var visitErr error
+	for index, step := range []string{"inventory", "inventory-reopen"} {
 		r.report.Step = step
 		if err := r.stepEvent("BEGIN"); err != nil {
 			return err
 		}
-		err := r.connection(false, func(session *adapters.Session, _ *guard, profile inventoryProfile) error {
+		visit := &visits[index]
+		visit.evidence = make(map[piv.Slot]snapshotEvidence, len(fusionSlots))
+		visitErr = r.connection(false, func(session *adapters.Session, g *guard, profile inventoryProfile) error {
+			visit.profile = profile
+			visit.recognized = profile.Admin == "v4.00" && r.adapter.SupportsRetiredSlots(session)
 			if err := r.event("profile", profile); err != nil {
 				return err
 			}
-			var limits retryLimits
-			if profile.Admin == "v4.00" {
-				var err error
-				limits, err = readRetryLimits(session.Client)
-				if err != nil {
-					return err
-				}
-				if err := r.event("retry-limits", limits); err != nil {
-					return err
-				}
+			var readErr error
+			if profile.adminSelected {
+				visit.limits, readErr = readRetryLimits(session.Client)
 			}
-			slots, err := r.readSlots(session, step, profile.Admin == "v4.00" && r.adapter.SupportsRetiredSlots(session))
-			if err != nil {
+			if err := r.event("retry-limits", visit.limits); err != nil {
 				return err
 			}
-			if firstSlots == nil {
-				firstProfile, firstSlots, firstLimits = profile, slots, limits
-				return nil
+			if readErr != nil {
+				return readErr
 			}
-			if firstProfile != profile {
-				return qualifyFailure("PROFILE", "card profile changed after reopening")
-			}
-			if firstLimits != limits {
-				return qualifyFailure("COUNTER", "credential retry counters changed after reopening")
-			}
-			for _, slot := range fusionSlots {
-				if !sameSlotObservation(firstSlots[slot], slots[slot]) {
-					return qualifyFailure("VERIFICATION", fmt.Sprintf("slot %s changed after reopening", slot))
-				}
-			}
-			return nil
+			visit.slots, readErr = r.readSlots(session, g, step, visit)
+			return readErr
 		})
-		if err != nil {
-			r.report.Metadata, r.report.Public = fail, fail
+		if visitErr != nil {
+			break
+		}
+		if err := r.stepEvent("OBSERVED"); err != nil {
 			return err
 		}
-		if err := r.stepEvent(pass); err != nil {
-			return err
+	}
+	audit := auditInventory(visits[0], visits[1])
+	if err := r.event("inventory-audit", audit); err != nil {
+		return err
+	}
+	if visitErr != nil {
+		return visitErr
+	}
+	r.report.Step = "inventory-validation"
+	if audit.Profile != "verified" {
+		return qualifyFailure("PROFILE", "the Fusion v4.00 profile did not match across both inventory reads")
+	}
+	if audit.Counters != "full" && audit.Counters != "below configured limits" {
+		return qualifyFailure("COUNTER", "credential retry counters were unavailable or changed between inventory reads")
+	}
+	for _, slot := range audit.Slots {
+		if len(slot.Issues) != 0 {
+			return qualifyFailure("VERIFICATION", "slot inventory was incomplete or inconsistent")
 		}
 	}
 	r.report.Metadata, r.report.Public = pass, pass
-	if firstProfile.Admin != "v4.00" {
-		r.report.Metadata = skipped
-	}
 	if r.cfg.ShowSerial != nil {
 		r.cfg.ShowSerial(bytes.Clone(r.state.serial))
 	}
-	return nil
+	return r.stepEvent(pass)
 }
 
 func (r *lifecycle) checkNeighbors(slots slotSet) error {
@@ -282,7 +287,7 @@ func (r *lifecycle) runActiveCase() error {
 	}
 	err := r.connection(true, func(session *adapters.Session, _ *guard, _ inventoryProfile) error {
 		var err error
-		r.before, err = r.readSlots(session, r.report.Step, false)
+		r.before, err = r.readSlots(session, nil, r.report.Step, nil)
 		return err
 	})
 	if err != nil {
@@ -317,11 +322,7 @@ func (r *lifecycle) runActiveCase() error {
 			return err
 		}
 	}
-	if err := r.clearKey(); err != nil {
-		return err
-	}
-	r.report.Neighbors = pass
-	return nil
+	return r.clearKey()
 }
 
 type action struct {
@@ -426,18 +427,24 @@ func (r *lifecycle) applyAction(a action) error {
 		return err
 	}
 	*a.result = pass
+	// Cleanup is confirmed only after reopening and comparing all neighbors.
+	// Preserve this result even if the final event cannot be written.
+	if a.phase == "delete" || a.phase == "reset-slot" {
+		r.report.Neighbors = pass
+		r.report.Remaining = "NONE"
+	}
 	return nil
 }
 
 func (r *lifecycle) actionSnapshot(session *adapters.Session, step string, neighbors bool) (slotObservation, error) {
 	if neighbors {
-		slots, err := r.readSlots(session, step, false)
+		slots, err := r.readSlots(session, nil, step, nil)
 		if err != nil {
 			return slotObservation{}, err
 		}
 		return slots[r.tc.Slot], r.checkNeighbors(slots)
 	}
-	observed, err := readSlotObservation(session.Client, r.tc.Slot)
+	observed, err := readSlotObservation(session.Client, r.tc.Slot, true)
 	if err != nil {
 		return observed, err
 	}

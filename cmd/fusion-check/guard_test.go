@@ -292,3 +292,67 @@ func TestGuardClearFallbackRequiresDirectAbsence(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardStopsBeforeCredentialWhenMarkerFails(t *testing.T) {
+	for _, tc := range []struct {
+		phase   string
+		present func(*piv.Client) error
+	}{
+		{"import", func(client *piv.Client) error {
+			return client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES128, make([]byte, 16))
+		}},
+		{"sign", func(client *piv.Client) error { return client.VerifyPIN("testPIN") }},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			stub := &guardStub{}
+			g := openGuardTest(t, stub, tc.phase, testCase{Slot: 0x9D, Alg: piv.AlgECCP256}, nil)
+			unsafeError := errors.New("marker details must stay private")
+			calls := 0
+			g.beforeSensitive = func() error {
+				calls++
+				return unsafeError
+			}
+			client := piv.NewClient(g)
+			before := stub.calls
+			err := tc.present(client)
+			if !errors.Is(err, errStopMarker) || !errors.Is(err, iso7816.ErrNotTransmitted) || errors.Is(err, unsafeError) {
+				t.Fatalf("marker failure through SDK = %v", err)
+			}
+			if !g.halted() || g.authCount() != 0 || stub.calls != before || calls != 1 {
+				t.Fatalf("halted = %t, MGM = %d, transmissions = %d (had %d), marker calls = %d",
+					g.halted(), g.authCount(), stub.calls, before, calls)
+			}
+			if err := client.Select(); !errors.Is(err, errStopMarker) || stub.calls != before || calls != 1 {
+				t.Fatalf("stopped connection accepted a later APDU: %v", err)
+			}
+		})
+	}
+}
+
+func TestGuardRecordsMarkerOnceBeforeFirstSensitiveAPDU(t *testing.T) {
+	calls := 0
+	stub := &guardStub{reply: func(cmd *iso7816.Command) ([]byte, error) {
+		if (cmd.Ins == 0x87 || cmd.Ins == 0xDB) && calls != 1 {
+			t.Fatalf("sensitive APDU reached the transport with %d marker calls", calls)
+		}
+		return guardSuccess(cmd)
+	}}
+	g := openGuardTest(t, stub, "delete", testCase{Slot: 0x9D, Alg: piv.AlgECCP256}, nil)
+	g.beforeSensitive = func() error {
+		calls++
+		return nil
+	}
+	client := piv.NewClient(g)
+	if _, err := client.GetData(piv.ObjectCertKeyMgmt); err != nil || calls != 0 {
+		t.Fatalf("read APDU called the marker callback %d times: %v", calls, err)
+	}
+	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES128, make([]byte, 16)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutData(0xFF900D, []byte{0x7F, 0x48, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || g.authCount() != 1 {
+		t.Fatalf("marker calls = %d, MGM = %d", calls, g.authCount())
+	}
+}
