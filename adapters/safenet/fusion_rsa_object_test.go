@@ -58,6 +58,7 @@ func TestSafeNetFusionShortRSAPublicObject(t *testing.T) {
 			t.Run("independent copies", func(t *testing.T) { testFusionRSAIndependentCopies(t, object, other) })
 			t.Run("conflicting copies", func(t *testing.T) { testFusionRSAConflictingCopies(t, object, other) })
 			t.Run("malformed objects", func(t *testing.T) { testFusionRSAMalformedObjects(t, object) })
+			t.Run("retired slots", func(t *testing.T) { testFusionRetiredRSAObjects(t, object, other) })
 		})
 	}
 }
@@ -167,53 +168,62 @@ func testFusionRSAConflictingCopies(t *testing.T, object, other fusionRSATestObj
 	}
 }
 
-func testFusionRSAMalformedObjects(t *testing.T, object fusionRSATestObject) {
-	const slot = piv.SlotAuthentication
-	const retiredSlot = piv.Slot(0x82)
-	standard, _ := piv.ObjectIDForSlot(slot)
-	mirror, _ := mirrorObjectTag(slot)
-	retired, _ := piv.ObjectIDForSlot(retiredSlot)
+type fusionRSAMalformedVariant struct {
+	name   string
+	data   []byte
+	mirror bool
+}
+
+func fusionRSAMalformedVariants(object fusionRSATestObject) []fusionRSAMalformedVariant {
 	edit := func(index int, value byte) []byte {
 		data := bytes.Clone(object.short)
 		data[index] = value
 		return data
 	}
-	for _, tc := range []struct {
-		name   string
-		data   []byte
-		reader string
-		slot   piv.Slot
-		tag    uint
-	}{
-		{"short outer length", edit(3, object.short[3]-1), fusionRSAReader, slot, standard},
-		{"one short template byte", edit(8, object.short[8]+1), fusionRSAReader, slot, standard},
-		{"three short template bytes", edit(8, object.short[8]-1), fusionRSAReader, slot, standard},
-		{"wrong trailer", edit(len(object.short)-3, 1), fusionRSAReader, slot, mirror},
-		{"extra outer bytes", slices.Concat(object.short, []byte{0x72, 0x00}), fusionRSAReader, slot, mirror},
-		{"extra inner field", append(edit(3, object.short[3]+2), 0x72, 0x00), fusionRSAReader, slot, mirror},
-		{"invalid exponent", edit(len(object.short)-6, 0), fusionRSAReader, slot, standard},
-		{"truncated modulus", slices.Delete(bytes.Clone(object.short), 13, 14), fusionRSAReader, slot, standard},
-		{"wrong modulus length", edit(12, object.short[12]+1), fusionRSAReader, slot, standard},
-		{"invalid modulus width", edit(13, 0x7F), fusionRSAReader, slot, standard},
-		{"generic SafeNet", object.short, "SafeNet eToken 5110", slot, standard},
-		{"retired slot", object.short, fusionRSAReader, retiredSlot, retired},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var fail uint
-			state := map[uint][]byte{standard: object.canonical, mirror: object.canonical}
-			state[tc.tag] = tc.data
-			card, newSession, _ := safeNetCertificateMutationCard(t, state, &fail)
-			session := newSession().Clone(adapters.WithReaderName(tc.reader))
-			a := NewAdapter()
-			if key, err := a.ReadPublicKey(session, tc.slot); key != nil || !errors.Is(err, piv.ErrMalformedPublicObject) {
-				t.Fatalf("malformed public object read = %v", err)
+	return []fusionRSAMalformedVariant{
+		{name: "short outer length", data: edit(3, object.short[3]-1)},
+		{name: "one short template byte", data: edit(8, object.short[8]+1)},
+		{name: "three short template bytes", data: edit(8, object.short[8]-1)},
+		{name: "wrong trailer", data: edit(len(object.short)-3, 1), mirror: true},
+		{name: "extra outer bytes", data: slices.Concat(object.short, []byte{0x72, 0x00}), mirror: true},
+		{name: "extra inner field", data: append(edit(3, object.short[3]+2), 0x72, 0x00), mirror: true},
+		{name: "invalid exponent", data: edit(len(object.short)-6, 0)},
+		{name: "truncated modulus", data: slices.Delete(bytes.Clone(object.short), 13, 14)},
+		{name: "wrong modulus length", data: edit(12, object.short[12]+1)},
+		{name: "invalid modulus width", data: edit(13, 0x7F)},
+	}
+}
+
+func testFusionRSAMalformedObjects(t *testing.T, object fusionRSATestObject) {
+	const slot = piv.SlotAuthentication
+	standard, _ := piv.ObjectIDForSlot(slot)
+	mirror, _ := mirrorObjectTag(slot)
+	testMalformed := func(t *testing.T, reader string, tag uint, data []byte) {
+		t.Helper()
+		var fail uint
+		state := map[uint][]byte{standard: object.canonical, mirror: object.canonical}
+		state[tag] = data
+		card, newSession, _ := safeNetCertificateMutationCard(t, state, &fail)
+		session := newSession().Clone(adapters.WithReaderName(reader))
+		a := NewAdapter()
+		if key, err := a.ReadPublicKey(session, slot); key != nil || !errors.Is(err, piv.ErrMalformedPublicObject) {
+			t.Fatalf("malformed public object read = %v", err)
+		}
+		requireFusionRSAPreflightFailure(t, a, session, slot, object.certDER, piv.ErrMalformedPublicObject)
+		requireNoSafeNetCertificateWrite(t, card)
+	}
+	for _, variant := range fusionRSAMalformedVariants(object) {
+		t.Run(variant.name, func(t *testing.T) {
+			tag := standard
+			if variant.mirror {
+				tag = mirror
 			}
-			if tc.slot == slot {
-				requireFusionRSAPreflightFailure(t, a, session, slot, object.certDER, piv.ErrMalformedPublicObject)
-			}
-			requireNoSafeNetCertificateWrite(t, card)
+			testMalformed(t, fusionRSAReader, tag, variant.data)
 		})
 	}
+	t.Run("generic SafeNet", func(t *testing.T) {
+		testMalformed(t, "SafeNet eToken 5110", standard, object.short)
+	})
 
 	t.Run("failed GET RESPONSE", func(t *testing.T) {
 		var fail uint

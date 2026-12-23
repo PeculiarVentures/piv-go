@@ -186,6 +186,11 @@ Deletion can clear an invalid DER or GZIP payload in a recognized container
 when independent public-key evidence is available. Unreadable or unrecognized
 objects still stop the operation.
 
+Fusion inspection and deletion recognize the [vendor RSA template](safenet-fusion.md#rsa-public-templates-written-by-the-vendor-module)
+with a two-byte discrepancy in the nested length on both primary and
+retired slots. Only the parsing copy is corrected. Other malformed
+templates still block cleanup.
+
 SafeNet `DeleteKey` and `ResetSlot` share one deletion sequence for primary PIV
 slots. Fusion also supports retired slots `82`–`95`. The adapter inspects
 both public objects, authenticates once and clears the selected slot's

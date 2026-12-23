@@ -81,7 +81,7 @@ func TestFusionRetiredSlotPublicObjects(t *testing.T) {
 	}
 }
 
-func TestStrictFusionPublicInspectionPreservesLegacyRSAObjectScope(t *testing.T) {
+func TestStrictFusionPublicInspectionNormalizesMappedRSAObjects(t *testing.T) {
 	legacy := newFusionRSATestObject(t, 2048)
 	for _, slot := range []piv.Slot{piv.SlotKeyManagement, 0x83} {
 		t.Run(slot.String(), func(t *testing.T) {
@@ -91,16 +91,24 @@ func TestStrictFusionPublicInspectionPreservesLegacyRSAObjectScope(t *testing.T)
 			}
 			card := emulator.NewCard()
 			card.SetSuccessResponse(0xCB, legacy.short)
-			raw, description, err := target.inspectPublicObject(piv.NewClient(card), target.mirrorTag, "inspect Fusion mirror")
-			if err != nil || !bytes.Equal(raw, legacy.short) {
-				t.Fatalf("strict inspection changed the raw object: %v", err)
-			}
-			if piv.IsRetiredSlot(slot) {
-				if description.PublicKey != nil || !errors.Is(description.PublicKeyError, piv.ErrMalformedPublicObject) {
-					t.Fatal("retired inspection accepted primary short RSA layout")
+			for _, tag := range []uint{target.standardTag, target.mirrorTag} {
+				raw, description, err := target.inspectPublicObject(piv.NewClient(card), tag, "inspect Fusion public object")
+				if err != nil || !bytes.Equal(raw, legacy.short) {
+					t.Fatalf("strict inspection changed the raw object %06X: %v", tag, err)
 				}
-			} else if description.PublicKeyError != nil || !piv.PublicKeysEqual(description.PublicKey, legacy.public) {
-				t.Fatalf("strict primary inspection rejected legacy RSA object: %v", description.PublicKeyError)
+				if description.PublicKeyError != nil || !piv.PublicKeysEqual(description.PublicKey, legacy.public) {
+					t.Fatalf("strict inspection rejected the short RSA object %06X: %v", tag, description.PublicKeyError)
+				}
+			}
+			card.TransmittedCommands = nil
+			for _, tag := range []uint{target.generationTag, safeNetCHUIDAlias, 0xFFF310} {
+				raw, description, err := target.inspectPublicObject(piv.NewClient(card), tag, "inspect unmapped object")
+				if err == nil || raw != nil || description.PublicKey != nil || description.KeyState != adapters.SlotStateError {
+					t.Fatalf("strict inspection did not reject unmapped object %06X: %v", tag, err)
+				}
+			}
+			if len(card.TransmittedCommands) != 0 {
+				t.Fatal("strict inspection sent a command for an unmapped object")
 			}
 		})
 	}
@@ -145,16 +153,30 @@ func TestFusionRetiredSlotCertificateFallback(t *testing.T) {
 
 func TestNonFusionRetiredPublicReadUsesOnlyStandardObject(t *testing.T) {
 	key := generateRetiredSlotTestKey(t)
-	stored := retiredSlotPublicReply(t, key)
-	session, card := retiredSlotPublicSession(t, stored, publicObjectReply{err: errors.New("unexpected mirror read")}, nil)
-	session.ReaderName = "SafeNet eToken 5110"
-	adapter := NewAdapter()
-	public, err := adapter.ReadPublicKey(session, 0x83)
-	if err != nil || !piv.PublicKeysEqual(public, key.Public()) || len(card.TransmittedCommands) != 1 {
-		t.Fatalf("non-Fusion retired public read: %v", err)
-	}
-	if adapter.SupportsRetiredSlots(session) || adapter.SupportsRetiredSlots(nil) {
-		t.Fatal("non-Fusion session qualified for retired-slot lifecycle")
+	legacy := newFusionRSATestObject(t, 2048)
+	for _, test := range []struct {
+		name     string
+		standard publicObjectReply
+		wantErr  error
+	}{
+		{name: "canonical", standard: retiredSlotPublicReply(t, key)},
+		{name: "short RSA", standard: publicObjectReply{data: legacy.short, sw: iso7816.SwSuccess}, wantErr: piv.ErrMalformedPublicObject},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session, card := retiredSlotPublicSession(t, test.standard, publicObjectReply{err: errors.New("unexpected mirror read")}, nil)
+			session.ReaderName = "SafeNet eToken 5110"
+			adapter := NewAdapter()
+			public, err := adapter.ReadPublicKey(session, 0x83)
+			if !errors.Is(err, test.wantErr) || len(card.TransmittedCommands) != 1 {
+				t.Fatalf("non-Fusion retired public read = %v, want %v", err, test.wantErr)
+			}
+			if test.wantErr == nil && !piv.PublicKeysEqual(public, key.Public()) || test.wantErr != nil && public != nil {
+				t.Fatal("non-Fusion retired public read returned an unexpected key")
+			}
+			if adapter.SupportsRetiredSlots(session) || adapter.SupportsRetiredSlots(nil) {
+				t.Fatal("non-Fusion session qualified for retired-slot lifecycle")
+			}
+		})
 	}
 }
 

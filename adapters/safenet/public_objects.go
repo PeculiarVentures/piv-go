@@ -14,13 +14,17 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-// publicObjectForParsing handles the exact RSA layout written by Fusion's
-// vendor module. Only the nested length is short. Keep the original read
-// for comparisons and pass the corrected copy to the standard parsers.
 func publicObjectForParsing(fusion bool, tag uint, data []byte) []byte {
 	if !fusion || !isPrimaryPublicObjectTag(tag) {
 		return data
 	}
+	return normalizeFusionRSAObject(data)
+}
+
+// normalizeFusionRSAObject handles the exact RSA layout written by Fusion's
+// vendor module. Only the nested length is short. Keep the original read
+// for comparisons and pass the corrected copy to the standard parsers.
+func normalizeFusionRSAObject(data []byte) []byte {
 	var header []byte
 	switch len(data) {
 	case 279:
@@ -97,7 +101,8 @@ func (target fusionSlot) inspectPublicObject(client *piv.Client, tag uint, stage
 		d.SetCertState(adapters.SlotStateError, err)
 		return nil, d, err
 	default:
-		return data, adapterslots.DescribeDataObject(publicObjectForParsing(true, tag, data), nil), nil
+		// The strict read has verified the response and the slot's object mapping.
+		return data, adapterslots.DescribeDataObject(normalizeFusionRSAObject(data), nil), nil
 	}
 }
 
