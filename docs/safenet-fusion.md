@@ -224,8 +224,8 @@ objects.
 
 ## Managed key import
 
-The SafeNet adapter and `piv key import` implement an empty-slot `9D`
-workflow for readers identified as SafeNet Fusion or eToken Fusion, with
+The SafeNet adapter and `piv key import` accept any of the 24 PIV key slots
+when empty. The reader must identify as SafeNet Fusion or eToken Fusion, with
 admin applet `v4.00`, default PIN and touch policies, and a 16-byte AES-128
 management key. Supported keys are P-256, P-384, and two-prime RSA-2048 or
 RSA-3072 with public exponent 65537. The command uses one management
@@ -233,8 +233,33 @@ authentication in the import transaction. It requires empty slot metadata
 and empty standard and mirror public storage before writing. A missing
 public object alone provides no evidence of private-key absence.
 
-The adapter writes the vendor components to `FF900D` and writes a canonical
-public template to `FFF30B`. It requires `8A=05`, `80=<vendor algorithm>`,
+The adapter selects the component and metadata object, standard certificate
+object and public mirror using the same slot reference throughout the import.
+Ranges in each row advance together in hexadecimal order.
+
+| Slot | Components and metadata | Standard object | Public mirror |
+| --- | --- | --- | --- |
+| `9A` | `FF900A` | `5FC105` | `FFF305` |
+| `9C` | `FF900C` | `5FC10A` | `FFF30A` |
+| `9D` | `FF900D` | `5FC10B` | `FFF30B` |
+| `9E` | `FF900E` | `5FC101` | `FFF301` |
+| `82` | `FF9010` | `5FC10D` | `FFF30E` |
+| `83` | `FF9011` | `5FC10E` | `FFF327` |
+| `84`–`95` | `FF9012`–`FF9023` | `5FC10F`–`5FC120` | `FFF310`–`FFF321` |
+
+The import and deletion captures contain 101 metadata replies for these
+24 objects. In every reply, field `83` matched the listed slot. Only `9D`
+has captured vendor import writes. The remaining slots use the Fusion
+simulator's mirror mappings and still require hardware qualification.
+The import checks treat a direct `6A80` from either mapped public object as
+absence only after verifying empty key metadata. A failed GET RESPONSE
+cannot establish absence. Generation and deletion retain their existing scope.
+For retired slots, import verifies the mirror directly. Subsequent public-key
+export reads the standard object. The simulator exposes the same data at
+both addresses. Confirm this behavior on hardware before relying on it.
+
+The adapter writes a canonical public template to the selected mirror.
+It requires `83=<slot>`, `8A=05`, `80=<vendor algorithm>`,
 and `9D=AA` in the post-import metadata, and checks that the mirror matches
 the write byte for byte. Generated keys retain their separate `9D=55`
 metadata check. The SDK splits chained PUT DATA at 216 bytes and omits Le on
@@ -242,14 +267,21 @@ intermediate frames. The vendor capture used intermediate `Le=00`. Confirm
 the SDK framing, canonical RSA template, and single authentication on
 hardware. [Managed import evidence and qualification](https://github.com/PeculiarVentures/piv-go/issues/68)
 
-Using fresh synthetic keys, all 38 PUT DATA frame shapes and response
-statuses matched the four hardware vendor captures after masking per-key
+For `9D`, all 38 PUT DATA frame shapes and response statuses from the SDK
+using fresh synthetic keys matched the four vendor captures after masking per-key
 fields and accounting for four omitted intermediate Le bytes and two
 corrected RSA inner lengths. The adapter accepted all eight captured slot
 metadata replies from before and after import. The SDK performs one
 management authentication and checks both public objects for absence. The
 vendor capture showed two authentications. After reopening the simulator,
 public-key readback and signature verification passed for all four algorithms.
+
+An independent SDK check on `fusion-public@1` exercised all 96 combinations
+of 24 slots and four algorithms. Each run populated all 24 slots with
+distinct synthetic keys for one algorithm. Every occupied slot refused a
+second import without any writes. After reopening each simulated card, all
+96 public keys matched their inputs and all PIN-authorized signatures
+verified on the host. These results cover the simulator only.
 
 On an interrupted import, inspect the slot before retrying. The SDK reports
 the failed stage and whether the key or public storage may have changed. SDK
@@ -262,12 +294,15 @@ transport implementations are responsible for their own logging.
 | Fusion, admin `v4.00`, `9D` | P-384 | Import and mirror readback passed | Pending |
 | Fusion, admin `v4.00`, `9D` | RSA-2048 | Import and mirror readback passed | Pending |
 | Fusion, admin `v4.00`, `9D` | RSA-3072 | Import and mirror readback passed | Pending |
+| Fusion, admin `v4.00`, `9A`, `9C`, `9E` | All four | No import writes captured | Pending |
+| Fusion, admin `v4.00`, `82`–`95` | All four | No import writes captured | Pending |
 
-Qualify each row with a fresh test key and an explicitly disposable, empty
-`9D`. After reconnecting, compare the public key and independently verify a
-PIN-authorized ECDH or RSA operation. Delete the key, inspect the empty slot,
-re-import, and compare neighboring slot objects before and after the test.
-Other slots and RSA-4096 remain separate qualification work.
+Start hardware qualification with a disposable card and an empty `9D`.
+For each slot and algorithm, use a fresh test key. After reconnecting,
+compare the public key and independently verify a PIN-authorized operation
+appropriate for that slot. Where supported, delete the key, inspect the empty
+slot and re-import. Compare neighboring slot objects before and after the test.
+Record each result separately. RSA-4096 remains unsupported.
 
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go

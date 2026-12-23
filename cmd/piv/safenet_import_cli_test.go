@@ -40,32 +40,43 @@ func TestSafeNetKeyImportCLI(t *testing.T) {
 		{algorithm: "rsa3072", rsaBits: 3072, trace: "all"},
 	} {
 		t.Run(tc.algorithm, func(t *testing.T) {
-			device := newFusionImportDevice(t)
 			key := newFusionImportKey(t, tc.curve, tc.rsaBits)
-			cli, stdout, stderr, card := fusionImportTestCLI(t, device, "", marshalFusionImportKey(t, key))
-			err := executeCLI(cli, "key", "import", "9d", "--alg", tc.algorithm, "--in", "-", "--mgm-env", fusionImportMGMEnv, "--trace", tc.trace, "--json")
-			if err != nil {
-				t.Fatalf("managed import: %v, output %s", err, stdout)
-			}
-			if result := decodeFusionImportResult(t, stdout); !result.Changed || result.DryRun || result.Algorithm != tc.algorithm {
-				t.Fatalf("unexpected key import result %+v", result)
-			}
-			assertFusionImportTransactions(t, card, 2) // Reader selection, then the complete import.
-			assertFusionImportCommands(t, device.Events(), 1, true)
-			assertFusionImportTrace(t, card, stderr.String())
-
-			cli, _, _, _ = fusionImportTestCLI(t, device, "", nil)
-			path := filepath.Join(t.TempDir(), "public.der")
-			if err := executeCLI(cli, "key", "public", "9d", "--format", "der", "--out", path); err != nil {
-				t.Fatalf("reconnect and export public key: %v", err)
-			}
-			actual, err := os.ReadFile(path)
+			expected, err := x509.MarshalPKIXPublicKey(key.Public())
 			if err != nil {
 				t.Fatal(err)
 			}
-			expected, err := x509.MarshalPKIXPublicKey(key.Public())
-			if err != nil || !bytes.Equal(actual, expected) {
-				t.Fatalf("exported public key does not match the input (%v)", err)
+			input := marshalFusionImportKey(t, key)
+			for _, slot := range []string{"9a", "9c", "9d", "9e", "95"} {
+				t.Run(slot, func(t *testing.T) {
+					device := newFusionImportDevice(t)
+					cli, stdout, stderr, card := fusionImportTestCLI(t, device, "", input)
+					err := executeCLI(cli, "key", "import", slot, "--alg", tc.algorithm, "--in", "-", "--mgm-env", fusionImportMGMEnv, "--trace", tc.trace, "--json")
+					if err != nil {
+						t.Fatalf("managed import: %v, output %s", err, stdout)
+					}
+					if result := decodeFusionImportResult(t, stdout); !result.Changed || result.DryRun || result.Algorithm != tc.algorithm {
+						t.Fatalf("unexpected key import result %+v", result)
+					}
+					assertFusionImportTransactions(t, card, 2) // Reader selection, then the complete import.
+					assertFusionImportCommands(t, device.Events(), 1, true)
+					if len(card.secretFragments) <= 2 {
+						t.Fatal("test transport did not record a private component for the trace assertion")
+					}
+					assertFusionImportTrace(t, card, stderr.String())
+
+					cli, _, _, _ = fusionImportTestCLI(t, device, "", nil)
+					path := filepath.Join(t.TempDir(), "public.der")
+					if err := executeCLI(cli, "key", "public", slot, "--format", "der", "--out", path); err != nil {
+						t.Fatalf("reconnect and export public key: %v", err)
+					}
+					actual, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(actual, expected) {
+						t.Fatal("exported public key does not match the input")
+					}
+				})
 			}
 		})
 	}
@@ -75,14 +86,14 @@ func TestSafeNetKeyImportCLIDryRun(t *testing.T) {
 	device := newFusionImportDevice(t)
 	input := marshalFusionImportKey(t, newFusionImportKey(t, elliptic.P256(), 0))
 	cli, stdout, _, card := fusionImportTestCLI(t, device, "", input)
-	if err := executeCLI(cli, "key", "import", "9d", "--alg", "p256", "--in", "-", "--mgm-stdin", "--dry-run", "--json"); err != nil {
+	if err := executeCLI(cli, "key", "import", "0x82", "--alg", "p256", "--in", "-", "--mgm-stdin", "--dry-run", "--json"); err != nil {
 		t.Fatalf("dry run tried to resolve the missing management key: %v, output %s", err, stdout)
 	}
 	if result := decodeFusionImportResult(t, stdout); !result.DryRun || result.Plan == nil || result.Changed {
 		t.Fatalf("unexpected dry-run result %+v", result)
 	}
 	plan := strings.ToLower(stdout.String())
-	if !strings.Contains(plan, "empty safenet fusion slot 9d") || !strings.Contains(plan, "aes-128") || !strings.Contains(plan, "a live import checks") || strings.Contains(plan, "replace") {
+	if !strings.Contains(plan, "empty safenet fusion slot 82") || !strings.Contains(plan, "aes-128") || !strings.Contains(plan, "a live import checks") || strings.Contains(plan, "replace") {
 		t.Fatalf("unexpected dry-run plan %s", stdout)
 	}
 	assertFusionImportTransactions(t, card, 1)
@@ -94,8 +105,8 @@ func TestSafeNetKeyImportCLIRejectsUnsupportedOptionsBeforeReadingKey(t *testing
 		name, reader, slot, algorithm string
 		flags                         []string
 	}{
-		{name: "non-Fusion reader", reader: "SafeNet eToken 5110", slot: "9d", algorithm: "p256"},
-		{name: "other primary slot", slot: "9c", algorithm: "p256"},
+		{name: "non-Fusion reader", reader: "SafeNet eToken 5110", slot: "9c", algorithm: "p256"},
+		{name: "retired slot on YubiKey", reader: "YubiKey Test", slot: "82", algorithm: "p256"},
 		{name: "RSA-4096", slot: "9d", algorithm: "rsa4096"},
 		{name: "other algorithm", slot: "9d", algorithm: "ed25519"},
 		{name: "PIN policy", slot: "9d", algorithm: "p256", flags: []string{"--pin-policy", "once"}},
@@ -117,6 +128,29 @@ func TestSafeNetKeyImportCLIRejectsUnsupportedOptionsBeforeReadingKey(t *testing
 			assertFusionImportCommands(t, device.Events(), 0, false)
 		})
 	}
+}
+
+func TestSafeNetKeyImportCLIRejectsInvalidSlotsBeforeConnecting(t *testing.T) {
+	for _, slot := range []string{"9b", "f9", "81", "96", "invalid"} {
+		t.Run(slot, func(t *testing.T) {
+			device := newFusionImportDevice(t)
+			cli, stdout, _, card := fusionImportTestCLI(t, device, "", nil)
+			err := executeCLI(cli, "key", "import", slot, "--alg", "p256", "--in", "-", "--mgm-stdin", "--json")
+			assertFusionImportError(t, err, stdout, 1, "usage-error", "slot")
+			assertFusionImportTransactions(t, card, 0)
+			if len(device.Events()) != 0 {
+				t.Fatal("invalid import slot sent card commands")
+			}
+		})
+	}
+}
+
+func TestSafeNetRetiredSlotRemainsUnavailableForKeyGeneration(t *testing.T) {
+	device := newFusionImportDevice(t)
+	cli, stdout, _, card := fusionImportTestCLI(t, device, "", nil)
+	err := executeCLI(cli, "key", "generate", "82", "--alg", "p256", "--mgm-stdin", "--json")
+	assertFusionImportError(t, err, stdout, 1, "usage-error", "unsupported slot")
+	assertFusionImportTransactions(t, card, 0)
 }
 
 func TestSafeNetKeyImportCLILocalValidation(t *testing.T) {
@@ -307,7 +341,7 @@ func (c *fusionImportTestCard) Transmit(command []byte) ([]byte, error) {
 		}
 	case 0xdb:
 		// Keep a sample of synthetic private key material for trace assertions.
-		if len(command) >= 27 && bytes.Equal(command[5:12], []byte{0x5c, 0x03, 0xff, 0x90, 0x0d, 0x7f, 0x48}) {
+		if len(command) >= 27 && bytes.Equal(command[5:9], []byte{0x5c, 0x03, 0xff, 0x90}) && bytes.Equal(command[10:12], []byte{0x7f, 0x48}) {
 			c.secretFragments = append(c.secretFragments, bytes.Clone(command[len(command)-17:len(command)-1]))
 		}
 	}

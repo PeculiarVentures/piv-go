@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
+	"github.com/PeculiarVentures/piv-go/emulator"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -34,7 +35,10 @@ func TestFusionImportTargetValidation(t *testing.T) {
 	}{
 		{"nil session", nil, piv.SlotKeyManagement, piv.AlgECCP256, 0, 0},
 		{"generic SafeNet reader", adapters.NewSession(nil, adapters.WithReaderName("SafeNet eToken 0")), piv.SlotKeyManagement, piv.AlgECCP256, 0, 0},
-		{"unqualified slot", qualified, piv.SlotSignature, piv.AlgECCP256, 0, 0},
+		{"management slot", qualified, piv.SlotManagement, piv.AlgECCP256, 0, 0},
+		{"below retired range", qualified, 0x81, piv.AlgECCP256, 0, 0},
+		{"above retired range", qualified, 0x96, piv.AlgECCP256, 0, 0},
+		{"above primary range", qualified, 0x9F, piv.AlgECCP256, 0, 0},
 		{"unqualified RSA size", qualified, piv.SlotKeyManagement, piv.AlgRSA4096, 0, 0},
 		{"vendor RSA-4096 id", qualified, piv.SlotKeyManagement, 0x30, 0, 0},
 		{"unsupported PIN policy", qualified, piv.SlotKeyManagement, piv.AlgECCP256, piv.PinPolicyOnce, 0},
@@ -48,6 +52,42 @@ func TestFusionImportTargetValidation(t *testing.T) {
 	}
 }
 
+func TestFusionImportTargetMappings(t *testing.T) {
+	adapter := NewAdapter()
+	session := adapters.NewSession(nil, adapters.WithReaderName(fusionImportTestReader))
+	for _, want := range []fusionImportTarget{
+		{piv.SlotAuthentication, 0xFF900A, 0x5FC105, 0xFFF305},
+		{piv.SlotSignature, 0xFF900C, 0x5FC10A, 0xFFF30A},
+		{piv.SlotKeyManagement, 0xFF900D, 0x5FC10B, 0xFFF30B},
+		{piv.SlotCardAuth, 0xFF900E, 0x5FC101, 0xFFF301},
+		{0x82, 0xFF9010, 0x5FC10D, 0xFFF30E},
+		{0x83, 0xFF9011, 0x5FC10E, 0xFFF327},
+		{0x84, 0xFF9012, 0x5FC10F, 0xFFF310},
+		{0x95, 0xFF9023, 0x5FC120, 0xFFF321},
+	} {
+		target, err := fusionImportTargetForSlot(want.slot)
+		if err != nil || target != want {
+			t.Fatalf("import target for slot %s = %+v, %v, want %+v", want.slot, target, err, want)
+		}
+	}
+	seenTags := make(map[uint]piv.Slot)
+	for slot := piv.Slot(0x82); slot <= 0x95; slot++ {
+		if err := adapter.ValidateImportTarget(session, slot, piv.AlgECCP256, 0, 0); err != nil {
+			t.Fatalf("validating retired slot %s: %v", slot, err)
+		}
+		target, err := fusionImportTargetForSlot(slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range []uint{target.generationTag, target.standardTag, target.mirrorTag} {
+			if previous, used := seenTags[tag]; used {
+				t.Fatalf("import slots %s and %s share object tag %06X", previous, slot, tag)
+			}
+			seenTags[tag] = slot
+		}
+	}
+}
+
 type importValidationCard struct {
 	piv.Card
 	begins int
@@ -56,6 +96,94 @@ type importValidationCard struct {
 func (c *importValidationCard) Begin() error {
 	c.begins++
 	return errors.New("unexpected transaction")
+}
+
+func TestFusionRetiredImportPublicObjectAbsence(t *testing.T) {
+	target, err := fusionImportTargetForSlot(0x83)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		tag          uint
+		continuation bool
+		transportErr bool
+		absent       bool
+	}{
+		{name: "direct standard", tag: target.standardTag, absent: true},
+		{name: "direct mirror", tag: target.mirrorTag, absent: true},
+		{name: "unrelated retired mirror", tag: 0xFFF30E},
+		{name: "continued standard", tag: target.standardTag, continuation: true},
+		{name: "continued mirror", tag: target.mirrorTag, continuation: true},
+		{name: "transport with absence-like error", tag: target.mirrorTag, transportErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := emulator.NewCard()
+			card.SetResponse(0xCB, nil, iso7816.SwWrongData)
+			if tc.continuation {
+				card.SetResponse(0xCB, nil, 0x6101)
+				card.SetResponse(0xC0, nil, iso7816.SwWrongData)
+			}
+			if tc.transportErr {
+				card.RegisterINSHandler(0xCB, func(*emulator.Card, []byte) ([]byte, error) {
+					return nil, iso7816.StatusError(iso7816.SwWrongData)
+				})
+			}
+			client := piv.NewClient(card)
+			err := target.checkPublicObject(client, tc.tag, "inspect retired object")
+			if tc.absent {
+				if err != nil {
+					t.Fatalf("direct absence proof failed: %v", err)
+				}
+				if _, err := readPublicObject(client, tc.tag); !iso7816.IsStatus(err, iso7816.SwWrongData) {
+					t.Fatalf("reader applied import-only absence rule: %v", err)
+				}
+			} else if !errors.Is(err, ErrImportSlotStateUnknown) {
+				t.Fatalf("unproven retired object absence: %v", err)
+			}
+		})
+	}
+}
+
+func TestFusionRetiredImportDoesNotExpandOtherMutations(t *testing.T) {
+	card := new(importValidationCard)
+	session := adapters.NewSession(piv.NewClient(card), adapters.WithReaderName(fusionImportTestReader))
+	adapter := NewAdapter()
+	for _, slot := range []piv.Slot{0x82, 0x83, 0x95} {
+		if err := adapter.PrepareGenerateKey(session, slot, piv.AlgECCP256); err == nil {
+			t.Fatalf("preparing generation unexpectedly succeeded for slot %s", slot)
+		}
+		if err := adapter.DeleteKey(session, slot); err == nil {
+			t.Fatalf("deleting a key unexpectedly succeeded for slot %s", slot)
+		}
+		if err := adapter.DeleteCertificate(session, slot); err == nil {
+			t.Fatalf("deleting a certificate unexpectedly succeeded for slot %s", slot)
+		}
+	}
+	if card.begins != 0 {
+		t.Fatalf("other mutations attempted %d transactions", card.begins)
+	}
+}
+
+func TestFusionReadRetiredImportedPublicKey(t *testing.T) {
+	const slot = piv.Slot(0x83)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, err := encodePublicMirror(piv.AlgECCP256, key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := emulator.NewCard()
+	card.RegisterHandler(func(raw []byte) bool { return isReadObject(raw, 0x5FC10E) }, func(*emulator.Card, []byte) ([]byte, error) {
+		return emulator.BuildSuccessResponse(object), nil
+	})
+	session := adapters.NewSession(piv.NewClient(card), adapters.WithReaderName(fusionImportTestReader))
+	pub, err := NewAdapter().ReadPublicKey(session, slot)
+	if err != nil || !piv.PublicKeysEqual(pub, key.Public()) || len(card.TransmittedCommands) != 1 {
+		t.Fatalf("read of retired slot %s public key: %v", slot, err)
+	}
 }
 
 func TestFusionImportRejectsInvalidInputsBeforeTransaction(t *testing.T) {

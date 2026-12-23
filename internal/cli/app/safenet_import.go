@@ -57,7 +57,7 @@ func safeNetKeyImportError(err error, slot piv.Slot) error {
 	case errors.Is(err, safenet.ErrImportTargetUnsupported):
 		mapped = UnsupportedError("SafeNet Fusion key import requires admin applet v4.00", "select a Fusion reader with --adapter safenet", err)
 	case errors.Is(err, safenet.ErrImportSlotNotEmpty):
-		mapped = RefusedError(fmt.Sprintf("SafeNet Fusion slot %s contains a key or public data", SlotHex(slot)), "use an empty slot 9D on a disposable Fusion token", err)
+		mapped = RefusedError(fmt.Sprintf("SafeNet Fusion slot %s contains a key or public data", SlotHex(slot)), "use an empty slot on a disposable Fusion token", err)
 	case errors.Is(err, safenet.ErrImportSlotStateUnknown):
 		mapped = RefusedError(fmt.Sprintf("cannot establish that SafeNet Fusion slot %s and its public objects are empty", SlotHex(slot)), "inspect the slot before importing", err)
 	default:

@@ -16,7 +16,7 @@ import (
 
 func TestFusionManagedImportFaultEvidence(t *testing.T) {
 	fixture := newFusionRSAFixture(t, piv.AlgRSA2048, 2048)
-	frames := fusionManagedImportFrames(fixture)
+	frames := fusionManagedImportFrames(fusionKeyManagementImportTarget, fixture)
 	for _, tc := range []struct {
 		name     string
 		fault    sim.Fault
@@ -82,7 +82,7 @@ func TestFusionManagedImportFaultEvidence(t *testing.T) {
 			conn, client := selectedCard(t, device)
 			selectFusionAdmin(t, conn)
 			if tc.revision == 0 {
-				checkFusionImportDeleted(t, conn, client, fixture)
+				checkFusionImportDeleted(t, conn, client, fusionKeyManagementImportTarget, fixture)
 				return
 			}
 			fusionImportMetadata(t, conn, fusionImportTag, 0x05, fixture.algorithm, 0xaa)
@@ -100,7 +100,7 @@ func TestFusionManagedImportFaultEvidence(t *testing.T) {
 			} else {
 				fusionImportRead(t, conn, fusionImportMirrorTag, fixture.canonicalMirror, 0x17)
 			}
-			checkFusionImportedKey(t, client, kit, fixture)
+			checkFusionImportedKey(t, client, kit, fusionImportSlot, fixture)
 		})
 	}
 }
@@ -184,7 +184,7 @@ func TestFusionManagedImportChecksPreflightAndReadback(t *testing.T) {
 				}
 				return
 			}
-			recorder.checkWrites(t, fusionManagedImportFrames(fixture))
+			recorder.checkWrites(t, fusionManagedImportFrames(fusionKeyManagementImportTarget, fixture))
 			var mutation *adapters.SlotMutationError
 			if !errors.As(err, &mutation) || mutation.Stage != tc.stage || !mutation.PrivateKeyMayHaveChanged {
 				t.Fatalf("post-write slot mutation evidence missing at stage %q: %v", tc.stage, err)
@@ -243,7 +243,7 @@ func TestFusionManagedImportRequiresDirectAbsenceStatus(t *testing.T) {
 				if err != nil {
 					t.Fatalf("SDK import with direct absence: %v", err)
 				}
-				recorder.checkWrites(t, fusionManagedImportFrames(fixture))
+				recorder.checkWrites(t, fusionManagedImportFrames(fusionKeyManagementImportTarget, fixture))
 				return
 			}
 			var op *piv.OperationError

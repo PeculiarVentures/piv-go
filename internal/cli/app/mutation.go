@@ -456,7 +456,7 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 // KeyImport imports a private key using the selected adapter. The input
 // format and key type are validated before a slot is modified.
 func (s *MutationService) KeyImport(ctx context.Context, request KeyImportRequest) (response Response, err error) {
-	if err := rejectAttestationSlot(request.Slot); err != nil {
+	if err := validateKeyImportSlot(request.Slot); err != nil {
 		return Response{}, err
 	}
 	switch request.Algorithm {
@@ -487,6 +487,9 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 		return Response{}, unsupportedManagedKeyOperation("import")
 	}
 	fusion, isSafeNet := target.Runtime.Adapter.(*safenet.Adapter)
+	if !isSafeNet && piv.IsRetiredSlot(request.Slot) {
+		return Response{}, UnsupportedError("managed import into a retired slot requires a SafeNet Fusion token", "select a Fusion reader with --adapter safenet")
+	}
 	if isSafeNet {
 		if err := fusion.ValidateImportTarget(target.Session, request.Slot, request.Algorithm, request.PinPolicy, request.TouchPolicy); err != nil {
 			return Response{}, safeNetKeyImportTargetError(err)

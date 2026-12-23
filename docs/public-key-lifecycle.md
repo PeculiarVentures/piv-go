@@ -32,7 +32,8 @@ raw-payload contract; `ParseCertificateObjectDER` explicitly requests decoding.
 | YubiKey requiring standalone public storage | `5FFF00 OR slot`, e.g. `5FFF9C`; `53 { 80 01 <algorithm> 81 <piv-go:public-key:1> 7F49 <template> }` | Version-marked piv-go convention in Yubico's documented undefined-object namespace; not a NIST assignment. Read before writing; only missing/empty objects or recognized managed records may be changed. |
 | YubiKey with authoritative native public metadata | Native GET METADATA | Preferred without allocating a duplicate standalone record. The new metadata public key is checked after generation/import; an existing owned copy is invalidated during replacement. |
 | Identified NEO/4 applet rejecting undefined objects | Legacy `7F49`-only public object in the slot certificate location | Explicit nonstandard compatibility convention. Only `6A82`/`6A80` rejection plus PIV GET VERSION `1.x`, `3.x` or `4.x` enables it. Managed import refuses to replace the template if the applet cannot preserve it separately. Removal of a historically installed certificate can still recover its key into the shared object. Middleware may reject a template-only certificate location. |
-| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated keys and keys imported into empty slot `9D` use the mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
+| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated and imported keys use the mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
+| SafeNet Fusion retired key management slots | `FFF30E`, `FFF327`, then `FFF310`–`FFF321` | Managed import uses the same canonical mirror encoding. See the [slot mapping and hardware coverage](safenet-fusion.md#managed-key-import). |
 
 [Yubico documents undefined DataTags](https://docs.yubico.com/yesdk/users-manual/application-piv/piv-objects.html)
 and their approximate 3,052-byte per-object capacity. The supported public-key
@@ -123,7 +124,8 @@ previous public copies and certificates before replacing the private key, then
 stores the new public component. A failed or lost key command therefore cannot
 leave the previous certificate or template advertised as belonging to the
 replacement. Native metadata remains authoritative. SafeNet Fusion import
-requires an empty `9D` and an empty public storage pair before component writes.
+requires empty private-key metadata and empty standard and mirror objects for
+the selected slot before component writes.
 
 ECDSA import, including the low-level `piv.Client.ImportKey` call, requires a
 complete, self-consistent Go `*ecdsa.PrivateKey`. Callers constructing keys
@@ -257,7 +259,7 @@ Managed key generation and import in the CLI require a device adapter that
 supports the operation. Explicit `--adapter standard` and automatic selection
 for an unrecognized reader report an unsupported operation. Use the matching
 vendor adapter for a supported device. SafeNet Fusion supports
-[private-key import into empty slot `9D`](safenet-fusion.md#managed-key-import).
+[private-key import into empty primary and retired slots](safenet-fusion.md#managed-key-import).
 
 The CLI validates supported certificate profiles, including ML-DSA, X25519
 and ML-KEM, in the ordinary import flow. It accepts `--raw-cert` for compatibility.
@@ -447,7 +449,7 @@ and YubiKey deletion require their own hardware results.
 
 ## Validation and hardware qualification
 
-Stateful emulator tests cover reconnects, generation/replacement, YubiKey import,
+Stateful emulator tests cover reconnects, generation/replacement, YubiKey and Fusion import,
 certificate installation/removal, certificate-only recovery, stale/conflicting
 objects, missing/empty/malformed/read-error states, native-only persistence,
 algorithm context, prevalidation and partial failures. New `managed_*` APDU

@@ -384,8 +384,9 @@ selection through key readback, including management authentication, with
 
 On a SafeNet eToken Fusion with admin applet `v4.00`, `key import` accepts an
 unencrypted PEM or DER P-256, P-384, RSA-2048, or RSA-3072 private key in an
-empty slot `9D`. Use default PIN and touch policies and a 16-byte AES-128
-management key. RSA inputs require two primes and public exponent 65537.
+empty primary slot (`9A`, `9C`, `9D`, `9E`) or retired key management slot
+(`82`–`95`, hexadecimal). Use default PIN and touch policies and a 16-byte
+AES-128 management key. RSA inputs require two primes and public exponent 65537.
 Set `READER` to the exact reader name shown by `piv devices`.
 
 ```sh
@@ -400,8 +401,10 @@ writing. It verifies the installed key metadata and canonical public mirror
 before reporting success. An occupied or indeterminate slot is refused.
 Inspect the slot before retrying after `partial-failure`.
 
-The vendor workflow was observed on hardware. The SDK and CLI workflow has
-offline coverage, and hardware qualification is pending. See the
+The physical-card traces cover vendor imports in `9D` only. The SDK and CLI
+have offline coverage. Hardware qualification is pending for every slot.
+Use `piv key public <slot>` to export the public key after reconnecting.
+Key generation and deletion remain limited to primary slots. See the
 [SafeNet Fusion import record](safenet-fusion.md#managed-key-import).
 
 ## Managed public-key state
