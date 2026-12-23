@@ -6,20 +6,29 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 const (
-	FusionID            = "fusion-lab@1"
-	SplitID             = "safenet-split-lab@1"
-	NEOID               = "neo-lab@1"
-	YubiKey4ID          = "yubikey4-4-2-8@1"
-	QualifiedNEOID      = "neo-lab@2"
-	QualifiedYubiKey4ID = "yubikey4-4-2-8@2"
-	YubiKey5C543ID      = "yubikey5c-nfc-5-4-3@1"
-	YubiKey5C573ID      = "yubikey5c-nfc-5-7-3@1"
+	FusionID                      = "fusion-lab@1"
+	SplitID                       = "safenet-split-lab@1"
+	NEOID                         = "neo-lab@1"
+	YubiKey4ID                    = "yubikey4-4-2-8@1"
+	QualifiedNEOID                = "neo-lab@2"
+	QualifiedYubiKey4ID           = "yubikey4-4-2-8@2"
+	NEOCryptoID                   = "neo-lab@3"
+	YubiKey4CryptoID              = "yubikey4-4-2-8@3"
+	YubiKey5C543ID                = "yubikey5c-nfc-5-4-3@1"
+	YubiKey5C543P256ID            = "yubikey5c-nfc-5-4-3@2"
+	YubiKey5C543CryptoID          = "yubikey5c-nfc-5-4-3@3"
+	QualifiedNEOCryptoID          = "neo-lab@4"
+	QualifiedYubiKey4CryptoID     = "yubikey4-4-2-8@4"
+	QualifiedYubiKey5C543CryptoID = "yubikey5c-nfc-5-4-3@4"
+	YubiKey5C573CryptoID          = "yubikey5c-nfc-5-7-3@2"
+	YubiKey5C573ID                = "yubikey5c-nfc-5-7-3@1"
 
 	CHUIDArtifact       = "chuid-synthetic@1"
 	CertificateArtifact = "certificate-synthetic@1"
@@ -30,6 +39,7 @@ const (
 	deviceInfoDoc              = "docs/architecture.md#device-information-qualification"
 	yubiKey4Qualification      = "docs/releases/v0.9.0.md#qualification"
 	legacyYubiKeyQualification = "docs/emulator.md#hardware-qualified-yubikey-profiles"
+	yubiKeyCryptoQualification = "docs/emulator.md#hardware-qualified-yubikey-crypto"
 	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 )
@@ -67,14 +77,22 @@ var (
 		{0x9e, "5FC101", "FFF301"},
 	}
 	profiles = map[string]Profile{
-		FusionID:            safeNetProfile(false),
-		SplitID:             safeNetProfile(true),
-		NEOID:               neoProfile(),
-		YubiKey4ID:          yubiKey4Profile(),
-		QualifiedNEOID:      qualifiedNEOProfile(),
-		QualifiedYubiKey4ID: qualifiedYubiKey4Profile(),
-		YubiKey5C543ID:      yubiKey5CProfile(YubiKey5C543ID, Version{5, 4, 3}),
-		YubiKey5C573ID:      yubiKey5CProfile(YubiKey5C573ID, Version{5, 7, 3}),
+		FusionID:                      safeNetProfile(false),
+		SplitID:                       safeNetProfile(true),
+		NEOID:                         neoProfile(),
+		YubiKey4ID:                    yubiKey4Profile(),
+		QualifiedNEOID:                qualifiedNEOProfile(),
+		QualifiedYubiKey4ID:           qualifiedYubiKey4Profile(),
+		NEOCryptoID:                   neoCryptoProfile(),
+		YubiKey4CryptoID:              yubiKey4CryptoProfile(),
+		YubiKey5C543ID:                yubiKey5CProfile(YubiKey5C543ID, Version{5, 4, 3}),
+		YubiKey5C543P256ID:            yubiKey5C543P256Profile(),
+		YubiKey5C543CryptoID:          yubiKey5CCryptoProfile(YubiKey5C543CryptoID, Version{5, 4, 3}),
+		QualifiedNEOCryptoID:          qualifiedNEOCryptoProfile(),
+		QualifiedYubiKey4CryptoID:     qualifiedYubiKey4CryptoProfile(),
+		QualifiedYubiKey5C543CryptoID: qualifiedYubiKey5C543CryptoProfile(),
+		YubiKey5C573CryptoID:          yubiKey5CCryptoProfile(YubiKey5C573CryptoID, Version{5, 7, 3}),
+		YubiKey5C573ID:                yubiKey5CProfile(YubiKey5C573ID, Version{5, 7, 3}),
 	}
 	images = map[string]Image{
 		"fusion-public@1": image("fusion-public@1", FusionID, "Shared SafeNet certificate and CHUID aliases with a certificate in slot 9C", map[string]CellSpec{
@@ -104,9 +122,17 @@ var (
 		"yubikey4-public@2": image("yubikey4-public@2", QualifiedYubiKey4ID, "Hardware-qualified YubiKey 4 (4.2.8) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
+		"neo-crypto@1":      image("neo-crypto@1", NEOCryptoID, "YubiKey NEO (3.4.9) with synthetic RSA and ECDSA signing keys and certificates", nil),
+		"neo-crypto@2":      image("neo-crypto@2", QualifiedNEOCryptoID, "Hardware-qualified YubiKey NEO (3.4.9) with signing, key agreement and key and certificate lifecycle", nil),
+		"yubikey4-crypto@1": image("yubikey4-crypto@1", YubiKey4CryptoID, "YubiKey 4 (4.2.8) with synthetic RSA and ECDSA signing keys and certificates", nil),
+		"yubikey4-crypto@2": image("yubikey4-crypto@2", QualifiedYubiKey4CryptoID, "Hardware-qualified YubiKey 4 (4.2.8) with signing, key agreement and key and certificate lifecycle", nil),
 		"yubikey5c-nfc-5-4-3-public@1": image("yubikey5c-nfc-5-4-3-public@1", YubiKey5C543ID, "Modeled YubiKey 5C NFC (5.4.3) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
+		"yubikey5c-nfc-5-4-3-crypto@1": image("yubikey5c-nfc-5-4-3-crypto@1", YubiKey5C543P256ID, "Modeled YubiKey 5C NFC (5.4.3) with P-256 signing and initially empty key and certificate slots", make(map[string]CellSpec)),
+		"yubikey5c-nfc-5-4-3-crypto@2": image("yubikey5c-nfc-5-4-3-crypto@2", YubiKey5C543CryptoID, "Modeled YubiKey 5C NFC (5.4.3) with RSA and ECDSA signing", nil),
+		"yubikey5c-nfc-5-4-3-crypto@3": image("yubikey5c-nfc-5-4-3-crypto@3", QualifiedYubiKey5C543CryptoID, "Hardware-qualified YubiKey 5C NFC (5.4.3) with signing, key agreement and key and certificate lifecycle", nil),
+		"yubikey5c-nfc-5-7-3-crypto@1": image("yubikey5c-nfc-5-7-3-crypto@1", YubiKey5C573CryptoID, "Modeled YubiKey 5C NFC (5.7.3) with RSA, ECDSA, and Ed25519 signing", nil),
 		"yubikey5c-nfc-5-7-3-public@1": image("yubikey5c-nfc-5-7-3-public@1", YubiKey5C573ID, "Modeled YubiKey 5C NFC (5.7.3) with a synthetic certificate in slot 9C", map[string]CellSpec{
 			"slot9c-cert": {ArtifactID: CertificateArtifact},
 		}),
@@ -195,8 +221,12 @@ func commonYubiKeyProfile(publicObjects Source, writable bool) Profile {
 }
 
 func (p *Profile) addYubiKeySlot(slot byte, cert string, writable bool, source Source) {
-	p.addCell(fmt.Sprintf("slot%02x-cert", slot), cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, writable, source)
+	p.addYubiKeyCertificate(slot, cert, writable, source)
 	p.addCell(fmt.Sprintf("slot%02x-key", slot), fmt.Sprintf("5FFF%02X", slot), CellRule{Format: PIV53, MaxSize: 16 << 10}, 0x6a82, writable, source)
+}
+
+func (p *Profile) addYubiKeyCertificate(slot byte, cert string, writable bool, source Source) {
+	p.addCell(fmt.Sprintf("slot%02x-cert", slot), cert, CellRule{Format: PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, writable, source)
 }
 
 func neoProfile() Profile {
@@ -274,6 +304,74 @@ func qualifyLegacyYubiKey(p Profile) Profile {
 	return p
 }
 
+func neoCryptoProfile() Profile {
+	return legacyYubiKeyCryptoProfile(qualifiedNEOProfile(), NEOCryptoID, map[byte]byte{
+		byte(piv.SlotAuthentication): piv.AlgECCP256,
+		byte(piv.SlotSignature):      piv.AlgRSA2048,
+		byte(piv.SlotKeyManagement):  piv.AlgRSA1024,
+	})
+}
+
+func yubiKey4CryptoProfile() Profile {
+	return legacyYubiKeyCryptoProfile(qualifiedYubiKey4Profile(), YubiKey4CryptoID, map[byte]byte{
+		byte(piv.SlotAuthentication): piv.AlgECCP256,
+		byte(piv.SlotSignature):      piv.AlgRSA2048,
+		byte(piv.SlotKeyManagement):  piv.AlgECCP384,
+		byte(piv.SlotCardAuth):       piv.AlgRSA1024,
+	})
+}
+
+func legacyYubiKeyCryptoProfile(p Profile, id string, keys map[byte]byte) Profile {
+	p.ID = id
+	p.Source = Source{"derived", "docs/signing-qualification.md#additional-slot-checks-2026-11-13"}
+	p.InitialSigningKeys = keys
+	p.SigningAlgorithms = slices.Sorted(maps.Values(keys))
+	return p
+}
+
+func qualifiedNEOCryptoProfile() Profile {
+	p := qualifyLegacyYubiKeyCrypto(neoCryptoProfile(), QualifiedNEOCryptoID)
+	p.PreservePINOnSelect = true
+	return p
+}
+
+func qualifiedYubiKey4CryptoProfile() Profile {
+	p := qualifyLegacyYubiKeyCrypto(yubiKey4CryptoProfile(), QualifiedYubiKey4CryptoID)
+	p.RSA2048FirstResponseChunks = []int{255, 5, 16, 160, 105, 95}
+	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
+		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
+		p.addYubiKeyCertificate(slot, fmt.Sprintf("%X", cert), true, p.Source)
+	}
+	return p
+}
+
+func qualifyLegacyYubiKeyCrypto(p Profile, id string) Profile {
+	p.ID = id
+	p.Source = hardware(yubiKeyCryptoQualification)
+	p.YubiKeyQualifiedCrypto = true
+	p.YubiKeyAlgorithms = slices.Clone(p.SigningAlgorithms)
+	p.YubiKeyManagementAlgorithm = piv.Alg3DES
+	p.PUTDataChaining = true
+	p.Bindings = slices.DeleteFunc(p.Bindings, func(b Binding) bool {
+		if !strings.HasPrefix(b.Address.Selector, "5FFF") {
+			return false
+		}
+		delete(p.Cells, b.Cell)
+		return true
+	})
+	for i := range p.Bindings {
+		b := &p.Bindings[i]
+		if p.Cells[b.Cell].WrapDER {
+			b.WriteMGM, b.ClearEmpty, b.Source = true, true, p.Source
+		}
+	}
+	// Legacy public-key storage uses the certificate object when the SDK's
+	// standalone tag is unavailable.
+	p.Absence = append(p.Absence, AbsenceRule{hexBytes(pivAID), PIVData, "5FFF", 3, 0x6a80,
+		Source{"derived", yubiKeyCryptoQualification}})
+	return p
+}
+
 func yubiKey5CProfile(id string, firmware Version) Profile {
 	source := Source{"derived", yubiKeyManagerPIV}
 	p := commonYubiKeyProfile(source, true)
@@ -315,6 +413,32 @@ func yubiKey5CProfile(id string, firmware Version) Profile {
 		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
 		p.addYubiKeySlot(slot, fmt.Sprintf("%X", cert), true, source)
 	}
+	return p
+}
+
+func yubiKey5C543P256Profile() Profile {
+	p := yubiKey5CProfile(YubiKey5C543P256ID, Version{5, 4, 3})
+	p.SigningAlgorithms = []byte{piv.AlgECCP256}
+	p.Source = Source{"derived", "https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html"}
+	return p
+}
+
+func yubiKey5CCryptoProfile(id string, firmware Version) Profile {
+	p := yubiKey5CProfile(id, firmware)
+	for _, algorithm := range p.YubiKeyAlgorithms {
+		if algorithm != piv.AlgX25519 {
+			p.SigningAlgorithms = append(p.SigningAlgorithms, algorithm)
+		}
+	}
+	p.Source = Source{"derived", "https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html"}
+	return p
+}
+
+func qualifiedYubiKey5C543CryptoProfile() Profile {
+	p := yubiKey5CCryptoProfile(QualifiedYubiKey5C543CryptoID, Version{5, 4, 3})
+	p.Source = hardware(yubiKeyCryptoQualification)
+	p.YubiKeyQualifiedCrypto = true
+	p.RSA2048FirstResponseChunks = []int{255, 3, 49, 241, 45, 164}
 	return p
 }
 
@@ -365,6 +489,9 @@ type Image struct {
 }
 
 func image(id, profileID, description string, cells map[string]CellSpec) Image {
+	if cells == nil {
+		cells = make(map[string]CellSpec)
+	}
 	cells["chuid"] = CellSpec{ArtifactID: CHUIDArtifact}
 	return Image{Spec: Spec{ID: id, ProfileID: profileID, Cells: cells}, Description: description}
 }

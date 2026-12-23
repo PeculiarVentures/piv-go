@@ -3,6 +3,7 @@ package sim
 import (
 	"crypto/subtle"
 	"encoding/binary"
+	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -10,24 +11,42 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
+func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh bool) (modelResponse, error) {
 	if cmd.Proprietary {
 		return modelResponse{}, ErrUnmodeled
 	}
 	applet := session.selected[cmd.Channel]
-	modern := len(p.YubiKeyAlgorithms) != 0
-	if modern && applet == profile.PIV {
+	if applet == profile.PIV && cmd.INS == 0x87 && len(p.SigningAlgorithms) != 0 {
+		if cmd.P2 != byte(piv.SlotManagement) {
+			return yubiKeySign(p, state, cmd, session.pin, pinFresh)
+		}
+		if slices.Contains(p.SigningAlgorithms, cmd.P1) {
+			return responseStatus(iso7816.SwIncorrectP1P2), nil
+		}
+	}
+	native := len(p.YubiKeyAlgorithms) != 0
+	legacyCrypto := p.UsesLegacyYubiKeyCrypto()
+	if native && applet == profile.PIV {
 		switch {
 		case cmd.INS == 0xf7:
+			if legacyCrypto {
+				return responseStatus(p.YubiKeyMetadataSW), nil
+			}
 			return yubiKeyMetadata(p, state, cmd)
 		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
 			return yubiKeyAuthenticateManagement(state, session, challenge, cmd)
-		case cmd.INS == 0xff && cmd.P1 == 0xff:
+		case !legacyCrypto && cmd.INS == 0xff && cmd.P1 == 0xff:
 			return yubiKeySetManagementKey(state, session, challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
+			if selector, _, ok := parseSelector(cmd.Data, 0x5c); legacyCrypto && ok &&
+				len(selector) == 3 && selector[0] == 0x5f && selector[1] == 0xff {
+				return responseStatus(swWrongData), nil
+			}
 			return writePublicData(p, state, session, cmd)
 		case cmd.INS == 0x47:
 			return yubiKeyGenerateKey(p, state, session, cmd)
+		case p.YubiKeyQualifiedCrypto && cmd.INS == piv.InsImportKey:
+			return yubiKeyImportKey(p, state, session, cmd)
 		case cmd.INS == 0xf6 && cmd.P1 == 0xff:
 			if !p.YubiKeyDeleteKey {
 				return responseStatus(iso7816.SwInsNotSupported), nil
@@ -41,12 +60,12 @@ func dispatchYubiKey(p profile.Profile, state *profile.State, session *cardSessi
 	if p.OTPSerial && applet == profile.OTP && cmd.INS == 0x01 && cmd.P1 == 0x10 && cmd.P2 == 0x00 {
 		return modelResponse{Data: binary.BigEndian.AppendUint32(nil, serial), SW: swOK}, nil
 	}
-	if modern && applet == profile.OTP && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
+	if native && applet == profile.OTP && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
 		return modelResponse{Data: []byte{p.Firmware[0], p.Firmware[1], p.Firmware[2], 0, 0, 0}, SW: swOK}, nil
 	}
 	if applet == profile.Management && cmd.INS == 0x1d && cmd.P1 == 0x00 && cmd.P2 == 0x00 && !cmd.HasLe {
 		var version *profile.Version
-		if modern {
+		if native && !legacyCrypto {
 			version = p.Firmware
 		}
 		return yubiKeyReadConfig(serial, p.YubiKeyUSBMask, version), nil

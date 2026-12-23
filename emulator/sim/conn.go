@@ -27,6 +27,8 @@ type Conn struct {
 	transactions uint64
 	framing      engine.Framing
 	challenge    []byte
+	chainPIN     bool
+	rsa2048Chunk int
 }
 
 func (*Conn) String() string   { return "sim.Conn" }
@@ -109,6 +111,7 @@ func (c *Conn) damage() {
 	c.unusable = true
 	c.framing = engine.Framing{}
 	c.challenge = nil
+	c.chainPIN = false
 }
 
 func (c *Conn) available() error {
@@ -154,6 +157,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	p := d.snapshot.Profile
 	cmd, err := apdu.Parse(raw)
 	if err != nil || !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+		d.session.pinFresh = false
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e)
 	}
@@ -163,14 +167,30 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		e.Fault = f.Point
 		return nil, notTransmitted{ErrTransport}
 	}
-	allowChain := p.PUTDataChaining && d.session.selected[cmd.Channel] == profile.PIV
+	// PIN Always binds to the next transmitted command, starting at its
+	// first frame. Rejecting or abandoning that command consumes the PIN.
+	pinFresh := d.session.pinFresh
+	d.session.pinFresh = false
+	signChain := yubiKeySigningCommand(p, cmd) && isYubiKeyRSA(cmd.P1)
+	putChain := p.PUTDataChaining && cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff
+	canChain := (signChain || putChain) && cmd.CLA&^0x10 == 0 && d.session.selected[cmd.Channel] == profile.PIV
 	continuationLimit := p.MaxResponse
 	if p.MaxContinuationResponse != 0 {
 		continuationLimit = p.MaxContinuationResponse
 	}
-	cmd, reply, err := c.framing.Prepare(cmd, allowChain, p.MaxCommand, continuationLimit)
+	cmd, reply, joined, err := c.framing.Prepare(cmd, canChain, p.MaxCommand, continuationLimit)
 	if err != nil {
 		return nil, c.unmodeled(&e)
+	}
+	if cmd.Chain {
+		if !joined {
+			c.chainPIN = signChain && pinFresh
+		}
+	} else {
+		if joined {
+			pinFresh = c.chainPIN
+		}
+		c.chainPIN = false
 	}
 	if reply != nil {
 		e.SW = binary.BigEndian.Uint16(reply[len(reply)-2:])
@@ -184,12 +204,18 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	next := before
 	session := d.session
 	challenge := slices.Clone(c.challenge)
-	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd)
+	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd, pinFresh)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}
 	e.Selector = out.Selector
-	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, p.MaxResponse, p.SaturateResponseHint)
+	firstResponseLimit := p.MaxResponse
+	chunks := p.RSA2048FirstResponseChunks
+	variableRSA2048 := len(chunks) != 0 && out.SW == swOK && signChain && cmd.P1 == piv.AlgRSA2048 && cmd.Channel == 0
+	if variableRSA2048 {
+		firstResponseLimit = chunks[c.rsa2048Chunk]
+	}
+	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, firstResponseLimit, p.SaturateResponseHint)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}
@@ -205,6 +231,11 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		}
 		d.session = session
 		c.challenge = challenge
+		if variableRSA2048 {
+			// Cycle through recorded first-fragment sizes so regression runs
+			// exercise both one and two continuations deterministically.
+			c.rsa2048Chunk = (c.rsa2048Chunk + 1) % len(chunks)
+		}
 		if fault.Point == FaultDropAfterCommit {
 			e.Fault = fault.Point
 			c.damage()
@@ -281,7 +312,14 @@ func commandClass(p profile.Profile, c apdu.Command) CommandClass {
 		if modernYubiKey {
 			return CommandGenerateKey
 		}
+	case piv.InsImportKey:
+		if p.YubiKeyQualifiedCrypto && !c.Proprietary {
+			return CommandImportKey
+		}
 	case 0x87:
+		if yubiKeySigningCommand(p, c) {
+			return CommandSign
+		}
 		if c.P2 == byte(piv.SlotManagement) && (c.P1 == piv.AlgAES128 || modernYubiKey) {
 			switch fusionAuthStep(c.Data) {
 			case 0x81:

@@ -81,9 +81,17 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
 | `yubikey5c-nfc-5-7-3-public@1` | Non-FIPS YubiKey 5C NFC 5.7.3. Same read paths as 5.4.3 with a distinct firmware and default management algorithm | Same credential and public object workflows, plus additional generation algorithms and native deletion |
+| `neo-crypto@1` | NEO 3.4.9 with generated test keys and certificates in three primary slots | RSA and ECDSA signing with the slot's default PIN policy |
+| `yubikey4-crypto@1` | YubiKey 4.2.8 with generated test keys and certificates in four primary slots | RSA and ECDSA signing with the slot's default PIN policy |
+| `yubikey5c-nfc-5-4-3-crypto@1` | Original 5.4.3 P-256 signing image | 5.4.3 credential and public object workflows, plus P-256 signing |
+| `yubikey5c-nfc-5-4-3-crypto@2` | 5.4.3 signing image with empty user slots | 5.4.3 key generation and certificate storage, plus RSA and ECDSA signing |
+| `neo-crypto@2` | NEO 3.4.9 with synthetic slot fixtures and PIN authorization that survives SELECT | RSA and ECDSA signing, P-256 ECDH and import, key generation and certificate writes in the four primary slots |
+| `yubikey4-crypto@2` | YubiKey 4.2.8 with synthetic slot fixtures | RSA and ECDSA signing, P-256/P-384 ECDH, P-256 import, key generation and certificate writes in primary and retired slots |
+| `yubikey5c-nfc-5-4-3-crypto@3` | 5.4.3 crypto image with empty slots | 5.4.3 signing and slot workflows, plus P-256/P-384 ECDH and P-256 import |
+| `yubikey5c-nfc-5-7-3-crypto@1` | Non-FIPS 5.7.3 signing image with empty user slots | 5.7.3 key generation, deletion and certificate storage, plus RSA, ECDSA and Ed25519 signing |
 
-For new comparisons with NEO and YubiKey 4, create an instance from the
-corresponding `@2` image. Open snapshots with a build that supports their
+For credential-only comparisons with NEO and YubiKey 4, use the public
+`@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
 profile. An older build may report a snapshot from a newer profile as corrupt.
 
 ### YubiKey 5C NFC profiles
@@ -131,11 +139,85 @@ The 5.7.3 model follows YubiKey Manager's 5.7.0 version check for these
 algorithms and native deletion. The Technical Manual's command sections list
 5.7.4. Exact 5.7.3 behavior awaits physical qualification. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
 
-Generation stores public metadata and slot state for the four primary and
-twenty retired user slots. The simulator discards the generated private
-material. The native delete command clears the key metadata and preserves the
-certificate and any separate public object for the SDK to clean up. The
-simulator uses its own object and transport limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+The public images store generated public metadata and slot state for the four
+primary and twenty retired user slots. The native delete command clears the
+key metadata and preserves the certificate and any separate public object
+for the SDK to clean up. The simulator uses its own object and transport
+limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+
+### Shared cryptography and PIV signing
+
+The shared emulator core generates keys and signs with RSA-1024, RSA-2048,
+RSA-3072, RSA-4096, ECDSA P-256, P-384, P-521, and Ed25519. P-521 is
+available through the core. The YubiKey PIV profiles use these algorithms.
+
+| Image | RSA | ECDSA | Ed25519 |
+| --- | --- | --- | --- |
+| `neo-crypto@1` | 1024 (`9D`), 2048 (`9C`) | P-256 (`9A`) | — |
+| `yubikey4-crypto@1` | 1024 (`9E`), 2048 (`9C`) | P-256 (`9A`), P-384 (`9D`) | — |
+| `yubikey5c-nfc-5-4-3-crypto@2` | 1024, 2048 | P-256, P-384 | — |
+| `yubikey5c-nfc-5-7-3-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
+
+The two legacy images generate new synthetic keys and matching certificates
+for each card instance. Use the listed slots to sign immediately through
+the SDK or CLI. Reopening and restoring the image preserve the same initial
+keys and certificates. Slot metadata and key generation follow the legacy
+public emulator paths. This keeps YubiKey 4.2.8's SDK RSA-generation guard
+in effect. The YubiKey 5 crypto images use the existing generation and
+certificate-write paths. X25519 generation remains available on 5.7.3.
+
+The SDK sends the complete host-encoded RSA representative for PKCS#1 v1.5
+and PSS. The emulator accepts short command chains and supported extended
+APDUs. P-256 and P-384 accept digests of 1–32 and 1–48 bytes respectively
+and return DER signatures. Ed25519 signs the supplied message, including an
+empty message. The 5.7.3 algorithm matrix follows the YubiKey Manager
+version check and awaits hardware qualification for that firmware.
+[Yubico AUTHENTICATE signing](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html)
+
+Signing supports `Never`, `Once`, and `Always` PIN policies with touch
+`Never`. `Once` requires a successful VERIFY with a PIN in the current
+session. `Always` requires successful VERIFY immediately before signing.
+For a chained command, that means before its first APDU. The authorization
+belongs to that chain and expires when it completes or is abandoned.
+[Yubico PIN and touch policies](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-touch-policies.html)
+
+Both repositories persist synthetic private keys as PKCS#8. File snapshots
+store these keys without encryption under the store's private directory
+and file permissions. Existing public snapshots and the original
+`yubikey5c-nfc-5-4-3-crypto@1` image keep their recorded profiles.
+
+### Hardware-qualified YubiKey crypto
+
+The 16 December 2026 comparison used NEO 3.4.9, YubiKey 4.2.8, and
+YubiKey 5C NFC 5.4.3 over USB. Create new instances from `neo-crypto@2`,
+`yubikey4-crypto@2`, or `yubikey5c-nfc-5-4-3-crypto@3` for the behaviors
+below. Existing instances keep their stored profile.
+
+- NEO retains PIN Once authorization across repeat SELECT PIV and a PIV →
+  OTP → PIV round trip. Reinsertion and image restore start a fresh session.
+- GENERAL AUTHENTICATE with a peer public point in tag `85` returns the
+  P-256 shared secret on all three models and P-384 on 4.2.8 and 5.4.3.
+- P-256 import uses the existing management authentication. The two legacy
+  images also support generation and certificate writes, reads and clears.
+  NEO uses four primary slots. YubiKey 4 includes retired slots. The SDK's
+  RSA-generation guard for YubiKey 4.2.8 still applies. Native key delete
+  returns `6D00` on all three profiles.
+  [Yubico key import reference](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/import-asym.html)
+
+  The legacy certificate comparison uses authenticated PIV PUT DATA. The
+  adapter can store a public-key template in the certificate object on these
+  profiles. Its higher-level certificate install path still requires independent
+  public-key evidence before replacing that template.
+- In the qualified P-256 profiles, a request with tag `81` and omitted
+  `82`, or with an empty `81`, returns `9000`. An empty `7C` returns
+  `6A80`. NEO also accepts a 33-byte digest. The traces qualify these
+  status words. The model emits an ordinary DER signature, treating an empty
+  digest as zero and taking the first 32 bytes of the 33-byte NEO digest.
+- For successful RSA-2048 operations, 4.2.8 and 5.4.3 cycle through
+  first-fragment sizes from the traces. The cycle starts on each connection
+  and covers one and two GET RESPONSE commands. It provides reproducible
+  coverage of observed fragment patterns. NEO retains fixed fragmentation.
+  The client reconstructs the same complete signature in every case.
 
 ### Hardware-qualified YubiKey profiles
 
@@ -213,15 +295,20 @@ The split profile models the same response. Other selectors require explicit
 profile coverage, so an unrecognized selector in the standard PIV tag range
 still returns a simulator error. [Fusion observation](safenet-fusion.md#empty-public-objects-during-reset).
 
-In the simulator, VERIFY with a valid PIN and successful CHANGE PIN
-establish authorization. A rejected PIN presentation clears it when the
-response is `63Cx` or when it exhausts retries with `6983`. Empty VERIFY
-leaves authorization and retry counts intact. A successful RESET RETRY
-preserves the previous authorization. A rejected RESET RETRY clears it
-when the command spends a PUK attempt. A `6A80` format
-rejection preserves both authorization and retry counts. The modeled
-profiles assume that a data-carrying VERIFY rejected with `6700` clears
-authorization without spending an attempt.
+In the public images, VERIFY with a valid PIN and successful CHANGE PIN
+establish session authorization. A rejected PIN presentation clears it on
+`63Cx` or `6983`. Empty VERIFY leaves authorization and retry counts
+intact. A successful RESET RETRY preserves the previous authorization,
+and a rejected RESET RETRY clears it when the command spends a PUK attempt.
+A `6A80` format rejection preserves authorization and retry counts.
+A data-carrying VERIFY rejected with `6700` clears authorization without
+spending an attempt.
+
+In the signing images, successful CHANGE PIN and RESET RETRY clear
+the `Once` authorization. A rejected VERIFY with PIN data also clears it.
+Empty VERIFY leaves `Once` authorization intact and consumes the `Always`
+authorization for the next command.
+
 Chained PUT DATA accepts both the standard final APDU with no `Le` and the
 form emitted by the PIV client with `Le`. [NIST SP 800-73-5 Part 2, §§3.2–3.3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf#page=23).
 
@@ -232,5 +319,5 @@ fixtures and call `Verify` to catch an unfinished exchange or a mismatch even
 if the application handled its original error. Interactive simulation is
 useful when testing separate initial states, retries, and connection faults.
 
-Signing, private key import, hardware attestation, Secure Messaging, and
-virtual system PC/SC readers are outside this release's scope.
+Private key import, hardware attestation, Secure Messaging, and virtual
+system PC/SC readers are outside this release's scope.
