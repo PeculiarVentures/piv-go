@@ -75,7 +75,7 @@ encrypted and it makes no guarantee about sudden power loss.
 
 | Image | Selection and reads | Credential and object changes |
 | --- | --- | --- |
-| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, initialization, primary slot key generation, component-wise key import, signing, certificate management and slot resets |
+| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication and rotation, initialization, primary slot key generation, component-wise key import, signing, certificate management, slot resets and full token reset |
 | `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | PIN verification, PIN and PUK changes, PIN unblock, AES-128 management authentication, and writes and clears of bound public cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
@@ -123,13 +123,15 @@ state. Create a new card to use the updated profile and the empty image. Use
 `RestoreImage` to return a saved instance to its own starting state.
 
 Through the SafeNet SDK, Fusion supports `InitializeToken` with CHUID
-provisioning and container cleanup, and `ResetSlot` for the four primary
-slots. After management authentication, clearing an observed generation container's
+provisioning and container cleanup, `ResetSlot` for all four primary and
+20 retired slots, and [full token reset](#fusion-token-reset).
+After management authentication, clearing an observed generation container's
 `7F48` or `7F49` object and clearing a PIV certificate or mirror update
 separate parts of the virtual state. `ImageSpec.FusionGeneration` can seed
 two boolean presence markers per vendor object ID for tests. Each successful
-write persists independently so a partial reset can be tested and retried
-after reopening the card. Use the SDK for the initialization flow in virtual mode.
+write persists independently. Reopen the card to inspect the effects of
+an interrupted operation. Use the SDK for initialization and reset in
+virtual mode.
 
 The simulator generates and signs with RSA-1024, RSA-2048, P-256, and
 P-384 in the four primary slots. Generation uses the SafeNet adapter and
@@ -167,6 +169,34 @@ mirror `53` clear act independently. Intermediate chained `PUT DATA`
 frames accept both the SDK form and the vendor's short `Le=00`. The
 simulator rejects the observed vendor RSA-4096 component with `6A80` after
 its final fragment. [SafeNet import observations](safenet-fusion.md#vendor-key-import-and-deletion)
+
+### Fusion token reset
+
+To exercise the card protocol, select PIV on a disposable `fusion-public@1`
+device and call `safenet.Adapter.ResetToken` with the current AES-128
+management key in the session and the current PUK in `ResetTokenParams`.
+The SDK clears all 24 key containers and public objects, restores the
+adapter's default PIN, PUK and management key, and authenticates with the
+restored management key. Reopen the card to check the saved result.
+Use `Device.Events()` to inspect selectors and status words. Leave raw
+APDU logging disabled during reset because the SDK sends credentials
+in command payloads.
+The CLI's `piv sim restore` reloads the original image, including its
+initial credentials and any seeded objects. It does not run this protocol.
+
+During discovery the adapter selects the admin applet on channel 1 and
+reselects PIV on channel 0. The simulator retains an existing management
+authorization across that PIV reselection only when both authentication
+and admin selection occurred in the same active transaction. Reselection
+still clears PIN authorization and any pending challenge. Protected
+writes still require management authentication.
+
+An incorrect management key stops reset before any container clear.
+The SDK presents the PUK **after** clearing objects, so a wrong PUK can
+leave the keys erased and the original credentials in place. An interrupted
+reset can also leave a partially cleared slot. Check the saved state and
+retry counters before deciding how to proceed.
+See the [reset evidence and simulator assumptions](safenet-fusion.md#simulator-reset-behavior).
 
 ### YubiKey 5C NFC profiles
 
@@ -399,7 +429,7 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
 | GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-1024, RSA-2048, P-256, and P-384 keys in the four primary slots | | |
 | GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response. Fusion also supports RSA and ECDSA signing with generated and imported keys after PIN verification | | |
-| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup, component-wise key import, and independent `7F48` private and `7F49` public clears | | |
+| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup, component-wise key import, independent `7F48` private and `7F49` public clears and an AES-128 management key update at `FF840B` | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
 Use `piv sim restore` to restore a virtual card's initial objects and
@@ -410,10 +440,12 @@ The built-in profiles record the source of each modeled behavior. Status and
 counter details outside the documented device observations are assumptions for
 the named profile. This includes paired retired certificate views on Fusion.
 
-The Fusion profile reports the observed `6A80` for an empty CCC at `5FC107`.
-The split profile models the same response. Other selectors require explicit
-profile coverage, so an unrecognized selector in the standard PIV tag range
-still returns a simulator error. [Fusion observation](safenet-fusion.md#empty-public-objects-during-reset).
+Fusion accepts an authorized empty CCC clear at `5FC107` with `9000`.
+Reading the empty CCC returns `6A80` on both Fusion and the split profile.
+Fusion also reports `6A82`
+for the nine two-byte selectors in `piv.KnownObjects()`, so
+`diag object list` shows them as absent. An unrecognized selector still
+returns a simulator error. See the [Fusion reset traces](safenet-fusion.md#simulator-reset-behavior).
 
 In the public images, VERIFY with a valid PIN and successful CHANGE PIN
 establish session authorization. A rejected PIN presentation clears it on

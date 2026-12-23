@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -201,12 +202,27 @@ func TestVirtualCardCLI(t *testing.T) {
 	if out, _ := check("", true, append(fusion, "doctor")...); !strings.Contains(out, `"virtual-reader"`) || strings.Contains(out, `"pcsc"`) {
 		t.Fatalf("expected virtual diagnostics: %s", out)
 	}
-	if out, _ := check("", false, append(fusion, "diag", "object", "read", "5FC102")...); !strings.Contains(out, `"not-found"`) {
-		t.Fatalf("expected absent CHUID on a new Fusion image: %s", out)
+	out, _ := check("", true, append(fusion, "diag", "object", "list")...)
+	var listing struct{ Result app.ObjectListResult }
+	if err := json.Unmarshal([]byte(out), &listing); err != nil {
+		t.Fatal(err)
 	}
-	for _, diagnostic := range [][]string{{"diag", "object", "list"}, {"diag", "object", "read", "0101"}} {
-		out, _ := check("", false, append(fusion, diagnostic...)...)
-		if !strings.Contains(out, "does not model") {
+	for _, tag := range []string{"5FC102", "5FC107", "0101"} {
+		if !slices.ContainsFunc(listing.Result.Objects, func(object app.ObjectRecord) bool {
+			return object.Tag == tag && !object.Present
+		}) {
+			t.Fatalf("expected Fusion object %s to be listed as absent: %s", tag, out)
+		}
+		if out, _ := check("", false, append(fusion, "diag", "object", "read", tag)...); !strings.Contains(out, `"not-found"`) {
+			t.Fatalf("expected a not-found error for absent Fusion object %s: %s", tag, out)
+		}
+	}
+	for _, command := range [][]string{
+		append(fusion, "diag", "object", "read", "FFF324"),
+		append(neo, "diag", "object", "list"),
+	} {
+		out, _ := check("", false, command...)
+		if !strings.Contains(out, `"unsupported-capability"`) || !strings.Contains(out, "does not model") {
 			t.Fatalf("model gap was not distinguished from an absent object: %s", out)
 		}
 	}

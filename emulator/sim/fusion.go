@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/rand"
 	"crypto/subtle"
@@ -13,7 +14,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func dispatchFusion(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command) (modelResponse, error) {
+func dispatchFusion(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, joined bool) (modelResponse, error) {
 	switch {
 	case p.FusionQualifiedReads && cmd.Proprietary && cmd.Channel == 1 && cmd.INS == 0xcb && cmd.P1 == 0xdf && len(cmd.Data) == 0:
 		return fusionAdminInfo(p, session, cmd.P2)
@@ -41,6 +42,9 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 			selector, value, ok := parseSelector(cmd.Data, 0x5c)
 			if ok && len(selector) == 3 {
 				tag := fusionTag(selector)
+				if tag == 0xff840b {
+					return fusionSetManagementKey(&state.MGM, session, challenge, cmd, value, joined), nil
+				}
 				if profile.FusionResettableGenerationTag(tag) {
 					return fusionWriteGeneration(p, state, session, selector, value), nil
 				}
@@ -214,6 +218,7 @@ func fusionAuthenticate(p profile.Profile, retry *profile.Retry, session *cardSe
 	pending := *challenge
 	*challenge = nil
 	session.mgm = false
+	session.fusionTransaction.mgmAuthenticated = false
 	if step != 0x82 || len(value) != aes.BlockSize {
 		return responseStatus(swWrongData), nil
 	}
@@ -235,5 +240,37 @@ func fusionAuthenticate(p profile.Profile, retry *profile.Retry, session *cardSe
 	}
 	retry.Left = retry.Max
 	session.mgm = true
+	session.fusionTransaction.mgmAuthenticated = session.fusionTransaction.active
 	return responseStatus(swOK), nil
+}
+
+func fusionSetManagementKey(retry *profile.Retry, session *cardSession, challenge *[]byte, cmd apdu.Command, value []byte, joined bool) modelResponse {
+	resp := modelResponse{SW: swSecurityStatus, Selector: "FF840B"}
+	if !session.mgm {
+		return resp
+	}
+	resp.SW = swWrongData
+	if cmd.CLA != 0 || cmd.Extended || joined || (cmd.HasLe && cmd.Le != 256) {
+		return resp
+	}
+	// The credential contains one 7F4A object with an AES-128 algorithm
+	// identifier and exactly one key field.
+	if len(value) < 2 || value[0] != 0x7f {
+		return resp
+	}
+	inner, ok := profile.FixedTLV(value[1:], 0x4a)
+	algorithm := []byte{0x80, 0x01, piv.AlgAES128}
+	if !ok || !bytes.HasPrefix(inner, algorithm) {
+		return resp
+	}
+	key, ok := profile.FixedTLV(inner[len(algorithm):], 0x90)
+	if !ok || len(key) != profile.ManagementKeySize(piv.AlgAES128) {
+		return resp
+	}
+	retry.Value = bytes.Clone(key)
+	session.mgm = false
+	session.fusionTransaction.mgmAuthenticated = false
+	*challenge = nil
+	resp.SW = swOK
+	return resp
 }

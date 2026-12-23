@@ -27,13 +27,22 @@ type modelResponse struct {
 }
 
 type cardSession struct {
-	selected [4]string
-	pin      bool
-	pinFresh bool // A successful VERIFY available to the next transmitted command.
-	mgm      bool
+	selected          [4]string
+	pin               bool
+	pinFresh          bool // A successful VERIFY available to the next transmitted command.
+	mgm               bool
+	fusionTransaction fusionTransaction
 	// The primary slot with complete P-256 generation parameters.
 	fusionP256Ready byte
 	fusionImport    *fusionImportState
+}
+
+// fusionTransaction tracks selections and MGM authentication within one
+// outer transaction, independently of the carried card session.
+type fusionTransaction struct {
+	active           bool
+	adminSelected    bool
+	mgmAuthenticated bool
 }
 
 func newCardSession(p profile.Profile) cardSession {
@@ -48,7 +57,7 @@ func newCardSession(p profile.Profile) cardSession {
 
 func responseStatus(sw uint16) modelResponse { return modelResponse{SW: sw} }
 
-func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh bool) (modelResponse, error) {
+func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh, joined bool) (modelResponse, error) {
 	if slot := session.fusionP256Ready; slot != 0 && !fusionGenerationFollowup(p, slot, cmd) {
 		session.fusionP256Ready = 0
 	}
@@ -83,7 +92,7 @@ func dispatch(p profile.Profile, state *profile.State, session *cardSession, cha
 
 	switch p.Driver {
 	case profile.FusionDriver:
-		return dispatchFusion(p, state, session, challenge, serial, cmd)
+		return dispatchFusion(p, state, session, challenge, serial, cmd, joined)
 	case profile.YubiKeyDriver:
 		return dispatchYubiKey(p, state, session, challenge, serial, cmd, pinFresh)
 	default:
@@ -96,13 +105,26 @@ func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cm
 		if app.Channel != cmd.Channel || !matchesApplet(app, cmd.Data) {
 			continue
 		}
+		transaction := &session.fusionTransaction
+		// Fusion retains MGM across the PIV reselect used after admin
+		// discovery, when authentication and admin selection belong to
+		// this transaction.
+		keepMGM := app.Name == profile.PIV && cmd.Channel == 0 &&
+			session.selected[0] == profile.PIV && session.selected[1] == profile.Admin &&
+			transaction.adminSelected && transaction.mgmAuthenticated
 		session.selected[cmd.Channel] = app.Name
+		if transaction.active && cmd.Channel == 1 {
+			transaction.adminSelected = app.Name == profile.Admin
+		}
 		if app.ResetAuth {
 			// Transmit has already consumed any fresh PIN Always authorization.
 			if !p.PreservePINOnSelect {
 				session.pin = false
 			}
-			session.mgm = false
+			if !keepMGM {
+				session.mgm = false
+				transaction.mgmAuthenticated = false
+			}
 			session.fusionP256Ready = 0
 			*challenge = nil
 		}
@@ -164,6 +186,12 @@ func readPublicData(p profile.Profile, state *profile.State, serial uint32, cmd 
 			return responseStatus(rule.SW), nil
 		}
 	}
+	if p.FusionLifecycle && len(selector) == 2 {
+		// These two-byte selectors report 6A82 on clear and readback.
+		if sw := fusionAbsentResetClearStatus(selector); sw != 0 {
+			return modelResponse{SW: sw, Selector: address.Selector}, nil
+		}
+	}
 	return modelResponse{}, ErrUnmodeled
 }
 
@@ -174,6 +202,14 @@ func writePublicData(p profile.Profile, state *profile.State, session *cardSessi
 	}
 	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
 	binding, ok := p.Binding(address)
+	if !ok && p.FusionLifecycle && bytes.Equal(value, []byte{0x53, 0x00}) {
+		if sw := fusionAbsentResetClearStatus(selector); sw != 0 {
+			if !session.mgm {
+				sw = swSecurityStatus
+			}
+			return modelResponse{SW: sw, Selector: address.Selector}, nil
+		}
+	}
 	if !ok || binding.Kind != profile.PIV53 || !binding.WriteMGM {
 		return modelResponse{}, ErrUnmodeled
 	}
