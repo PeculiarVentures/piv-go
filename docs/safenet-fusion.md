@@ -182,6 +182,48 @@ macOS (`darwin/amd64`, Go 1.26.7). The checker branch was based on
 The comparison of the `9A` public key before and after `9C` deletion was
 skipped because the initial read exposed no public key in `9A`.
 
+### Simulator reset behavior
+
+Before [#73](https://github.com/PeculiarVentures/piv-go/issues/73), an
+empty `fusion-public@1` image failed at the first key clear. With the
+initial PIV selection counted as frame 1, management authentication
+succeeded at frames 2 and 3. The adapter selected the admin applet on
+channel 1 at frames 4 and 6. During discovery, `determineTokenStructure`
+reselected PIV on channel 0 at frame 12. The simulator discarded management
+authorization, so frame 112 (`FF900E 7F48 00`, slot `9E`) returned `6982`.
+The same failure occurred after import into `9E` or `83`.
+
+The [hardware reset results](#reset-and-credential-hardware-checks) support
+keeping management authorization through discovery. The exact lifetime
+of that authorization on the card was not measured. The simulator permits
+the PIV reselection to retain it only within the transaction that both
+authenticated the management key and selected the admin applet.
+
+The model assigns the nine observed `6A82` write/read pairs to the nine
+two-byte selectors in `piv.KnownObjects()`. That assignment is inferred
+from the reset sequence. For the empty CCC it models a rejected clear
+with `6A80`, matching the [observed read status](#empty-public-objects-during-reset).
+The rejection triggers verification of the same object. The model still
+requires successful writes for all 48 key components.
+
+The final credential update writes an AES-128 management key to `FF840B`
+and verifies it through a fresh authentication. The simulator accepts
+only a short, unchained command with a 16-byte key. Its rejection of
+malformed updates is a model constraint. A [physical card may accept a
+malformed key](#management-key-retry-status-and-rotation). Use the
+[SDK reset workflow](emulator.md#fusion-token-reset) on a disposable
+virtual card.
+
+An offline check filled all 24 slots in separate runs for P-256, P-384,
+RSA-2048 and RSA-3072. Each reset and repeat reset produced 48 successful
+component clears and nine verified `6A82` pairs. After reopening, all 24
+containers were empty and signing with the previous keys failed.
+In a separate P-256 run, the simulator dropped one response per reset
+after committing each of the 48 component clears or one of the three
+credential updates. In all 51 cases the SDK reported `Unknown` and sent
+no further commands. Reopening confirmed the changes up to and including
+the interrupted command.
+
 ## Vendor key import and deletion
 
 On 2026-12-23, one SafeNet eToken Fusion running IDPrime PIV with admin
@@ -393,8 +435,8 @@ populated standard object. The order and extra write need hardware testing.
 
 Generation and certificate changes remain limited to primary slots.
 [Retired-slot certificate changes](https://github.com/PeculiarVentures/piv-go/issues/74)
-and the [simulator full-token reset failure](https://github.com/PeculiarVentures/piv-go/issues/73)
-are tracked separately. A full reset erases other slots as well.
+are tracked separately. A [full reset](#simulator-reset-behavior) erases
+other slots as well.
 
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go

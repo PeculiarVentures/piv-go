@@ -9,6 +9,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func fusionTag(selector []byte) uint {
@@ -19,6 +20,25 @@ func fusionDiscovery(p profile.Profile) []byte {
 	app, _ := p.Applet(profile.PIV)
 	data := append(iso7816.EncodeTLV(0x4f, app.AID), iso7816.EncodeTLV(0x5f2f, []byte{0x58, 0x00})...)
 	return iso7816.EncodeTLV(0x7e, data)
+}
+
+// fusionAbsentResetObject identifies permanently empty public objects probed
+// by the Fusion reset workflow. It returns zero for other selectors.
+func fusionAbsentResetObject(selector []byte) uint16 {
+	switch len(selector) {
+	case 2:
+		switch uint(binary.BigEndian.Uint16(selector)) {
+		case piv.ObjectPIVAuthKey, piv.ObjectDigitalSigKey, piv.ObjectKeyMgmtKey, piv.ObjectCardAuthKey,
+			piv.ObjectFingerprint1, piv.ObjectFingerprint2, piv.ObjectPrintedInfo, piv.ObjectFacialImage,
+			piv.ObjectSecurityObject:
+			return iso7816.SwFileNotFound
+		}
+	case 3:
+		if fusionTag(selector) == piv.ObjectCCC {
+			return swWrongData
+		}
+	}
+	return 0
 }
 
 func fusionWriteGeneration(p profile.Profile, state *profile.State, session *cardSession, selector, value []byte) modelResponse {

@@ -61,6 +61,7 @@ func (c *Conn) BeginContext(ctx context.Context) error {
 	}
 	if c.transactions == 0 {
 		c.discardFusionImport()
+		d.session.fusionTransaction = fusionTransaction{active: d.snapshot.Profile.FusionLifecycle}
 	}
 	c.transactions++
 	return nil
@@ -80,6 +81,7 @@ func (c *Conn) End() error {
 	c.transactions--
 	if c.transactions == 0 {
 		c.discardFusionImport()
+		d.session.fusionTransaction = fusionTransaction{}
 	}
 	d.markMatches("")
 	if fault := d.takeFault("", FaultEndFails); fault.Point != "" {
@@ -119,6 +121,7 @@ func (c *Conn) damage() {
 	c.challenge = nil
 	c.chainPIN = false
 	c.discardFusionImport()
+	c.dev.session.fusionTransaction = fusionTransaction{}
 }
 
 func (c *Conn) discardFusionImport() {
@@ -232,7 +235,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	next := before
 	session := d.session
 	challenge := slices.Clone(c.challenge)
-	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd, pinFresh)
+	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd, pinFresh, joined)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}
