@@ -233,12 +233,22 @@ func describeSlot(runtime *adapters.Runtime, slot piv.Slot) (SlotView, error) {
 	}, nil
 }
 
-func describeSelectedSlot(ctx context.Context, target *ResolvedTarget, slot piv.Slot) (SlotView, error) {
+func describeSelectedSlot(ctx context.Context, target *ResolvedTarget, slot piv.Slot, includeFusionContainer bool) (SlotView, error) {
 	var result SlotView
 	err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		var err error
 		result, err = describeSlot(runtime, slot)
-		return err
+		if err != nil || !includeFusionContainer {
+			return err
+		}
+		if adapter := fusionAdapter(runtime); adapter != nil {
+			state, err := adapter.FusionSlotStatus(runtime.Session, slot)
+			if err != nil {
+				state = adapters.SlotStateUnknown
+			}
+			result.FusionContainerState = state
+		}
+		return nil
 	})
 	return result, err
 }
@@ -246,7 +256,7 @@ func describeSelectedSlot(ctx context.Context, target *ResolvedTarget, slot piv.
 func describePrimarySlots(ctx context.Context, target *ResolvedTarget) ([]SlotView, error) {
 	result := make([]SlotView, 0, len(primarySlots))
 	for _, slot := range primarySlots {
-		description, err := describeSelectedSlot(ctx, target, slot)
+		description, err := describeSelectedSlot(ctx, target, slot, false)
 		if err != nil {
 			return nil, err
 		}

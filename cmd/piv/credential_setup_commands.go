@@ -279,10 +279,11 @@ func (c *cli) newSetupCommand() *cobra.Command {
 	resetSlot := &cobra.Command{
 		Use:   "reset-slot <slot>",
 		Short: "Reset one slot",
+		Long:  "Reset one slot. On SafeNet Fusion, this clears the selected key, certificate, and public objects. Retired slots 82 through 95 are supported on Fusion.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlotForMutation(args[0])
+				slot, err := app.ParseSlotForKeyChange(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}

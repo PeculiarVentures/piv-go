@@ -218,8 +218,15 @@ Managed key replacement invalidates old public copies and certificates.
 Certificate installation and removal preserve the public component through the
 selected adapter. The CLI requires an adapter that implements the requested
 managed key operation. Standard mode and unmatched readers retain standard PIV
-inspection and certificate commands. SafeNet Fusion supports managed generation
-and [import into any empty primary or retired PIV key slot](docs/safenet-fusion.md#managed-key-import).
+inspection and certificate commands.
+
+SafeNet Fusion supports [managed import into empty primary and retired PIV
+key slots](docs/safenet-fusion.md#managed-key-import), inspection and
+single-slot deletion. All 24 slots have simulator coverage. Physical-card
+traces cover vendor imports in `9D` only. Hardware qualification of the
+piv-go import workflow is pending. Key generation and certificate changes
+remain limited to primary Fusion slots.
+
 `ManagedKeyState` distinguishes saved logical
 records from physical key state; `PublicKeyError` exposes contradictory or
 unreadable evidence even when metadata provides the key. See

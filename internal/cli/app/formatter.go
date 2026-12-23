@@ -34,6 +34,9 @@ func (f *Formatter) WriteResponse(stdout io.Writer, stderr io.Writer, response R
 		f.renderSlotTable(stdout, result.Slots)
 	case SlotShowResult:
 		f.renderSlotTable(stdout, []SlotView{result.Slot})
+		if state := result.Slot.FusionContainerState; state != "" {
+			_, _ = fmt.Fprintf(stdout, "Fusion container state  %s\n", state)
+		}
 	case ArtifactResult:
 		if result.Path != "" {
 			_, _ = fmt.Fprintf(stderr, "%s written to %s\n", artifactLabel(result.Kind), result.Path)

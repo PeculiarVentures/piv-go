@@ -33,7 +33,7 @@ raw-payload contract; `ParseCertificateObjectDER` explicitly requests decoding.
 | YubiKey with authoritative native public metadata | Native GET METADATA | Preferred without allocating a duplicate standalone record. The new metadata public key is checked after generation/import; an existing owned copy is invalidated during replacement. |
 | Identified NEO/4 applet rejecting undefined objects | Legacy `7F49`-only public object in the slot certificate location | Explicit nonstandard compatibility convention. Only `6A82`/`6A80` rejection plus PIV GET VERSION `1.x`, `3.x` or `4.x` enables it. Managed import refuses to replace the template if the applet cannot preserve it separately. Removal of a historically installed certificate can still recover its key into the shared object. Middleware may reject a template-only certificate location. |
 | SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated and imported keys use the mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
-| SafeNet Fusion retired key management slots | `FFF30E`, `FFF327`, then `FFF310`–`FFF321` | Managed import uses the same canonical mirror encoding. See the [slot mapping and hardware coverage](safenet-fusion.md#managed-key-import). |
+| SafeNet Fusion retired key management slots | `FFF30E`, `FFF327`, then `FFF310`–`FFF321` | Import uses the same canonical template. Inspection checks both objects even when only the mirror holds a key. Certificate export is supported. Certificate changes are tracked in [#74](https://github.com/PeculiarVentures/piv-go/issues/74). |
 
 [Yubico documents undefined DataTags](https://docs.yubico.com/yesdk/users-manual/application-piv/piv-objects.html)
 and their approximate 3,052-byte per-object capacity. The supported public-key
@@ -187,12 +187,12 @@ when independent public-key evidence is available. Unreadable or unrecognized
 objects still stop the operation.
 
 SafeNet `DeleteKey` and `ResetSlot` share one deletion sequence for primary PIV
-slots. The sequence inspects the standard and mirror objects, authenticates once,
-performs the SafeNet admin preflight, clears any remaining standard and mirror
-objects, and clears the private and generation public objects. Successful reads
-of empty public objects leave SafeNet private-key presence unknown. Repeating
-the sequence skips already-empty public copies and issues the same vendor reset
-to remove any remaining private and generation state.
+slots. Fusion also supports retired slots `82`–`95`. The adapter inspects
+both public objects, authenticates once and clears the selected slot's
+public storage, private component and generation public component. Empty
+public objects alone cannot rule out a remaining private component. On
+Fusion, success requires empty slot metadata and confirmation that both
+public objects are empty. See [single-slot recovery](safenet-fusion.md#single-slot-recovery).
 
 See [SafeNet Fusion read behavior](safenet-fusion.md#how-the-adapter-interprets-reads)
 for the public-object tags that treat `6A80` as absence.

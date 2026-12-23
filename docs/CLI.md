@@ -376,9 +376,9 @@ Prefer `--dry-run` when available. Use `--yes` only when your automation already
 Credential-bearing commands accept explicit stdin or environment-variable options. Prefer those mechanisms over shell arguments so that secrets do not leak into shell history or process listings.
 
 APDU traces can contain credential material and token metadata. Route traces to a controlled destination with `--trace-file`, and redact them before sharing.
-Managed SafeNet Fusion key import suppresses APDU payloads from admin applet
-selection through key readback, including management authentication, with
-`--trace apdu` and `--trace all`.
+Managed SafeNet Fusion key import, key deletion and slot reset suppress raw
+APDUs within the adapter's mutation scope, including management authentication.
+Reader selection and separate planning reads can still appear in traces.
 
 ## SafeNet Fusion private-key import
 
@@ -399,13 +399,36 @@ input key. The live operation checks the admin applet version, authenticates
 once, and confirms empty private-key metadata and public objects before
 writing. It verifies the installed key metadata and canonical public mirror
 before reporting success. An occupied or indeterminate slot is refused.
-Inspect the slot before retrying after `partial-failure`.
+After `partial-failure`, reconnect and inspect the slot before deciding
+whether to clear it. A private component can remain even if no public key
+can be exported.
 
 The physical-card traces cover vendor imports in `9D` only. The SDK and CLI
 have offline coverage. Hardware qualification is pending for every slot.
-Use `piv key public <slot>` to export the public key after reconnecting.
-Key generation and deletion remain limited to primary slots. See the
-[SafeNet Fusion import record](safenet-fusion.md#managed-key-import).
+
+### Inspecting and clearing one Fusion slot
+
+Use the exact reader and slot from the import. For example, to inspect
+retired slot `82` and preview the effect of deleting it:
+
+```sh
+piv slot show 82 --reader "$READER" --json
+piv key public 82 --reader "$READER" --format pem
+piv key delete 82 --reader "$READER" --dry-run
+```
+
+`slot show` reports the Fusion key container separately from public storage.
+An occupied container with missing public objects can indicate an interrupted
+import. An unknown state is insufficient evidence that the slot is empty.
+
+If you intend to discard the slot contents, use `key delete` or
+`setup reset-slot` on that slot. Either command removes the **key,
+certificate and public objects**. Check the slot again after reconnecting.
+There is no need to reset the entire token to clear one slot.
+
+Fusion supports `cert export` for existing retired-slot certificates.
+Generation, certificate installation and certificate-only removal remain
+limited to primary slots. See [Fusion slot recovery](safenet-fusion.md#single-slot-recovery).
 
 ## Managed public-key state
 

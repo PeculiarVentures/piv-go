@@ -93,7 +93,8 @@ func TestSafeNetKeyImportCLIDryRun(t *testing.T) {
 		t.Fatalf("unexpected dry-run result %+v", result)
 	}
 	plan := strings.ToLower(stdout.String())
-	if !strings.Contains(plan, "empty safenet fusion slot 82") || !strings.Contains(plan, "aes-128") || !strings.Contains(plan, "a live import checks") || strings.Contains(plan, "replace") {
+	if !strings.Contains(plan, "empty safenet fusion slot 82") || !strings.Contains(plan, "aes-128") || !strings.Contains(plan, "a live import checks") || strings.Contains(plan, "replace") ||
+		!strings.Contains(plan, "default pin and touch policies") || !strings.Contains(plan, "hardware qualification for this slot is pending") || !strings.Contains(plan, "certificate installation is unavailable") {
 		t.Fatalf("unexpected dry-run plan %s", stdout)
 	}
 	assertFusionImportTransactions(t, card, 1)
@@ -233,6 +234,9 @@ func TestSafeNetKeyImportCLIFailures(t *testing.T) {
 			cli, stdout, stderr, card := fusionImportTestCLI(t, device, "", input)
 			err := executeCLI(cli, "key", "import", "9d", "--alg", tc.algorithm, "--in", "-", "--mgm-env", fusionImportMGMEnv, "--trace", "all", "--json")
 			assertFusionImportError(t, err, stdout, 7, "partial-failure", tc.message)
+			if tc.fault.Point != sim.FaultEndFails && (!strings.Contains(stdout.String(), "piv slot show 9d") || !strings.Contains(stdout.String(), "piv setup reset-slot 9d")) {
+				t.Fatalf("partial import response omitted single-slot recovery: %s", stdout)
+			}
 			assertFusionImportTransactions(t, card, 2)
 			assertFusionImportCommands(t, device.Events(), 1, true)
 			assertFusionImportTrace(t, card, stderr.String())
@@ -245,9 +249,17 @@ func TestSafeNetKeyImportCLIFailures(t *testing.T) {
 
 func newFusionImportDevice(t *testing.T) *sim.Device {
 	t.Helper()
+	return newFusionTestDevice(t, nil)
+}
+
+func newFusionTestDevice(t *testing.T, configure func(*catalog.ImageSpec)) *sim.Device {
+	t.Helper()
 	image, err := catalog.Builtin().Image("fusion-public@1")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if configure != nil {
+		configure(&image)
 	}
 	mgm := bytes.Repeat([]byte{0x3c}, 16)
 	device, err := sim.Create(context.Background(), store.NewMemory(), "cli-fusion-import", image, sim.NewCredentials("246810", "13572468", mgm))

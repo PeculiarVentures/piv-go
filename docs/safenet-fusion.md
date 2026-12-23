@@ -33,9 +33,11 @@ retains its original status. `piv info` suppresses CHUID read warnings only for
 confirmed absence on SafeNet. See the [CHUID reader] and the
 [public-object reader].
 
-The SafeNet public-object reader limits its `6A80` absence handling to the
+The common SafeNet public-object reader limits its `6A80` absence handling to the
 certificate tags `5FC105`, `5FC10A`, `5FC10B` and `5FC101`, their mirrors
-`FFF305`, `FFF30A`, `FFF30B` and `FFF301`, and the CHUID alias `FFF302`. The
+`FFF305`, `FFF30A`, `FFF30B` and `FFF301`, and the CHUID alias `FFF302`.
+On Fusion, a retired-slot read also accepts a direct `6A80` from the
+two [mapped objects](#managed-key-import) for that slot. The
 standard CHUID fallback is specific to the CHUID reader. In general ISO 7816
 status handling, `6A80` means wrong data. An absent certificate or public-key
 template leaves private-key presence unknown unless there is separate evidence
@@ -253,10 +255,10 @@ has captured vendor import writes. The remaining slots use the Fusion
 simulator's mirror mappings and still require hardware qualification.
 The import checks treat a direct `6A80` from either mapped public object as
 absence only after verifying empty key metadata. A failed GET RESPONSE
-cannot establish absence. Generation and deletion retain their existing scope.
-For retired slots, import verifies the mirror directly. Subsequent public-key
-export reads the standard object. The simulator exposes the same data at
-both addresses. Confirm this behavior on hardware before relying on it.
+cannot establish absence. Retired-slot inspection and export read both
+objects. A key can be present in just one of them. Conflicting keys or an
+unreadable copy block export. Tests exercise separate objects as well as
+the simulator's shared storage.
 
 The adapter writes a canonical public template to the selected mirror.
 It requires `83=<slot>`, `8A=05`, `80=<vendor algorithm>`,
@@ -281,7 +283,10 @@ of 24 slots and four algorithms. Each run populated all 24 slots with
 distinct synthetic keys for one algorithm. Every occupied slot refused a
 second import without any writes. After reopening each simulated card, all
 96 public keys matched their inputs and all PIN-authorized signatures
-verified on the host. These results cover the simulator only.
+verified on the host. The check then alternated single-slot deletion and
+reset across slots, verified the other 23 public keys after each clear,
+and repeated import, reopen and signature verification. These results
+cover the simulator only.
 
 On an interrupted import, inspect the slot before retrying. The SDK reports
 the failed stage and whether the key or public storage may have changed. SDK
@@ -300,9 +305,43 @@ transport implementations are responsible for their own logging.
 Start hardware qualification with a disposable card and an empty `9D`.
 For each slot and algorithm, use a fresh test key. After reconnecting,
 compare the public key and independently verify a PIN-authorized operation
-appropriate for that slot. Where supported, delete the key, inspect the empty
-slot and re-import. Compare neighboring slot objects before and after the test.
-Record each result separately. RSA-4096 remains unsupported.
+appropriate for that slot. Delete the test key, inspect the empty slot and
+re-import. Compare neighboring slot objects before and after the test.
+Repeat on another primary slot and on `82`, `83` and `95` before expanding
+the matrix. Record each result separately. RSA-4096 remains unsupported.
+
+## Single-slot recovery
+
+After a failed import or deletion, reconnect to the same reader and run
+`piv slot show <slot>`. On Fusion, this reads the public objects and reports
+`fusion_container_state` separately. The SDK's `FusionSlotStatus` selects
+the admin applet and checks its version and the slot reference without
+management authentication.
+
+| Container state | Interpretation |
+| --- | --- |
+| `present` | The vendor container is occupied. The key may be incomplete or unusable even if the public key is readable. |
+| `absent` | Metadata confirms `83=<slot>`, `8A=03`, `80=FF` and `9D=00`. Both public objects must also be empty for import. |
+| `unknown` | The reader could not establish the state. Stop and investigate before retrying. |
+
+Only clear the slot if you intend to discard its contents, including any
+certificate. `key delete` and `setup reset-slot` share the same operation
+on Fusion. For retired slots the adapter checks admin `v4.00` and the
+selected slot's metadata before writing. It clears populated public
+objects, then writes empty `7F48` and `7F49` to the selected component
+object. Success requires a fresh read of the empty metadata and confirmation
+that both public objects are empty. The SDK never retries a failed mutation
+automatically.
+
+In the four vendor deletion captures for `9D`, the module cleared the
+components first and the mirror last. The SDK used the same three clear
+commands in the simulator, in a different order, and also cleared the
+populated standard object. The order and extra write need hardware testing.
+
+Generation and certificate changes remain limited to primary slots.
+[Retired-slot certificate changes](https://github.com/PeculiarVentures/piv-go/issues/74)
+and the [simulator full-token reset failure](https://github.com/PeculiarVentures/piv-go/issues/73)
+are tracked separately. A full reset erases other slots as well.
 
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go

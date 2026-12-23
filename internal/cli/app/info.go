@@ -217,7 +217,10 @@ func (s *InfoService) SlotShow(ctx context.Context, request SlotRequest) (respon
 		_ = target.Close()
 	}()
 
-	slot, err := describeSelectedSlot(ctx, target, request.Slot)
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
+	slot, err := describeSelectedSlot(ctx, target, request.Slot, true)
 	if err != nil {
 		return Response{}, err
 	}
@@ -248,6 +251,9 @@ func (s *InfoService) CertExport(ctx context.Context, request ExportRequest) (re
 		_ = target.Close()
 	}()
 
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
 	var certData []byte
 	err = target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		var err error
@@ -255,6 +261,10 @@ func (s *InfoService) CertExport(ctx context.Context, request ExportRequest) (re
 		return err
 	})
 	if err != nil {
+		if piv.IsRetiredSlot(request.Slot) {
+			status, direct := err.(interface{ StatusWord() uint16 })
+			return Response{}, fusionRetiredPublicReadError(err, request.Slot, "certificate", direct && status.StatusWord() == iso7816.SwFileNotFound)
+		}
 		if iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
 			return Response{}, NotFoundError("the requested certificate is not present", "inspect slot state with piv slot show <slot>", err)
 		}
@@ -314,6 +324,9 @@ func (s *InfoService) KeyPublic(ctx context.Context, request ExportRequest) (res
 		_ = target.Close()
 	}()
 
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
 	var publicKey crypto.PublicKey
 	err = target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		var err error
@@ -321,6 +334,9 @@ func (s *InfoService) KeyPublic(ctx context.Context, request ExportRequest) (res
 		return err
 	})
 	if err != nil {
+		if piv.IsRetiredSlot(request.Slot) {
+			return Response{}, fusionRetiredPublicReadError(err, request.Slot, "public key", errors.Is(err, piv.ErrPublicKeyNotFound))
+		}
 		if errors.Is(err, piv.ErrPublicKeyNotFound) || iso7816.IsStatus(err, iso7816.SwFileNotFound) || iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
 			return Response{}, NotFoundError("the requested public key is not present", "inspect slot state with piv slot show <slot>", err)
 		}

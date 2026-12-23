@@ -65,7 +65,7 @@ var objectNameMap = func() map[string]uint {
 //
 // The YubiKey attestation aliases "attestation" and "f9" resolve to the
 // vendor attestation slot (0xF9) served from the attestation certificate
-// object. Use ParseSlotForMutation or ParseSlotForKeyImport for mutations so
+// object. Use ParseSlotForMutation or ParseSlotForKeyChange for mutations so
 // the read-only attestation slot is rejected before any APDU.
 func ParseSlot(value string) (piv.Slot, error) {
 	return parseSlot(value, false)
@@ -98,30 +98,31 @@ func parseSlot(value string, allowRetired bool) (piv.Slot, error) {
 	return 0, UsageError(fmt.Sprintf("unsupported slot %q", value), hint)
 }
 
-// ParseSlotForKeyPublic also accepts retired slot selectors for public-key export.
-func ParseSlotForKeyPublic(value string) (piv.Slot, error) {
+// ParseSlotIncludingRetired also accepts retired slot selectors. The selected
+// adapter determines whether the command can operate on a retired slot.
+func ParseSlotIncludingRetired(value string) (piv.Slot, error) {
 	return parseSlot(value, true)
 }
 
-// ParseSlotForKeyImport accepts primary and retired private-key slots.
-// The import service checks retired slot support on the selected adapter.
-func ParseSlotForKeyImport(value string) (piv.Slot, error) {
-	slot, err := parseSlot(value, true)
+// ParseSlotForKeyChange accepts primary and retired slots for key import,
+// deletion, and single-slot reset. These commands check the adapter separately.
+func ParseSlotForKeyChange(value string) (piv.Slot, error) {
+	slot, err := ParseSlotIncludingRetired(value)
 	if err != nil {
 		return 0, err
 	}
-	if err := validateKeyImportSlot(slot); err != nil {
+	if err := validateKeyChangeSlot(slot); err != nil {
 		return 0, err
 	}
 	return slot, nil
 }
 
-func validateKeyImportSlot(slot piv.Slot) error {
+func validateKeyChangeSlot(slot piv.Slot) error {
 	if err := rejectAttestationSlot(slot); err != nil {
 		return err
 	}
 	if _, err := piv.ObjectIDForSlot(slot); err != nil {
-		return UsageError(fmt.Sprintf("slot %s cannot hold an imported private key", slot), "use 9A, 9C, 9D, or 9E, or a retired slot from 82 through 95 on SafeNet Fusion")
+		return UsageError(fmt.Sprintf("slot %s is unavailable for this key operation", slot), "use 9A, 9C, 9D, or 9E, or a retired slot from 82 through 95 on SafeNet Fusion")
 	}
 	return nil
 }
