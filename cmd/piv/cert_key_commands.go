@@ -283,6 +283,7 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	importKey := &cobra.Command{
 		Use:   "import <slot>",
 		Short: "Import a private key into a slot",
+		Long:  "Import a private key into a slot. SafeNet Fusion supports P-256, P-384, RSA-2048, and RSA-3072 in empty slot 9D with default PIN and touch policies and an AES-128 management key.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {

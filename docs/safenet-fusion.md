@@ -222,6 +222,53 @@ responses matched byte for byte. Other response differences included
 synthetic device data, opaque descriptors, DF39, challenges, and neighboring
 objects.
 
+## Managed key import
+
+The SafeNet adapter and `piv key import` implement an empty-slot `9D`
+workflow for readers identified as SafeNet Fusion or eToken Fusion, with
+admin applet `v4.00`, default PIN and touch policies, and a 16-byte AES-128
+management key. Supported keys are P-256, P-384, and two-prime RSA-2048 or
+RSA-3072 with public exponent 65537. The command uses one management
+authentication in the import transaction. It requires empty slot metadata
+and empty standard and mirror public storage before writing. A missing
+public object alone provides no evidence of private-key absence.
+
+The adapter writes the vendor components to `FF900D` and writes a canonical
+public template to `FFF30B`. It requires `8A=05`, `80=<vendor algorithm>`,
+and `9D=AA` in the post-import metadata, and checks that the mirror matches
+the write byte for byte. Generated keys retain their separate `9D=55`
+metadata check. The SDK splits chained PUT DATA at 216 bytes and omits Le on
+intermediate frames. The vendor capture used intermediate `Le=00`. Confirm
+the SDK framing, canonical RSA template, and single authentication on
+hardware. [Managed import evidence and qualification](https://github.com/PeculiarVentures/piv-go/issues/68)
+
+Using fresh synthetic keys, all 38 PUT DATA frame shapes and response
+statuses matched the four hardware vendor captures after masking per-key
+fields and accounting for four omitted intermediate Le bytes and two
+corrected RSA inner lengths. The adapter accepted all eight captured slot
+metadata replies from before and after import. The SDK performs one
+management authentication and checks both public objects for absence. The
+vendor capture showed two authentications. After reopening the simulator,
+public-key readback and signature verification passed for all four algorithms.
+
+On an interrupted import, inspect the slot before retrying. The SDK reports
+the failed stage and whether the key or public storage may have changed. SDK
+APDU logging suppresses payloads during managed Fusion import. Custom
+transport implementations are responsible for their own logging.
+
+| Device and slot | Algorithm | Vendor hardware result | Managed SDK and CLI hardware qualification |
+| --- | --- | --- | --- |
+| Fusion, admin `v4.00`, `9D` | P-256 | Import and mirror readback passed | Pending |
+| Fusion, admin `v4.00`, `9D` | P-384 | Import and mirror readback passed | Pending |
+| Fusion, admin `v4.00`, `9D` | RSA-2048 | Import and mirror readback passed | Pending |
+| Fusion, admin `v4.00`, `9D` | RSA-3072 | Import and mirror readback passed | Pending |
+
+Qualify each row with a fresh test key and an explicitly disposable, empty
+`9D`. After reconnecting, compare the public key and independently verify a
+PIN-authorized ECDH or RSA operation. Delete the key, inspect the empty slot,
+re-import, and compare neighboring slot objects before and after the test.
+Other slots and RSA-4096 remain separate qualification work.
+
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go
 [tag allowlist]: ../adapters/safenet/tags.go

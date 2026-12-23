@@ -133,7 +133,7 @@ func selectAdminApplet(client *piv.Client) error {
 
 func readVersion(client *piv.Client) error {
 	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-version", Role: operation.Read})
-	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08})
+	resp, err := client.Execute(adminVersionCommand())
 	if err != nil {
 		return fmt.Errorf("read SafeNet version: %w", err)
 	}
@@ -141,6 +141,10 @@ func readVersion(client *piv.Client) error {
 		return fmt.Errorf("read SafeNet version: %w", err)
 	}
 	return nil
+}
+
+func adminVersionCommand() *iso7816.Command {
+	return &iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08}
 }
 
 func readMetadata(client *piv.Client, slot piv.Slot) error {

@@ -376,6 +376,33 @@ Prefer `--dry-run` when available. Use `--yes` only when your automation already
 Credential-bearing commands accept explicit stdin or environment-variable options. Prefer those mechanisms over shell arguments so that secrets do not leak into shell history or process listings.
 
 APDU traces can contain credential material and token metadata. Route traces to a controlled destination with `--trace-file`, and redact them before sharing.
+Managed SafeNet Fusion key import suppresses APDU payloads from admin applet
+selection through key readback, including management authentication, with
+`--trace apdu` and `--trace all`.
+
+## SafeNet Fusion private-key import
+
+On a SafeNet eToken Fusion with admin applet `v4.00`, `key import` accepts an
+unencrypted PEM or DER P-256, P-384, RSA-2048, or RSA-3072 private key in an
+empty slot `9D`. Use default PIN and touch policies and a 16-byte AES-128
+management key. RSA inputs require two primes and public exponent 65537.
+Set `READER` to the exact reader name shown by `piv devices`.
+
+```sh
+piv key import 9d --reader "$READER" --alg p256 --in key.pem --dry-run
+piv key import 9d --reader "$READER" --alg p256 --in key.pem --mgm-stdin
+```
+
+The dry run validates the reader identity, slot, algorithm, policies, and
+input key. The live operation checks the admin applet version, authenticates
+once, and confirms empty private-key metadata and public objects before
+writing. It verifies the installed key metadata and canonical public mirror
+before reporting success. An occupied or indeterminate slot is refused.
+Inspect the slot before retrying after `partial-failure`.
+
+The vendor workflow was observed on hardware. The SDK and CLI workflow has
+offline coverage, and hardware qualification is pending. See the
+[SafeNet Fusion import record](safenet-fusion.md#managed-key-import).
 
 ## Managed public-key state
 
@@ -383,10 +410,8 @@ APDU traces can contain credential material and token metadata. Route traces to 
 requested operation. Explicit `--adapter standard` and automatic selection
 without a matching adapter return `unsupported-capability` for both
 commands. Select a supported adapter for the token model with `--adapter`.
-SafeNet Fusion supports managed generation but does not implement managed
-private-key import. Standard PIV certificate and read commands remain
-available. Applications that intentionally need raw key commands can call
-`piv.Client` directly.
+Standard PIV certificate and read commands remain available. Applications
+that intentionally need raw key commands can call `piv.Client` directly.
 
 Slot JSON includes `key_state` (physical observation), `managed_key_state`
 (persisted logical record), `public_key_source`, `public_key_error`, and

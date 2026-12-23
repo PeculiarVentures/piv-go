@@ -3,6 +3,7 @@ package sim_test
 import (
 	"bytes"
 	"crypto/elliptic"
+	"errors"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -106,7 +107,7 @@ func TestFusionVendorImportLifecycle(t *testing.T) {
 				t.Fatal("slot 9C object changed during import or deletion of slot 9D")
 			}
 
-			reimportFusionWithSDK(t, conn, kit, fixture, tc.continuation)
+			reimportFusionWithSDK(t, repo, device, conn, kit, fixture, tc.continuation, neighbor)
 		})
 	}
 }
@@ -152,32 +153,57 @@ func TestFusionVendorImportRejectsRSA4096Component(t *testing.T) {
 	}
 }
 
-func reimportFusionWithSDK(t *testing.T, conn *sim.Conn, kit *sim.Credentials, fixture fusionImportFixture, continuation byte) {
+func reimportFusionWithSDK(t *testing.T, repo store.Repository, device *sim.Device, conn *sim.Conn, kit *sim.Credentials, fixture fusionImportFixture, continuation byte, neighbor []byte) {
 	t.Helper()
 	recorder := &fusionImportRecorder{Conn: conn}
-	client := piv.NewClient(recorder)
-	session := adapters.NewSession(client, adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM()))
+	session, trace := fusionManagedImportSession(device, recorder, kit)
 	adapter := safenet.NewAdapter()
-	err := session.WithTransaction(func(scoped *adapters.Session) error {
-		if err := scoped.AuthenticateManagementKey(adapter); err != nil {
-			return err
-		}
-		for _, component := range fixture.components {
-			payload := component.encode(fixture.algorithm)
-			if err := scoped.Client.PutData(fusionImportTag, payload); err != nil {
-				return err
-			}
-			recorder.checkWrites(t, fusionImportPutFrames(fusionImportTag, payload, false))
-		}
-		if err := scoped.Client.PutData(fusionImportMirrorTag, fixture.canonicalMirror); err != nil {
-			return err
-		}
-		recorder.checkWrites(t, fusionImportPutFrames(fusionImportMirrorTag, fixture.canonicalMirror, false))
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("SDK import: %v", err)
+	importKey := func() error {
+		return adapter.ImportKey(session, fusionImportSlot, fixture.algorithm, fixture.private, piv.PinPolicyDefault, piv.TouchPolicyDefault)
 	}
+	importAndCheck := func() {
+		t.Helper()
+		beforeEvents, beforeLogs := len(device.Events()), fusionRawAPDULogCount(trace)
+		if err := importKey(); err != nil {
+			t.Fatalf("SDK import: %v", err)
+		}
+		recorder.checkWrites(t, fusionManagedImportFrames(fixture))
+		if fusionRawAPDULogCount(trace) != beforeLogs {
+			t.Fatal("SDK import produced raw APDU log entries")
+		}
+		var challenges, responses int
+		for _, event := range device.Events()[beforeEvents:] {
+			switch event.Class {
+			case sim.CommandGAChallenge:
+				challenges++
+			case sim.CommandGAResponse:
+				responses++
+			}
+		}
+		if challenges != 1 || responses != 1 {
+			t.Fatalf("SDK import authentication exchanges = %d challenges and %d responses, want one each", challenges, responses)
+		}
+	}
+	importAndCheck()
+	before := device.Info().Revision
+	var outcome *piv.OperationError
+	if err := importKey(); !errors.Is(err, safenet.ErrImportSlotNotEmpty) || !errors.As(err, &outcome) || outcome.Outcome != piv.NotSent {
+		t.Fatalf("SDK import into occupied slot: %v", err)
+	}
+	recorder.checkWrites(t, nil)
+	if device.Info().Revision != before {
+		t.Fatal("refused SDK overwrite changed persistent state")
+	}
+	id := device.Info().ID
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	device = reopenTestCard(t, repo, id)
+	conn, client := selectedCard(t, device)
+	selectFusionAdmin(t, conn)
+	recorder = &fusionImportRecorder{Conn: conn}
+	session, trace = fusionManagedImportSession(device, recorder, kit)
+
 	fusionImportMetadata(t, conn, fusionImportTag, 0x05, fixture.algorithm, 0xaa)
 	fusionImportRead(t, conn, fusionImportMirrorTag, fixture.canonicalMirror, continuation)
 	public, err := adapter.ReadPublicKey(session, fusionImportSlot)
@@ -205,6 +231,32 @@ func reimportFusionWithSDK(t *testing.T, conn *sim.Conn, kit *sim.Credentials, f
 	}
 	recorder.checkWrites(t, want)
 	checkFusionImportDeleted(t, conn, client, fixture)
+	importAndCheck()
+	if got := testReadObject(t, client, piv.ObjectCertDigitalSig); !bytes.Equal(got, neighbor) {
+		t.Fatal("slot 9C object changed during SDK import, deletion or re-import of slot 9D")
+	}
+}
+
+func fusionManagedImportSession(device *sim.Device, card piv.Card, kit *sim.Credentials) (*adapters.Session, *adapters.TraceCollector) {
+	trace := adapters.NewTraceCollector(adapters.TraceModeCombined)
+	session := adapters.NewSession(piv.NewClient(piv.WithAPDULogger(card, trace)),
+		adapters.WithReaderName(device.Info().ReaderName),
+		adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM()),
+		adapters.WithTraceCollector(trace),
+	)
+	return session, trace
+}
+
+func fusionManagedImportFrames(fixture fusionImportFixture) [][]byte {
+	var frames [][]byte
+	for _, component := range fixture.components {
+		frames = append(frames, fusionImportPutFrames(fusionImportTag, component.encode(fixture.algorithm), false)...)
+	}
+	return append(frames, fusionImportPutFrames(fusionImportMirrorTag, fixture.canonicalMirror, false)...)
+}
+
+func fusionRawAPDULogCount(trace *adapters.TraceCollector) int {
+	return len(trace.APDULog()) - len(trace.EventLog())
 }
 
 type fusionImportRecorder struct {

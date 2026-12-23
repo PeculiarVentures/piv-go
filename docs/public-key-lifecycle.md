@@ -32,7 +32,7 @@ raw-payload contract; `ParseCertificateObjectDER` explicitly requests decoding.
 | YubiKey requiring standalone public storage | `5FFF00 OR slot`, e.g. `5FFF9C`; `53 { 80 01 <algorithm> 81 <piv-go:public-key:1> 7F49 <template> }` | Version-marked piv-go convention in Yubico's documented undefined-object namespace; not a NIST assignment. Read before writing; only missing/empty objects or recognized managed records may be changed. |
 | YubiKey with authoritative native public metadata | Native GET METADATA | Preferred without allocating a duplicate standalone record. The new metadata public key is checked after generation/import; an existing owned copy is invalidated during replacement. |
 | Identified NEO/4 applet rejecting undefined objects | Legacy `7F49`-only public object in the slot certificate location | Explicit nonstandard compatibility convention. Only `6A82`/`6A80` rejection plus PIV GET VERSION `1.x`, `3.x` or `4.x` enables it. Managed import refuses to replace the template if the applet cannot preserve it separately. Removal of a historically installed certificate can still recover its key into the shared object. Middleware may reject a template-only certificate location. |
-| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated keys retain the vendor mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
+| SafeNet Fusion primary slots | Existing vendor `FFF305`, `FFF30A`, `FFF30B`, `FFF301` mirrors | Generated keys and keys imported into empty slot `9D` use the mirror encoding (`53 { 7F49 … 71 01 00 FE 00 }`). Certificate-derived templates add the recovery marker in the same object. Standard certificate objects hold certificates or are empty. |
 
 [Yubico documents undefined DataTags](https://docs.yubico.com/yesdk/users-manual/application-piv/piv-objects.html)
 and their approximate 3,052-byte per-object capacity. The supported public-key
@@ -122,7 +122,8 @@ Managed replacement invalidates
 previous public copies and certificates before replacing the private key, then
 stores the new public component. A failed or lost key command therefore cannot
 leave the previous certificate or template advertised as belonging to the
-replacement. Native metadata remains authoritative.
+replacement. Native metadata remains authoritative. SafeNet Fusion import
+requires an empty `9D` and an empty public storage pair before component writes.
 
 ECDSA import, including the low-level `piv.Client.ImportKey` call, requires a
 complete, self-consistent Go `*ecdsa.PrivateKey`. Callers constructing keys
@@ -255,7 +256,8 @@ transport failures are reported.
 Managed key generation and import in the CLI require a device adapter that
 supports the operation. Explicit `--adapter standard` and automatic selection
 for an unrecognized reader report an unsupported operation. Use the matching
-vendor adapter for a supported device. SafeNet key import is unavailable.
+vendor adapter for a supported device. SafeNet Fusion supports
+[private-key import into empty slot `9D`](safenet-fusion.md#managed-key-import).
 
 The CLI validates supported certificate profiles, including ML-DSA, X25519
 and ML-KEM, in the ordinary import flow. It accepts `--raw-cert` for compatibility.
@@ -275,7 +277,7 @@ any legacy template it contains.
 No read migrates or overwrites card data. Existing `7F49`-only objects and SafeNet
 mirror certificates remain readable. Certificate removal preserves the public key
 in qualified storage when it needs to survive independently of the certificate.
-Generation and import replace old records.
+Managed key replacement updates the corresponding public records.
 `piv.Client.StoreGeneratedPublicKey` remains available for source compatibility,
 but is deprecated because it writes that nonstandard convention.
 

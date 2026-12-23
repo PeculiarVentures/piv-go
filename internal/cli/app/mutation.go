@@ -19,6 +19,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
+	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -485,6 +486,12 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 	if _, ok := target.Runtime.Adapter.(adapters.KeyImportAdapter); !ok {
 		return Response{}, unsupportedManagedKeyOperation("import")
 	}
+	fusion, isSafeNet := target.Runtime.Adapter.(*safenet.Adapter)
+	if isSafeNet {
+		if err := fusion.ValidateImportTarget(target.Session, request.Slot, request.Algorithm, request.PinPolicy, request.TouchPolicy); err != nil {
+			return Response{}, safeNetKeyImportTargetError(err)
+		}
+	}
 	inputData, err := ReadInputFile(request.Path, s.input)
 	if err != nil {
 		return Response{}, err
@@ -496,16 +503,28 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 	if err := checkImportKeyMatch(request.Algorithm, privateKey); err != nil {
 		return Response{}, err
 	}
-	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
-	if err != nil {
-		return Response{}, err
+	var plan *OperationPlan
+	if isSafeNet {
+		if err := fusion.ValidateImportKey(target.Session, request.Slot, request.Algorithm, privateKey, request.PinPolicy, request.TouchPolicy); err != nil {
+			return Response{}, UsageError(err.Error(), "provide a consistent private key matching --alg")
+		}
+		if request.DryRun {
+			plan = s.safeNetKeyImportPlan(request)
+		} else if err := setSafeNetImportCredentials(target.Session, resolver, request.ManagementKey); err != nil {
+			return Response{}, err
+		}
+	} else {
+		algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
+		if err != nil {
+			return Response{}, err
+		}
+		plan = s.planner.Build(
+			fmt.Sprintf("import a %s key into slot %s", request.AlgorithmName, SlotName(request.Slot)),
+			[]string{fmt.Sprintf("management key (%s)", algorithmName)},
+			[]string{fmt.Sprintf("replace the key material in slot %s", SlotName(request.Slot))},
+			nil,
+		)
 	}
-	plan := s.planner.Build(
-		fmt.Sprintf("import a %s key into slot %s", request.AlgorithmName, SlotName(request.Slot)),
-		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
-		[]string{fmt.Sprintf("replace the key material in slot %s", SlotName(request.Slot))},
-		nil,
-	)
 	if request.DryRun {
 		response := Response{Command: "key-import", Target: target.Summary, Result: MutationResult{Action: "key-import", DryRun: true, Plan: plan, Algorithm: request.AlgorithmName}}
 		response.traceLines = target.TraceLines()
@@ -515,6 +534,9 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 		err := importKeyPair(runtime, request.Slot, request.Algorithm, privateKey, request.PinPolicy, request.TouchPolicy)
 		return err == nil, err
 	})
+	if isSafeNet && err != nil {
+		err = safeNetKeyImportError(err, request.Slot)
+	}
 	if err != nil && !changed {
 		return Response{}, err
 	}

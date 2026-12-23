@@ -241,14 +241,18 @@ func generationMetadataFields(data []byte) ([]*iso7816.TLV, error) {
 
 func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
 	for index, parameter := range internalutil.SafeNetP256Parameters() {
-		inner := iso7816.EncodeTLV(0x80, []byte{algorithm})
-		inner = append(inner, iso7816.EncodeTLV(parameter.Tag, parameter.Value)...)
 		write := operationbridge.WithOperationStep(client, operation.Step{Stage: "load ECC parameters", Role: operation.Prepare, Object: tag, Slot: byte(slot)})
-		if err := write.PutData(tag, iso7816.EncodeTLV(0x7F49, inner)); err != nil {
+		if err := write.PutData(tag, encodeKeyComponent(0x7F49, algorithm, parameter.Tag, parameter.Value)); err != nil {
 			return safeNetWriteError(slot, "generate key", "load ECC parameters", index > 0, err)
 		}
 	}
 	return nil
+}
+
+func encodeKeyComponent(template uint, algorithm byte, tag uint, value []byte) []byte {
+	inner := iso7816.EncodeTLV(0x80, []byte{algorithm})
+	inner = append(inner, iso7816.EncodeTLV(tag, value)...)
+	return iso7816.EncodeTLV(template, inner)
 }
 
 func (a *Adapter) resetSlot(client *piv.Client, slot piv.Slot) error {
@@ -284,19 +288,22 @@ func encodePublicObject(algorithm byte, publicKey crypto.PublicKey) ([]byte, err
 	if actual != algorithm {
 		return nil, fmt.Errorf("SafeNet public key algorithm mismatch")
 	}
+	return encodePublicMirror(algorithm, publicKey)
+}
+
+func encodePublicMirror(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
 	template, err := encodePublicKeyTemplate(algorithm, publicKey)
 	if err != nil {
 		return nil, err
 	}
-	data := append([]byte{}, template...)
-	data = append(data, iso7816.EncodeTLV(0x71, []byte{0x00})...)
+	data := append(template, iso7816.EncodeTLV(0x71, []byte{0x00})...)
 	data = append(data, iso7816.EncodeTLV(0xFE, nil)...)
 	return iso7816.EncodeTLV(0x53, data), nil
 }
 
 func encodePublicKeyTemplate(algorithm byte, publicKey crypto.PublicKey) ([]byte, error) {
 	switch algorithm {
-	case piv.AlgRSA1024, piv.AlgRSA2048:
+	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072:
 		rsaKey, ok := publicKey.(*rsa.PublicKey)
 		if !ok {
 			return nil, fmt.Errorf("expected RSA public key, got %T", publicKey)
