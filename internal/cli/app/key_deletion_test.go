@@ -106,7 +106,7 @@ func TestSafeNetKeyDeleteReportsVendorStrategy(t *testing.T) {
 	for _, phase := range []string{"preview", "apply"} {
 		t.Run(phase, func(t *testing.T) {
 			card, service, options := newCertificateMutationTestService(t, "SafeNet Fusion Test")
-			stubSafeNetResetSlotPreflight(t, card.Card)
+			stubSafeNetResetSlot(t, card)
 			enqueueManagementAuthPair(card.Card, 1)
 			card.SetSuccessResponse(0xDB, nil)
 			response, err := service.KeyDelete(context.Background(), DeleteRequest{

@@ -23,6 +23,65 @@ func (c *embeddingOperationCard) Transmit(command []byte) ([]byte, error) {
 	return c.transport.Transmit(command)
 }
 
+type suppressibleOperationCard struct {
+	*coordinatedTestCard
+	suppressed int
+}
+
+func (c *suppressibleOperationCard) DirectAPDUResponses(transport any) bool { return c == transport }
+
+func (c *suppressibleOperationCard) TransmitWithoutAPDULogging(transport any, command []byte) ([]byte, bool, error) {
+	if c != transport {
+		return nil, false, nil
+	}
+	c.suppressed++
+	raw, err := c.Transmit(command)
+	return raw, true, err
+}
+
+func TestSensitiveOperationSuppressesAPDULoggingOnlyInItsScope(t *testing.T) {
+	success := mutationResponse{raw: []byte{0x90, 0x00}}
+	lower, commands := mutationCard(t, success, mutationResponse{raw: []byte{0x61, 0x01}}, success, success, success)
+	transport := &suppressibleOperationCard{coordinatedTestCard: lower}
+	logger := &recordingLogger{}
+	client := NewClient(WithAPDULogger(WithAPDULogger(transport, logger), logger))
+	tracker := operation.NewSensitive(OperationImportKey)
+	err := client.WithTransaction(context.Background(), func(tx *Client) error {
+		if err := tx.Select(); err != nil {
+			return err
+		}
+		scoped := tx.withOperation(tracker)
+		if err := scoped.withOperationStep(operation.Step{Role: operation.Present}).VerifyPIN("123456"); err != nil {
+			return err
+		}
+		// PutData creates a child operation tracker for the target write.
+		if err := scoped.PutData(0x5FC105, []byte{0x5A}); err != nil {
+			return err
+		}
+		tracker.Confirm()
+		return tx.Select()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tracker.Result().Outcome; got != operation.Applied {
+		t.Errorf("operation outcome = %v, want applied", got)
+	}
+	if transport.suppressed != 3 {
+		t.Errorf("unlogged transport exchanges = %d, want 3", transport.suppressed)
+	}
+	if len(logger.events) != 8 {
+		t.Errorf("logger events = %d, want 8", len(logger.events))
+	}
+	for _, event := range logger.events {
+		if event.Direction == "->" && (len(event.Payload) < 2 || event.Payload[1] != 0xA4) {
+			t.Error("a non-SELECT request reached the logger")
+		}
+	}
+	requireOperationHeaders(t, *commands, []byte{0, 0xA4, 4, 0}, []byte{0, 0x20, 0, 0x80},
+		[]byte{0, 0xC0, 0, 0}, []byte{0, 0xDB, 0x3F, 0xFF}, []byte{0, 0xA4, 4, 0})
+}
+
 func TestOpaqueDecoratorCannotProveDirectRefusal(t *testing.T) {
 	signer := openTestChannel(nil)
 	status := []byte{0x99, 0x02, 0x69, 0x82}

@@ -250,3 +250,22 @@ func TestSafeNetSlotRemovalRequiresCompanionEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeNetRetiredDeletionRequiresFusion(t *testing.T) {
+	card := NewDeleteKeyEmulatorCard()
+	session := adapters.NewSession(piv.NewClient(card), adapters.WithReaderName("SafeNet eToken"))
+	adapter := NewAdapter()
+	const slot = piv.Slot(0x83)
+	if plan, err := adapter.PlanKeyDeletion(session, slot); plan.Needed() || !errors.Is(err, piv.ErrUnsupportedSlot) {
+		t.Fatalf("non-Fusion retired deletion plan = %+v, %v", plan, err)
+	}
+	for _, remove := range []func(*adapters.Session, piv.Slot) error{adapter.DeleteKey, adapter.ResetSlot} {
+		var operation *piv.OperationError
+		if err := remove(session, slot); !errors.Is(err, piv.ErrUnsupportedSlot) || !errors.As(err, &operation) || operation.Outcome != piv.NotSent {
+			t.Fatalf("non-Fusion retired removal = %v", err)
+		}
+	}
+	if len(card.TransmittedCommands) != 0 {
+		t.Fatal("unsupported retired slot reached the card")
+	}
+}

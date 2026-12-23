@@ -65,10 +65,13 @@ var objectNameMap = func() map[string]uint {
 //
 // The YubiKey attestation aliases "attestation" and "f9" resolve to the
 // vendor attestation slot (0xF9) served from the attestation certificate
-// object; use them with piv cert export to read the long-lived attestation
-// certificate. Commands that modify the token must use ParseSlotForMutation
-// instead so the read-only attestation slot is rejected before any APDU.
+// object. Use ParseSlotForMutation or ParseSlotForKeyChange for mutations so
+// the read-only attestation slot is rejected before any APDU.
 func ParseSlot(value string) (piv.Slot, error) {
+	return parseSlot(value, false)
+}
+
+func parseSlot(value string, allowRetired bool) (piv.Slot, error) {
 	normalized := strings.ToLower(strings.TrimSpace(value))
 	if slot, ok := slotNameMap[normalized]; ok {
 		return slot, nil
@@ -78,16 +81,50 @@ func ParseSlot(value string) (piv.Slot, error) {
 	}
 	normalized = strings.TrimPrefix(normalized, "0x")
 	parsed, err := strconv.ParseUint(normalized, 16, 8)
+	if err == nil {
+		slot := piv.Slot(parsed)
+		switch slot {
+		case piv.SlotAuthentication, piv.SlotManagement, piv.SlotSignature, piv.SlotKeyManagement, piv.SlotCardAuth, yubikey.SlotAttestation:
+			return slot, nil
+		}
+		if allowRetired && piv.IsRetiredSlot(slot) {
+			return slot, nil
+		}
+	}
+	hint := "use auth, sign, key-mgmt, card-auth, or a hexadecimal alias such as 9a"
+	if allowRetired {
+		hint = "use 9A, 9C, 9D, 9E, or a retired slot from 82 through 95"
+	}
+	return 0, UsageError(fmt.Sprintf("unsupported slot %q", value), hint)
+}
+
+// ParseSlotIncludingRetired also accepts retired slot selectors. The selected
+// adapter determines whether the command can operate on a retired slot.
+func ParseSlotIncludingRetired(value string) (piv.Slot, error) {
+	return parseSlot(value, true)
+}
+
+// ParseSlotForKeyChange accepts primary and retired slots for key import,
+// deletion, and single-slot reset. These commands check the adapter separately.
+func ParseSlotForKeyChange(value string) (piv.Slot, error) {
+	slot, err := ParseSlotIncludingRetired(value)
 	if err != nil {
-		return 0, UsageError(fmt.Sprintf("unsupported slot %q", value), "use auth, sign, key-mgmt, card-auth, or a hexadecimal alias such as 9a")
+		return 0, err
 	}
-	slot := piv.Slot(parsed)
-	switch slot {
-	case piv.SlotAuthentication, piv.SlotManagement, piv.SlotSignature, piv.SlotKeyManagement, piv.SlotCardAuth, yubikey.SlotAttestation:
-		return slot, nil
-	default:
-		return 0, UsageError(fmt.Sprintf("unsupported slot %q", value), "use auth, sign, key-mgmt, card-auth, or a hexadecimal alias such as 9a")
+	if err := validateKeyChangeSlot(slot); err != nil {
+		return 0, err
 	}
+	return slot, nil
+}
+
+func validateKeyChangeSlot(slot piv.Slot) error {
+	if err := rejectAttestationSlot(slot); err != nil {
+		return err
+	}
+	if _, err := piv.ObjectIDForSlot(slot); err != nil {
+		return UsageError(fmt.Sprintf("slot %s is unavailable for this key operation", slot), "use 9A, 9C, 9D, or 9E, or a retired slot from 82 through 95 on SafeNet Fusion")
+	}
+	return nil
 }
 
 // ParseSlotForMutation resolves a slot selector for commands that modify the

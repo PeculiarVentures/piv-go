@@ -52,10 +52,11 @@ func (c *cli) newSlotCommand() *cobra.Command {
 	show := &cobra.Command{
 		Use:   "show <slot>",
 		Short: "Show one slot",
+		Long:  "Show one slot. On SafeNet Fusion, this includes retired slots 82 through 95 and reports vendor container state when available.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlot(args[0])
+				slot, err := app.ParseSlotIncludingRetired(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}

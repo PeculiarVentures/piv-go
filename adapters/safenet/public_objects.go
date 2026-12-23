@@ -8,17 +8,23 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
+	"github.com/PeculiarVentures/piv-go/internal/operation"
+	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-// publicObjectForParsing handles the exact RSA layout written by Fusion's
-// vendor module. Only the nested length is short. Keep the original read
-// for comparisons and pass the corrected copy to the standard parsers.
 func publicObjectForParsing(fusion bool, tag uint, data []byte) []byte {
 	if !fusion || !isPrimaryPublicObjectTag(tag) {
 		return data
 	}
+	return normalizeFusionRSAObject(data)
+}
+
+// normalizeFusionRSAObject handles the exact RSA layout written by Fusion's
+// vendor module. Only the nested length is short. Keep the original read
+// for comparisons and pass the corrected copy to the standard parsers.
+func normalizeFusionRSAObject(data []byte) []byte {
 	var header []byte
 	switch len(data) {
 	case 279:
@@ -60,6 +66,44 @@ func readPublicObject(client *piv.Client, tag uint) ([]byte, error) {
 		return nil, missingCHUIDAliasError{notFound}
 	}
 	return nil, missingPublicObjectError{notFound}
+}
+
+// readPublicObject carries the evidence for a mapped Fusion slot object.
+// A proven absence still returns the original status for diagnostics.
+func (target fusionSlot) readPublicObject(client *piv.Client, tag uint, stage string) (data []byte, absent bool, err error) {
+	if tag != target.standardTag && tag != target.mirrorTag {
+		return nil, false, fmt.Errorf("public object %06X is not mapped to Fusion slot %s", tag, target.slot)
+	}
+	read, proof := operationbridge.WithCommandEvidence(client, operation.Step{Stage: stage, Role: operation.Read, Slot: byte(target.slot), Object: tag})
+	data, err = read.GetData(tag)
+	if err != nil {
+		direct, ok := proof.DirectResponse()
+		absent = ok && direct.Header == [4]byte{0x00, 0xCB, 0x3F, 0xFF} &&
+			(isSafeNetClearAbsence(direct.Status) || direct.Status == iso7816.SwWrongData)
+		return nil, absent, err
+	}
+	if !proof.SuccessfulResponse() {
+		return nil, false, fmt.Errorf("SafeNet public object %06X response is unverified", tag)
+	}
+	return data, false, nil
+}
+
+func (target fusionSlot) inspectPublicObject(client *piv.Client, tag uint, stage string) ([]byte, adapters.SlotDescription, error) {
+	data, absent, err := target.readPublicObject(client, tag, stage)
+	switch {
+	case absent:
+		return nil, adapterslots.DescribeDataObject(nil, iso7816.StatusError(iso7816.SwFileNotFound)), err
+	case err != nil:
+		// The generic parser accepts ordinary GET DATA not-found statuses.
+		// Preserve the error here when the direct response was unproven.
+		d := adapters.SlotDescription{KeyAlgorithm: "-", CertLabel: "-", ManagedKeyState: adapters.SlotStateError, PublicKeyError: err}
+		d.SetKeyState(adapters.SlotStateError, err)
+		d.SetCertState(adapters.SlotStateError, err)
+		return nil, d, err
+	default:
+		// The strict read has verified the response and the slot's object mapping.
+		return data, adapterslots.DescribeDataObject(normalizeFusionRSAObject(data), nil), nil
+	}
 }
 
 // Advertise the qualified absence status to the shared slot reader.

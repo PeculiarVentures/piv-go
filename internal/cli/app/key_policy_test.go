@@ -165,7 +165,7 @@ func TestManagedKeyMutationsRejectUnsupportedTargets(t *testing.T) {
 		{name: "explicit standard import", reader: "YubiKey Test", adapter: "standard", action: "import"},
 		{name: "auto unknown generation", reader: "Generic PIV Test", action: "generate"},
 		{name: "auto unknown import", reader: "Generic PIV Test", action: "import"},
-		{name: "SafeNet import", reader: "SafeNet Fusion Test", action: "import"},
+		{name: "non-Fusion SafeNet import", reader: "SafeNet eToken 5110 Test", action: "import"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card, service, options := newCertificateMutationTestService(t, tc.reader)

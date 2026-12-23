@@ -10,6 +10,34 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
+func TestSensitiveSecureOperationSuppressesLoggingAtBothBoundaries(t *testing.T) {
+	signer := openTestChannel(nil)
+	status := []byte{0x99, 0x02, 0x90, 0x00}
+	mac, err := aesCMAC(signer.rmac, concatBytes(signer.rMCV[:], status))
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := emulator.BuildSuccessResponse(concatBytes(status, iso7816.EncodeTLV(0x8E, mac[:8])))
+	lower, commands := mutationCard(t, mutationResponse{raw: []byte{0x90, 0x00}},
+		mutationResponse{raw: []byte{0x61, byte(len(protected) - 2)}}, mutationResponse{raw: protected})
+	transport := &suppressibleOperationCard{coordinatedTestCard: lower}
+	logger := &recordingLogger{}
+	channel := openTestChannel(WithAPDULogger(WithAPDULogger(transport, logger), logger))
+	tracker := operation.NewSensitive(OperationImportKey)
+	client := NewClient(WithAPDULogger(channel, logger)).withOperation(tracker)
+	if err := client.PutData(0x5FC105, make([]byte, 300)); err != nil {
+		t.Fatal(err)
+	}
+	tracker.Confirm()
+	if got := tracker.Result().Outcome; got != operation.Applied {
+		t.Errorf("operation outcome = %v, want applied", got)
+	}
+	if len(logger.events) != 0 || transport.suppressed != 3 {
+		t.Errorf("logger events = %d, unlogged transport exchanges = %d, want 0 and 3", len(logger.events), transport.suppressed)
+	}
+	requireOperationHeaders(t, *commands, []byte{0x1C, 0xDB, 0x3F, 0xFF}, []byte{0x0C, 0xDB, 0x3F, 0xFF}, []byte{0, 0xC0, 0, 0})
+}
+
 func TestSecureMutationEvidenceUsesAuthenticatedFinalResponse(t *testing.T) {
 	signer := openTestChannel(nil)
 	status := []byte{0x99, 0x02, 0x69, 0x82}

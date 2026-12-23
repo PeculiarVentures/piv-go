@@ -147,3 +147,40 @@ func mirrorObjectTag(slot piv.Slot) (uint, error) {
 	}
 	return tag, nil
 }
+
+type fusionSlot struct {
+	slot                                  piv.Slot
+	generationTag, standardTag, mirrorTag uint
+}
+
+// fusionSlotForSlot includes the Fusion retired slots independently
+// of the object mappings used by generation and certificate mutations.
+func fusionSlotForSlot(slot piv.Slot) (fusionSlot, error) {
+	standard, err := piv.ObjectIDForSlot(slot)
+	if err != nil {
+		return fusionSlot{}, err
+	}
+	target := fusionSlot{slot: slot, standardTag: standard}
+	if piv.IsRetiredSlot(slot) {
+		target.generationTag = 0xFF9010 + uint(slot-0x82)
+		// Slots 82 and 83 use distinct selectors outside the 84–95 mirror range.
+		switch slot {
+		case 0x82:
+			target.mirrorTag = 0xFFF30E
+		case 0x83:
+			target.mirrorTag = 0xFFF327
+		default:
+			target.mirrorTag = 0xFFF310 + uint(slot-0x84)
+		}
+		return target, nil
+	}
+	target.generationTag, err = generationObjectTag(slot)
+	if err != nil {
+		return fusionSlot{}, err
+	}
+	target.mirrorTag, err = mirrorObjectTag(slot)
+	if err != nil {
+		return fusionSlot{}, err
+	}
+	return target, nil
+}

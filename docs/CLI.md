@@ -376,6 +376,64 @@ Prefer `--dry-run` when available. Use `--yes` only when your automation already
 Credential-bearing commands accept explicit stdin or environment-variable options. Prefer those mechanisms over shell arguments so that secrets do not leak into shell history or process listings.
 
 APDU traces can contain credential material and token metadata. Route traces to a controlled destination with `--trace-file`, and redact them before sharing.
+Managed SafeNet Fusion key import, key deletion and slot reset suppress raw
+APDUs within the adapter's mutation scope, including management authentication.
+Reader selection and separate planning reads can still appear in traces.
+
+## SafeNet Fusion private-key import
+
+On a SafeNet eToken Fusion with admin applet `v4.00`, `key import` accepts an
+unencrypted PEM or DER P-256, P-384, RSA-2048, or RSA-3072 private key in an
+empty primary slot (`9A`, `9C`, `9D`, `9E`) or retired key management slot
+(`82`–`95`, hexadecimal). Use default PIN and touch policies and a 16-byte
+AES-128 management key. RSA inputs require two primes and public exponent 65537.
+Set `READER` to the exact reader name shown by `piv devices`.
+
+```sh
+piv key import 9d --reader "$READER" --alg p256 --in key.pem --dry-run
+piv key import 9d --reader "$READER" --alg p256 --in key.pem --mgm-stdin
+```
+
+The dry run validates the reader identity, slot, algorithm, policies, and
+input key. The live operation checks the admin applet version, authenticates
+once, and confirms empty private-key metadata and public objects before
+writing. It verifies the installed key metadata and canonical public mirror
+before reporting success. An occupied or indeterminate slot is refused.
+After `partial-failure`, reconnect and inspect the slot before deciding
+whether to clear it. A private component can remain even if no public key
+can be exported.
+
+The physical-card traces cover vendor imports in `9D` only. The SDK and CLI
+have offline coverage. Hardware qualification is pending for every slot.
+
+### Inspecting and clearing one Fusion slot
+
+Use the exact reader and slot from the import. For example, to inspect
+retired slot `82` and preview the effect of deleting it:
+
+```sh
+piv slot show 82 --reader "$READER" --json
+piv key public 82 --reader "$READER" --format pem
+piv key delete 82 --reader "$READER" --dry-run
+```
+
+`slot show` reports the Fusion key container separately from public storage.
+An occupied container with missing public objects can indicate an interrupted
+import. If the container state is `unknown`, check **Fusion container error**
+(`fusion_container_error` in JSON). For example, a card that denies the
+metadata read can return `6982`. The CLI still shows available public
+information. An unknown state does not establish that the slot is empty.
+Retired-slot cleanup stops if it cannot verify the container metadata.
+See [interrupted imports](safenet-fusion.md#interrupted-imports-and-unknown-metadata).
+
+If you intend to discard the slot contents, use `key delete` or
+`setup reset-slot` on that slot. Either command removes the **key,
+certificate and public objects**. Check the slot again after reconnecting.
+There is no need to reset the entire token to clear one slot.
+
+Fusion supports `cert export` for existing retired-slot certificates.
+Generation, certificate installation and certificate-only removal remain
+limited to primary slots. See [Fusion slot recovery](safenet-fusion.md#single-slot-recovery).
 
 ## Managed public-key state
 
@@ -383,10 +441,8 @@ APDU traces can contain credential material and token metadata. Route traces to 
 requested operation. Explicit `--adapter standard` and automatic selection
 without a matching adapter return `unsupported-capability` for both
 commands. Select a supported adapter for the token model with `--adapter`.
-SafeNet Fusion supports managed generation but does not implement managed
-private-key import. Standard PIV certificate and read commands remain
-available. Applications that intentionally need raw key commands can call
-`piv.Client` directly.
+Standard PIV certificate and read commands remain available. Applications
+that intentionally need raw key commands can call `piv.Client` directly.
 
 Slot JSON includes `key_state` (physical observation), `managed_key_state`
 (persisted logical record), `public_key_source`, `public_key_error`, and

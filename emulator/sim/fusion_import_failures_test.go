@@ -216,10 +216,10 @@ func TestFusionImportSnapshotAfterInterruptedCommit(t *testing.T) {
 			fusionImportRead(t, conn, fusionImportMirrorTag, nil, 0)
 			if tc.applied {
 				fusionImportMetadata(t, conn, fusionImportTag, 0x05, fixture.algorithm, 0xaa)
-				checkFusionImportedKey(t, client, kit, fixture)
+				checkFusionImportedKey(t, client, kit, fusionImportSlot, fixture)
 				before++
 			} else {
-				checkFusionImportDeleted(t, conn, client, fixture)
+				checkFusionImportDeleted(t, conn, client, fusionKeyManagementImportTarget, fixture)
 			}
 			if device.Info().Revision != before {
 				t.Fatal("snapshot has an unexpected committed revision")
@@ -247,7 +247,7 @@ func TestFusionImportClearsAreIndependent(t *testing.T) {
 			fusionImportRead(t, conn, fusionImportMirrorTag, nil, 0)
 			fusionImportRead(t, conn, piv.ObjectCertKeyMgmt, nil, 0)
 			fusionImportMetadata(t, conn, fusionImportTag, 0x05, fixture.algorithm, 0xaa)
-			checkFusionImportedKey(t, client, kit, fixture)
+			checkFusionImportedKey(t, client, kit, fusionImportSlot, fixture)
 			fusionImportPut(t, conn, fusionImportMirrorTag, fixture.vendorMirror, 0x9000)
 
 			private := []byte{0x7f, 0x48, 0}

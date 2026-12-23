@@ -667,6 +667,34 @@ func TestAPDULoggerCanCloseBeforeTransmit(t *testing.T) {
 	requireNoEvents(t, events)
 }
 
+func TestTransmitWithoutAPDULogging(t *testing.T) {
+	events := make(chan string, 10)
+	resource, card := newTestConnectedCard(t, &testCardHandle{events: events})
+	var logged []string
+	configureTestLogger(t, func(direction string, _ []byte) { logged = append(logged, direction) })
+
+	if _, handled, err := card.TransmitWithoutAPDULogging(struct{ *Card }{card}, nil); handled || err != nil {
+		t.Fatalf("embedded receiver handled = %v, error = %v", handled, err)
+	}
+	if response, handled, err := card.TransmitWithoutAPDULogging(card, nil); !handled || err != nil || len(response) != 2 {
+		t.Fatalf("unlogged Transmit response = %x, handled = %v, error = %v", response, handled, err)
+	}
+	if len(logged) != 0 {
+		t.Errorf("unlogged Transmit invoked logger %d times", len(logged))
+	}
+	if _, err := card.Transmit(nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) != 2 || logged[0] != "->" || logged[1] != "<-" {
+		t.Fatalf("ordinary Transmit logger calls = %v", logged)
+	}
+	if err := resource.Release(); err != nil {
+		t.Fatal(err)
+	}
+	requireEvents(t, events, "transmit", "transmit", "disconnect", "release")
+	requireNoEvents(t, events)
+}
+
 func configureTestLogger(t *testing.T, logger func(direction string, payload []byte)) {
 	t.Helper()
 	previous := apduLogger.Load()

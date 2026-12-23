@@ -36,6 +36,7 @@ func (c fusionImportComponent) encode(algorithm byte) []byte {
 
 type fusionImportFixture struct {
 	algorithm       byte
+	private         crypto.PrivateKey
 	public          crypto.PublicKey
 	components      []fusionImportComponent
 	canonicalMirror []byte
@@ -71,7 +72,7 @@ func newFusionECFixture(t *testing.T, algorithm byte, curve elliptic.Curve) fusi
 		{0x7f48, 0x90, key.D.FillBytes(make([]byte, width))},
 	}
 	mirror := fusionImportMirror(iso7816.EncodeTLV(0x86, point), false)
-	return fusionImportFixture{algorithm, &key.PublicKey, components, mirror, mirror}
+	return fusionImportFixture{algorithm, key, &key.PublicKey, components, mirror, mirror}
 }
 
 func newFusionRSAFixture(t *testing.T, algorithm byte, bits int) fusionImportFixture {
@@ -95,7 +96,7 @@ func newFusionRSAFixture(t *testing.T, algorithm byte, bits int) fusionImportFix
 	components = append(components, fusionImportComponent{0x7f49, 0x81, key.N.Bytes()}, fusionImportComponent{0x7f49, 0x82, exponent})
 	publicFields := append(iso7816.EncodeTLV(0x81, key.N.Bytes()), iso7816.EncodeTLV(0x82, exponent)...)
 	return fusionImportFixture{
-		algorithm, &key.PublicKey, components,
+		algorithm, key, &key.PublicKey, components,
 		fusionImportMirror(publicFields, false), fusionImportMirror(publicFields, true),
 	}
 }

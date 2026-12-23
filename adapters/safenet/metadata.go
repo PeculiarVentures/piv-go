@@ -133,7 +133,7 @@ func selectAdminApplet(client *piv.Client) error {
 
 func readVersion(client *piv.Client) error {
 	client = operationbridge.WithOperationStep(client, operation.Step{Stage: "read-version", Role: operation.Read})
-	resp, err := client.Execute(&iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08})
+	resp, err := client.Execute(adminVersionCommand())
 	if err != nil {
 		return fmt.Errorf("read SafeNet version: %w", err)
 	}
@@ -141,6 +141,10 @@ func readVersion(client *piv.Client) error {
 		return fmt.Errorf("read SafeNet version: %w", err)
 	}
 	return nil
+}
+
+func adminVersionCommand() *iso7816.Command {
+	return &iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0xDF, P2: 0x30, Le: 0x08}
 }
 
 func readMetadata(client *piv.Client, slot piv.Slot) error {
@@ -183,11 +187,14 @@ func readMetadataTag(client *piv.Client, tag uint) error {
 func clearSafeNetObject(client *piv.Client, step operation.Step, value []byte, allowWrongDataAsAbsence bool) error {
 	step.Role = operation.Target
 	write, proof := operationbridge.WithCommandEvidence(client, step)
-	tag := step.Object
-	writeErr := write.PutData(tag, value)
+	writeErr := write.PutData(step.Object, value)
 	if writeErr == nil {
 		return nil
 	}
+	return verifyRejectedSafeNetClear(write, proof, value, allowWrongDataAsAbsence, writeErr)
+}
+
+func verifyRejectedSafeNetClear(write *piv.Client, proof *operation.Command, value []byte, allowWrongDataAsAbsence bool, writeErr error) error {
 	// A missing-object reply or wrong data can prompt a readback when
 	// GET DATA reads the entire object. A generation object contains private material
 	// that this read cannot establish as absent.
@@ -197,7 +204,8 @@ func clearSafeNetObject(client *piv.Client, step operation.Step, value []byte, a
 		!bytes.Equal(value, []byte{0x53, 0x00}) {
 		return writeErr
 	}
-	empty, readErr := verifySafeNetObjectCleared(client, tag, value, allowWrongDataAsAbsence)
+	tag := rejected.Step.Object
+	empty, readErr := verifySafeNetObjectCleared(write, tag, value, allowWrongDataAsAbsence)
 	if empty {
 		operationbridge.ConfirmOperationFallback(write, func(e operation.CommandEvidence) bool {
 			return e == rejected

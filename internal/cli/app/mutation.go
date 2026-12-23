@@ -19,6 +19,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	adaptersadmin "github.com/PeculiarVentures/piv-go/adapters/admin"
+	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	adapterslots "github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -455,7 +456,7 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 // KeyImport imports a private key using the selected adapter. The input
 // format and key type are validated before a slot is modified.
 func (s *MutationService) KeyImport(ctx context.Context, request KeyImportRequest) (response Response, err error) {
-	if err := rejectAttestationSlot(request.Slot); err != nil {
+	if err := validateKeyChangeSlot(request.Slot); err != nil {
 		return Response{}, err
 	}
 	switch request.Algorithm {
@@ -485,6 +486,15 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 	if _, ok := target.Runtime.Adapter.(adapters.KeyImportAdapter); !ok {
 		return Response{}, unsupportedManagedKeyOperation("import")
 	}
+	fusion, isSafeNet := target.Runtime.Adapter.(*safenet.Adapter)
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
+	if isSafeNet {
+		if err := fusion.ValidateImportTarget(target.Session, request.Slot, request.Algorithm, request.PinPolicy, request.TouchPolicy); err != nil {
+			return Response{}, safeNetKeyImportTargetError(err)
+		}
+	}
 	inputData, err := ReadInputFile(request.Path, s.input)
 	if err != nil {
 		return Response{}, err
@@ -496,16 +506,28 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 	if err := checkImportKeyMatch(request.Algorithm, privateKey); err != nil {
 		return Response{}, err
 	}
-	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
-	if err != nil {
-		return Response{}, err
+	var plan *OperationPlan
+	if isSafeNet {
+		if err := fusion.ValidateImportKey(target.Session, request.Slot, request.Algorithm, privateKey, request.PinPolicy, request.TouchPolicy); err != nil {
+			return Response{}, UsageError(err.Error(), "provide a consistent private key matching --alg")
+		}
+		if request.DryRun {
+			plan = s.safeNetKeyImportPlan(request)
+		} else if err := setSafeNetImportCredentials(target.Session, resolver, request.ManagementKey); err != nil {
+			return Response{}, err
+		}
+	} else {
+		algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
+		if err != nil {
+			return Response{}, err
+		}
+		plan = s.planner.Build(
+			fmt.Sprintf("import a %s key into slot %s", request.AlgorithmName, SlotName(request.Slot)),
+			[]string{fmt.Sprintf("management key (%s)", algorithmName)},
+			[]string{fmt.Sprintf("replace the key material in slot %s", SlotName(request.Slot))},
+			nil,
+		)
 	}
-	plan := s.planner.Build(
-		fmt.Sprintf("import a %s key into slot %s", request.AlgorithmName, SlotName(request.Slot)),
-		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
-		[]string{fmt.Sprintf("replace the key material in slot %s", SlotName(request.Slot))},
-		nil,
-	)
 	if request.DryRun {
 		response := Response{Command: "key-import", Target: target.Summary, Result: MutationResult{Action: "key-import", DryRun: true, Plan: plan, Algorithm: request.AlgorithmName}}
 		response.traceLines = target.TraceLines()
@@ -515,6 +537,9 @@ func (s *MutationService) KeyImport(ctx context.Context, request KeyImportReques
 		err := importKeyPair(runtime, request.Slot, request.Algorithm, privateKey, request.PinPolicy, request.TouchPolicy)
 		return err == nil, err
 	})
+	if isSafeNet && err != nil {
+		err = safeNetKeyImportError(err, request.Slot)
+	}
 	if err != nil && !changed {
 		return Response{}, err
 	}
@@ -619,7 +644,7 @@ func checkImportKeyMatch(algorithm byte, privateKey crypto.PrivateKey) error {
 
 // KeyDelete deletes a slot key.
 func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, managementKey SecretRequest) (response Response, err error) {
-	if err := rejectAttestationSlot(request.Slot); err != nil {
+	if err := validateKeyChangeSlot(request.Slot); err != nil {
 		return Response{}, err
 	}
 	resolver := s.resolver(request.Global)
@@ -637,6 +662,10 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 	}()
 	defer func() { _ = target.Close() }()
 
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
+	isFusion := fusionAdapter(target.Runtime) != nil
 	deleter, ok := target.Runtime.Adapter.(adapters.KeyDeletionAdapter)
 	if !ok {
 		return Response{}, UnsupportedError("key deletion is not supported on the selected token", "inspect capabilities with piv info")
@@ -685,7 +714,7 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		return response, nil
 	}
 	credential := "management key"
-	if !request.DryRun || deletionPlan == nil || deletionPlan.Replacement == nil {
+	if !request.DryRun || (!isFusion && (deletionPlan == nil || deletionPlan.Replacement == nil)) {
 		algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, managementKey, 0)
 		if err != nil {
 			return Response{}, err
@@ -712,6 +741,9 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		case deletionPlan.Strategy == adapters.KeyDeletionReplacement:
 			notes = append(notes, "The slot will retain its confirmed replacement key.")
 		}
+	}
+	if isFusion {
+		notes = append(notes, fusionSlotClearNotes(request.Slot, request.DryRun, deletionPlan)...)
 	}
 	plan := s.planner.Build(
 		fmt.Sprintf("delete key from slot %s", SlotName(request.Slot)),
@@ -755,6 +787,9 @@ func (s *MutationService) KeyDelete(ctx context.Context, request DeleteRequest, 
 		err = deleter.DeleteKey(runtime.Session, request.Slot)
 		return err == nil, err
 	})
+	if isFusion && err != nil {
+		err = fusionSlotClearError(err, request.Slot)
+	}
 	if err != nil && !changed {
 		return Response{}, err
 	}
@@ -1333,7 +1368,7 @@ func (s *MutationService) SetupReset(ctx context.Context, request SetupResetRequ
 
 // SetupResetSlot resets one slot.
 func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupResetSlotRequest) (response Response, err error) {
-	if err := rejectAttestationSlot(request.Slot); err != nil {
+	if err := validateKeyChangeSlot(request.Slot); err != nil {
 		return Response{}, err
 	}
 	resolver := s.resolver(request.Global)
@@ -1351,23 +1386,52 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	}()
 	defer func() { _ = target.Close() }()
 
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
 	if _, ok := target.Runtime.Adapter.(adapters.SlotResetAdapter); !ok {
 		return Response{}, UnsupportedError("slot reset is not supported on the selected token", "inspect capabilities with piv info")
 	}
-	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
-	if err != nil {
-		return Response{}, err
+	fusion := fusionAdapter(target.Runtime)
+	var deletionPlan *adapters.KeyDeletionPlan
+	if fusion != nil && piv.IsRetiredSlot(request.Slot) {
+		if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+			plan, err := fusion.PlanKeyDeletion(runtime.Session, request.Slot)
+			if err == nil {
+				deletionPlan = &plan
+			}
+			return err
+		}); err != nil {
+			return Response{}, err
+		}
+	}
+	credential := "management key"
+	if !request.DryRun || fusion == nil {
+		algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
+		if err != nil {
+			return Response{}, err
+		}
+		credential = fmt.Sprintf("management key (%s)", algorithmName)
+	}
+	var notes []string
+	if fusion != nil {
+		notes = fusionSlotClearNotes(request.Slot, request.DryRun, deletionPlan)
 	}
 	plan := s.planner.Build(
 		fmt.Sprintf("reset slot %s", SlotName(request.Slot)),
-		[]string{fmt.Sprintf("management key (%s)", algorithmName)},
+		[]string{credential},
 		[]string{fmt.Sprintf("remove the key, certificate and public objects from slot %s", SlotName(request.Slot))},
-		nil,
+		notes,
 	)
 	if request.DryRun {
-		response := Response{Command: "setup-reset-slot", Target: target.Summary, Result: MutationResult{Action: "setup-reset-slot", DryRun: true, Plan: plan}}
+		response := Response{Command: "setup-reset-slot", Target: target.Summary, Result: MutationResult{Action: "setup-reset-slot", DryRun: true, Plan: plan, DeletionPlan: deletionPlan}}
 		response.traceLines = target.TraceLines()
 		return response, nil
+	}
+	if s.stderr != nil && !request.Global.NonInteractive && !request.Yes {
+		for _, note := range notes {
+			_, _ = fmt.Fprintln(s.stderr, note)
+		}
 	}
 	if err := s.planner.Confirm(plan, request.Global.NonInteractive, request.Yes); err != nil {
 		return Response{}, err
@@ -1387,6 +1451,9 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 		err := adaptersadmin.ResetSlot(runtime, request.Slot)
 		return err == nil, err
 	})
+	if fusion != nil && err != nil {
+		err = fusionSlotClearError(err, request.Slot)
+	}
 	if err != nil && !changed {
 		return Response{}, err
 	}

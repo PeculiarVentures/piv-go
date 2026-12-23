@@ -343,6 +343,11 @@ type certificateTransactionCard struct {
 	beginErr     error
 	endErr       error
 	endErrAt     int
+	directAPDUs  bool
+}
+
+func (c *certificateTransactionCard) DirectAPDUResponses(transport any) bool {
+	return c.directAPDUs && c == transport
 }
 
 func (c *certificateTransactionCard) Begin() error {

@@ -18,7 +18,8 @@ import (
 
 // ReadCertificate reads a certificate from the SafeNet token.
 // It prefers the standard PIV certificate object and falls back to the SafeNet
-// mirror object only when the standard object is unavailable.
+// mirror object when it has no certificate. On Fusion retired slots it checks
+// both objects for ambiguous or unreadable public data.
 func (a *Adapter) ReadCertificate(session *adapters.Session, slot piv.Slot) ([]byte, error) {
 	return adapterslots.ReadWithTransaction(session, func(scoped *adapters.Session) ([]byte, error) {
 		return a.readCertificate(scoped, slot)
@@ -26,11 +27,25 @@ func (a *Adapter) ReadCertificate(session *adapters.Session, slot piv.Slot) ([]b
 }
 
 func (a *Adapter) readCertificate(session *adapters.Session, slot piv.Slot) ([]byte, error) {
+	fusion := isFusionReader(session.ReaderName)
+	if fusion && piv.IsRetiredSlot(slot) {
+		inspection, err := a.inspectSlot(session, slot, false)
+		if err != nil {
+			return nil, err
+		}
+		description := inspection.describe()
+		if description.PublicKeyError != nil {
+			return nil, description.PublicKeyError
+		}
+		if description.CertState != adapters.SlotStatePresent {
+			return nil, iso7816.StatusError(iso7816.SwFileNotFound)
+		}
+		return description.CertDER, nil
+	}
 	standardTag, err := piv.ObjectIDForSlot(slot)
 	if err != nil {
 		return nil, err
 	}
-	fusion := isFusionReader(session.ReaderName)
 	standardData, standardErr := readPublicObject(session.Client, standardTag)
 	var certData []byte
 	if standardErr == nil {
@@ -95,7 +110,27 @@ type slotInspection struct {
 func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, mutationProof bool) (slotInspection, error) {
 	inspection := slotInspection{fusion: isFusionReader(session.ReaderName)}
 	session.Observe(adapters.LogLevelDebug, a, "describe-slot", "inspecting SafeNet slot %s", slot)
-	read := func(tag uint) ([]byte, adapters.SlotDescription, error) {
+	var target fusionSlot
+	if inspection.fusion {
+		var err error
+		target, err = fusionSlotForSlot(slot)
+		if err != nil {
+			return inspection, err
+		}
+		inspection.standardTag, inspection.mirrorTag = target.standardTag, target.mirrorTag
+	} else {
+		var err error
+		inspection.standardTag, err = piv.ObjectIDForSlot(slot)
+		if err != nil {
+			return inspection, err
+		}
+		inspection.mirrorTag, _ = mirrorObjectTag(slot)
+	}
+	strictRetiredRead := inspection.fusion && piv.IsRetiredSlot(slot)
+	read := func(tag uint, stage string) ([]byte, adapters.SlotDescription, error) {
+		if strictRetiredRead {
+			return target.inspectPublicObject(session.Client, tag, stage)
+		}
 		var data []byte
 		var err error
 		if mutationProof {
@@ -112,20 +147,13 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, mutation
 		}
 		return data, adapterslots.DescribeDataObject(parseData, err), err
 	}
-	standardTag, err := piv.ObjectIDForSlot(slot)
-	if err != nil {
-		return inspection, err
-	}
-	inspection.standardTag = standardTag
-	inspection.standardData, inspection.standard, inspection.standardReadErr = read(standardTag)
+	inspection.standardData, inspection.standard, inspection.standardReadErr = read(inspection.standardTag, "inspect standard slot object")
 	inspection.standard.Slot = slot
-	mirrorTag, err := mirrorObjectTag(slot)
-	if err != nil {
+	if inspection.mirrorTag == 0 {
 		// Slots without a SafeNet mirror still have a standard PIV view.
 		return inspection, nil
 	}
-	inspection.mirrorTag = mirrorTag
-	inspection.mirrorData, inspection.mirror, inspection.mirrorReadErr = read(mirrorTag)
+	inspection.mirrorData, inspection.mirror, inspection.mirrorReadErr = read(inspection.mirrorTag, "inspect mirror slot object")
 	inspection.mirror.Slot = slot
 	if inspection.mirror.CertSource == adapters.CertificateSourceStandard {
 		inspection.mirror.CertSource = adapters.CertificateSourceMirror
@@ -137,7 +165,16 @@ func (s slotInspection) describe() adapters.SlotDescription {
 	if s.mirrorTag == 0 {
 		return s.standard
 	}
-	return mergeSlotObjects(s.standard, s.mirror)
+	description := mergeSlotObjects(s.standard, s.mirror)
+	if s.fusion && piv.IsRetiredSlot(s.standard.Slot) && description.PublicKeyError != nil {
+		description.SetKeyState(adapters.SlotStateError, description.PublicKeyError)
+		description.PublicKey = nil
+		description.StoredTemplateKey = nil
+		description.PublicKeySource = ""
+		description.KeyAlgorithm = "-"
+		description.PublicKeyRecovered = false
+	}
+	return description
 }
 
 func mergeSlotObjects(standard, mirror adapters.SlotDescription) adapters.SlotDescription {

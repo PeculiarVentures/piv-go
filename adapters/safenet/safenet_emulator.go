@@ -15,8 +15,8 @@ type safeNetScenarioEmulator struct {
 	objects map[uint][]byte
 }
 
-// NewDeleteKeyEmulatorCard returns a SafeNet emulator card configured for the
-// delete-key flow used by CLI and integration-style tooling.
+// NewDeleteKeyEmulatorCard returns a SafeNet emulator card configured for
+// testing deletion on empty primary PIV slots.
 func NewDeleteKeyEmulatorCard() *emulator.Card {
 	card := emulator.NewCard()
 	card.SetSuccessResponse(0xA4, nil)
@@ -25,6 +25,17 @@ func NewDeleteKeyEmulatorCard() *emulator.Card {
 	card.RegisterPrefixHandler([]byte{0x81, 0xCB, 0xDF, 0x30}, func(_ *emulator.Card, _ []byte) ([]byte, error) {
 		return emulator.BuildSuccessResponse([]byte("v4.00")), nil
 	})
+	for slot, tag := range safeNetGenerationTagsBySlot {
+		command := iso7816.Command{Cla: 0x81, Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tag)), Le: 256}
+		card.RegisterPrefixHandler(command.Bytes(), func(_ *emulator.Card, _ []byte) ([]byte, error) {
+			return emulator.BuildSuccessResponse([]byte{
+				0x83, 1, byte(slot),
+				0x8A, 1, fusionSlotStatusEmpty,
+				0x80, 1, fusionSlotAlgorithmEmpty,
+				0x9D, 1, fusionSlotStateEmpty,
+			}), nil
+		})
+	}
 	enqueueManagementAuthenticate(card)
 	return card
 }

@@ -10,7 +10,16 @@ import (
 // SafeNetP256Parameters returns the P-256 domain parameters in the order
 // used by the SafeNet generation setup.
 func SafeNetP256Parameters() []iso7816.TLV {
-	curve := elliptic.P256()
+	return safeNetECParameters(elliptic.P256())
+}
+
+// SafeNetP384Parameters returns the P-384 domain parameters in the order
+// used by SafeNet Fusion private key import.
+func SafeNetP384Parameters() []iso7816.TLV {
+	return safeNetECParameters(elliptic.P384())
+}
+
+func safeNetECParameters(curve elliptic.Curve) []iso7816.TLV {
 	params := curve.Params()
 	return []iso7816.TLV{
 		{Tag: 0x81, Value: params.P.Bytes()},

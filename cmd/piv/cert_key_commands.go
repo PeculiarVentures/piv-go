@@ -15,10 +15,11 @@ func (c *cli) newCertCommand() *cobra.Command {
 	export := &cobra.Command{
 		Use:   "export <slot>",
 		Short: "Export a slot certificate",
+		Long:  "Export a slot certificate. On SafeNet Fusion, slots 82 through 95 support certificate export.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlot(args[0])
+				slot, err := app.ParseSlotIncludingRetired(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}
@@ -36,6 +37,7 @@ func (c *cli) newCertCommand() *cobra.Command {
 	importCommand := &cobra.Command{
 		Use:   "import <slot> <path>",
 		Short: "Import a certificate into a slot",
+		Long:  "Import a certificate into a slot. Managed certificate installation is unavailable in SafeNet Fusion retired slots 82 through 95.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
@@ -140,10 +142,11 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	public := &cobra.Command{
 		Use:   "public <slot>",
 		Short: "Export a slot public key",
+		Long:  "Export a slot public key. On SafeNet Fusion, slots 82 through 95 support public-key export.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlot(args[0])
+				slot, err := app.ParseSlotIncludingRetired(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}
@@ -181,10 +184,11 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	deleteCommand := &cobra.Command{
 		Use:   "delete <slot>",
 		Short: "Delete a slot key",
+		Long:  "Delete a slot key. On SafeNet Fusion, this clears the selected key, certificate, and public objects. Retired slots 82 through 95 are supported on Fusion.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlotForMutation(args[0])
+				slot, err := app.ParseSlotForKeyChange(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}
@@ -283,10 +287,11 @@ func (c *cli) newKeyCommand() *cobra.Command {
 	importKey := &cobra.Command{
 		Use:   "import <slot>",
 		Short: "Import a private key into a slot",
+		Long:  "Import a private key into a slot. SafeNet Fusion supports P-256, P-384, RSA-2048, and RSA-3072 in empty slots 9A, 9C, 9D, 9E, and 82–95 with default PIN and touch policies and an AES-128 management key.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlotForMutation(args[0])
+				slot, err := app.ParseSlotForKeyChange(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}

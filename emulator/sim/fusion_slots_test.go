@@ -17,21 +17,25 @@ type fusionImportTarget struct {
 	mirror     uint
 }
 
+var fusionKeyManagementImportTarget = fusionImportTarget{fusionImportSlot, fusionImportTag, fusionImportMirrorTag}
+
 var fusionPrimaryImportTargets = [...]fusionImportTarget{
 	{piv.SlotAuthentication, 0xff900a, 0xfff305},
 	{piv.SlotSignature, 0xff900c, 0xfff30a},
-	{piv.SlotKeyManagement, 0xff900d, 0xfff30b},
+	fusionKeyManagementImportTarget,
 	{piv.SlotCardAuth, 0xff900e, 0xfff301},
 }
 
-func TestFusionImportAllSlots(t *testing.T) {
-	targets := append(fusionPrimaryImportTargets[:],
-		fusionImportTarget{0x82, 0xff9010, 0xfff30e},
-		fusionImportTarget{0x83, 0xff9011, 0xfff327},
-	)
+func fusionRetiredImportTargets() []fusionImportTarget {
+	targets := []fusionImportTarget{{0x82, 0xff9010, 0xfff30e}, {0x83, 0xff9011, 0xfff327}}
 	for slot := piv.Slot(0x84); slot <= 0x95; slot++ {
 		targets = append(targets, fusionImportTarget{slot, 0xff9012 + uint(slot-0x84), 0xfff310 + uint(slot-0x84)})
 	}
+	return targets
+}
+
+func TestFusionImportAllSlots(t *testing.T) {
+	targets := append(fusionPrimaryImportTargets[:], fusionRetiredImportTargets()...)
 	t.Run("P-256", func(t *testing.T) {
 		testFusionImportTargets(t, targets, func(t *testing.T) fusionImportFixture {
 			return newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
