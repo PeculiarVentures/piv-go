@@ -21,21 +21,22 @@ const (
 
 // Framing is the input chain and response continuation of a single connection.
 type Framing struct {
-	chain     *apdu.Command
-	remainder []byte
-	finalSW   uint16
+	chain        *apdu.Command
+	remainder    []byte
+	finalSW      uint16
+	saturateHint bool
 }
 
 // Prepare consumes one frame. A non-nil reply completes the frame without
 // dispatching a command to the application.
-func (f *Framing) Prepare(cmd apdu.Command, allowChain bool, maxCommand, maxResponse int) (apdu.Command, []byte, error) {
+func (f *Framing) Prepare(cmd apdu.Command, allowChain bool, maxCommand, continuationLimit int) (apdu.Command, []byte, error) {
 	if cmd.INS == getResponse {
 		f.chain = nil
 		if cmd.CLA != 0 || cmd.P1 != 0 || cmd.P2 != 0 || len(cmd.Data) != 0 || !cmd.HasLe || cmd.Extended || len(f.remainder) == 0 {
 			f.remainder = nil
 			return cmd, nil, ErrFraming
 		}
-		return cmd, f.take(min(cmd.Le, maxResponse)), nil
+		return cmd, f.take(min(cmd.Le, continuationLimit)), nil
 	}
 	f.remainder = nil
 
@@ -75,7 +76,7 @@ func (f *Framing) Prepare(cmd apdu.Command, allowChain bool, maxCommand, maxResp
 
 // Reply frames one application response and saves any remainder for GET RESPONSE.
 // The bool is false when a length correction replaces the application result.
-func (f *Framing) Reply(cmd apdu.Command, data []byte, sw uint16, lePolicy string, maxResponse int) ([]byte, bool, error) {
+func (f *Framing) Reply(cmd apdu.Command, data []byte, sw uint16, lePolicy string, maxResponse int, saturateHint bool) ([]byte, bool, error) {
 	limit := maxResponse
 	if cmd.HasLe {
 		switch lePolicy {
@@ -95,6 +96,7 @@ func (f *Framing) Reply(cmd apdu.Command, data []byte, sw uint16, lePolicy strin
 	}
 	f.remainder = slices.Clone(data)
 	f.finalSW = sw
+	f.saturateHint = saturateHint
 	return f.take(limit), true, nil
 }
 
@@ -107,7 +109,9 @@ func (f *Framing) take(limit int) []byte {
 		return Response(data, f.finalSW)
 	}
 	sw := uint16(0x6100)
-	if len(f.remainder) < 256 {
+	if f.saturateHint {
+		sw |= uint16(min(len(f.remainder), 255))
+	} else if len(f.remainder) < 256 {
 		sw |= uint16(len(f.remainder))
 	}
 	return Response(data, sw)

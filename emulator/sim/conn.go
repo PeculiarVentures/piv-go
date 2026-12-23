@@ -164,7 +164,11 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		return nil, notTransmitted{ErrTransport}
 	}
 	allowChain := p.PUTDataChaining && d.session.selected[cmd.Channel] == profile.PIV
-	cmd, reply, err := c.framing.Prepare(cmd, allowChain, p.MaxCommand, p.MaxResponse)
+	continuationLimit := p.MaxResponse
+	if p.MaxContinuationResponse != 0 {
+		continuationLimit = p.MaxContinuationResponse
+	}
+	cmd, reply, err := c.framing.Prepare(cmd, allowChain, p.MaxCommand, continuationLimit)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}
@@ -185,7 +189,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		return nil, c.unmodeled(&e)
 	}
 	e.Selector = out.Selector
-	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, p.MaxResponse)
+	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, p.MaxResponse, p.SaturateResponseHint)
 	if err != nil {
 		return nil, c.unmodeled(&e)
 	}

@@ -10,10 +10,11 @@ const (
 	FusionDriver  = "safenet-fusion@1"
 	YubiKeyDriver = "yubikey@1"
 
-	PIV    = "piv"
-	Admin  = "admin"
-	Vendor = "vendor"
-	OTP    = "otp"
+	PIV        = "piv"
+	Admin      = "admin"
+	Vendor     = "vendor"
+	OTP        = "otp"
+	Management = "management"
 
 	PIVData         = "piv.data"
 	SafeNetMetadata = "safenet.metadata"
@@ -41,6 +42,8 @@ type RetryLimits struct {
 	Default   int
 	BlockedSW uint16
 	Source    Source
+	// BlockOnLastFailure returns BlockedSW on the attempt that exhausts retries.
+	BlockOnLastFailure bool `json:",omitempty"`
 }
 
 type Applet struct {
@@ -117,6 +120,15 @@ type Profile struct {
 	PUK                  RetryLimits
 	MGM                  RetryLimits
 	Source               Source
+
+	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
+	// rather than 00, when more than 255 bytes remain.
+	MaxContinuationResponse int  `json:",omitempty"`
+	SaturateResponseHint    bool `json:",omitempty"`
+	// Some cards report the counter on empty VERIFY even after authentication.
+	PINStatusAlwaysCounter bool   `json:",omitempty"`
+	YubiKeyOCCMetadataSW   uint16 `json:",omitempty"`
+	YubiKeyUSBMask         byte   `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
