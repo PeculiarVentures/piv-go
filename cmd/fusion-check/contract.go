@@ -1,0 +1,42 @@
+package main
+
+import (
+	"errors"
+
+	"github.com/PeculiarVentures/piv-go/piv"
+)
+
+var errCardTransport = errors.New("card transport failed")
+
+type testCase struct {
+	Stage                             string
+	Slot                              piv.Slot
+	Alg                               byte
+	Algorithm                         string
+	Generate, Certificates, ResetSlot bool
+}
+
+type credentials struct {
+	MGM []byte
+	PIN string
+}
+
+type emitFunc func(kind string, data any) error
+type openFunc func() (piv.Card, error)
+
+type runConfig struct {
+	Open       openFunc
+	Reader     string
+	Serial     []byte
+	Cred       credentials
+	Emit       emitFunc
+	ShowSerial func([]byte)
+	State      *stageState
+}
+
+type result struct {
+	Create, Metadata, Public, Signature, Certificate, Cleanup, Empty, Neighbors string
+	MGM                                                                         int
+	Step                                                                        string
+	Failure, Remaining                                                          string
+}
