@@ -11,9 +11,10 @@ import (
 var apduLogger atomic.Pointer[func(direction string, payload []byte)]
 
 // SetAPDULogger configures a callback that receives APDU request and response
-// frames sent through the PC/SC transport. Callbacks run outside the native
-// operation reservation and can call other card methods. A callback must be
-// safe for concurrent use. Events from concurrent calls may interleave.
+// frames from ordinary PC/SC transport exchanges. Sensitive operations can
+// suppress the callback for their own exchanges. Callbacks run outside the
+// native operation reservation and can call other card methods. A callback
+// must be safe for concurrent use. Events from concurrent calls may interleave.
 func SetAPDULogger(logger func(direction string, payload []byte)) {
 	if logger == nil {
 		apduLogger.Store(nil)
@@ -60,8 +61,23 @@ func (c *Card) DirectAPDUResponses(transport any) bool { return c == transport }
 // An error matching iso7816.ErrNotTransmitted reports a rejection before the
 // native Transmit call and also matches the original rejection cause.
 func (c *Card) Transmit(command []byte) ([]byte, error) {
+	return c.transmit(command, true)
+}
+
+// TransmitWithoutAPDULogging exchanges one APDU without invoking the PC/SC
+// APDU logger. It handles the exchange only when transport identifies this
+// receiver, so a wrapper embedding Card retains control of its own Transmit.
+func (c *Card) TransmitWithoutAPDULogging(transport any, command []byte) (response []byte, handled bool, err error) {
+	if c != transport {
+		return nil, false, nil
+	}
+	response, err = c.transmit(command, false)
+	return response, true, err
+}
+
+func (c *Card) transmit(command []byte, log bool) ([]byte, error) {
 	state := c.state
-	if logger := apduLogger.Load(); logger != nil {
+	if logger := apduLogger.Load(); log && logger != nil {
 		state.context.mu.Lock()
 		retired := state.retired
 		state.context.mu.Unlock()
@@ -77,7 +93,7 @@ func (c *Card) Transmit(command []byte) ([]byte, error) {
 	if err != nil {
 		return nil, wrapError("transmit", err)
 	}
-	if logger := apduLogger.Load(); logger != nil {
+	if logger := apduLogger.Load(); log && logger != nil {
 		(*logger)("<-", response)
 	}
 	return response, nil

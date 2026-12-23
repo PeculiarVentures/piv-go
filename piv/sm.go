@@ -522,10 +522,10 @@ func (s *SecureChannel) Close() error {
 // protected frame for this command was sent. Inspect this error at the
 // Transmit boundary before combining it with errors from other exchanges.
 func (s *SecureChannel) Transmit(command []byte) ([]byte, error) {
-	return s.transmit(command, nil, false)
+	return s.transmit(command, apduExchange{}, false)
 }
 
-func (s *SecureChannel) transmit(command []byte, evidence *operation.Command, continuation bool) ([]byte, error) {
+func (s *SecureChannel) transmit(command []byte, exchange apduExchange, continuation bool) ([]byte, error) {
 	if !s.open {
 		return nil, ErrSecureMessagingClosed
 	}
@@ -570,7 +570,7 @@ func (s *SecureChannel) transmit(command []byte, evidence *operation.Command, co
 
 	var sentFrame bool
 	transmit := func(cla byte, data []byte, le int) (*iso7816.Response, error) {
-		response, err := plainTransmitObserved(s.inner, &iso7816.Command{Cla: cla, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: data, Le: le}, evidence, continuation)
+		response, err := exchange.plainTransmitResponse(s.inner, &iso7816.Command{Cla: cla, Ins: cmd.Ins, P1: cmd.P1, P2: cmd.P2, Data: data, Le: le}, continuation)
 		if err != nil {
 			s.open = false
 			if sentFrame {
@@ -686,7 +686,7 @@ func (c *Client) VerifyPairingCode(code string) error {
 // plainTransmit sends a command outside secure messaging, collecting a
 // chained response, and returns the data of a 9000 response.
 func plainTransmit(card Card, cmd *iso7816.Command) ([]byte, error) {
-	resp, err := plainTransmitRaw(card, cmd)
+	resp, err := (apduExchange{}).plainTransmitResponse(card, cmd, false)
 	if err != nil {
 		return nil, err
 	}
@@ -696,12 +696,8 @@ func plainTransmit(card Card, cmd *iso7816.Command) ([]byte, error) {
 	return resp.Data, nil
 }
 
-func plainTransmitRaw(card Card, cmd *iso7816.Command) (*iso7816.Response, error) {
-	return plainTransmitObserved(card, cmd, nil, false)
-}
-
-func plainTransmitObserved(card Card, cmd *iso7816.Command, evidence *operation.Command, continuation bool) (*iso7816.Response, error) {
-	raw, err := transmitProtectedFrame(card, cmd.Bytes(), evidence, continuation)
+func (e apduExchange) plainTransmitResponse(card Card, cmd *iso7816.Command, continuation bool) (*iso7816.Response, error) {
+	raw, err := e.transmitProtectedFrame(card, cmd.Bytes(), continuation)
 	if err != nil {
 		if len(raw) > 0 {
 			return nil, withoutNotTransmitted(err)
@@ -717,7 +713,7 @@ func plainTransmitObserved(card Card, cmd *iso7816.Command, evidence *operation.
 		if continuations == maxResponseContinuations {
 			return nil, errTooManyResponseContinuations
 		}
-		raw, err = transmitProtectedFrame(card, getResponseCommand(resp).Bytes(), evidence, true)
+		raw, err = e.transmitProtectedFrame(card, getResponseCommand(resp).Bytes(), true)
 		if err != nil {
 			return nil, withoutNotTransmitted(err)
 		}

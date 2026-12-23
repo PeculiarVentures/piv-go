@@ -185,8 +185,9 @@ func (c *Command) result() commandResult {
 // Tracker collects evidence for one named operation. Its children forward
 // command facts, while each operation decides its own postcondition.
 type Tracker struct {
-	id     string
-	parent *Tracker
+	id                  string
+	parent              *Tracker
+	suppressAPDULogging bool
 
 	mu         sync.Mutex
 	stage      string
@@ -200,8 +201,27 @@ func New(id string) *Tracker {
 	return &Tracker{id: id, stage: "validation", commands: make(map[*Command]struct{})}
 }
 
+// NewSensitive creates a tracker that suppresses built-in APDU logging for
+// all commands in its scope. Evidence is still recorded.
+func NewSensitive(id string) *Tracker {
+	tracker := New(id)
+	tracker.suppressAPDULogging = true
+	return tracker
+}
+
 // BindParent is called on a fresh tracker when it is attached to a client.
 func (t *Tracker) BindParent(parent *Tracker) { t.parent = parent }
+
+// SuppressesAPDULogging reports whether this tracker or a parent requested
+// suppression of built-in APDU logging. A nil tracker is unscoped.
+func (t *Tracker) SuppressesAPDULogging() bool {
+	for scope := t; scope != nil; scope = scope.parent {
+		if scope.suppressAPDULogging {
+			return true
+		}
+	}
+	return false
+}
 
 func (t *Tracker) SetStage(stage string) {
 	t.mu.Lock()

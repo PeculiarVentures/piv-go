@@ -510,7 +510,8 @@ func (c *Client) observeOperationCommand() *operation.Command {
 }
 
 func (c *Client) transmitCommand(cmd *iso7816.Command, command *operation.Command, continuation bool) (*iso7816.Response, error) {
-	raw, err := transmitOperationFrame(c.card, cmd.Bytes(), command, continuation)
+	exchange := apduExchange{command: command, suppressLogging: c.operationTracker.SuppressesAPDULogging()}
+	raw, err := exchange.transmitOperationFrame(c.card, cmd.Bytes(), continuation)
 	if err != nil {
 		if len(raw) > 0 {
 			err = withoutNotTransmitted(err)

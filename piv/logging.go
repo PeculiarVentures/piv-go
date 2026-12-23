@@ -78,16 +78,18 @@ func (c *LoggedCard) DirectAPDUResponses(transport any) bool {
 
 // Transmit sends the APDU to the wrapped card and logs the request and response.
 func (c *LoggedCard) Transmit(command []byte) ([]byte, error) {
-	return c.transmitThrough(command, func(card Card, raw []byte) ([]byte, error) {
+	return c.transmitThrough(command, true, func(card Card, raw []byte) ([]byte, error) {
 		return card.Transmit(raw)
 	})
 }
 
-func (c *LoggedCard) transmitThrough(command []byte, send func(Card, []byte) ([]byte, error)) ([]byte, error) {
+func (c *LoggedCard) transmitThrough(command []byte, log bool, send func(Card, []byte) ([]byte, error)) ([]byte, error) {
 	if c == nil || c.inner == nil {
 		return nil, fmt.Errorf("piv: logged card transport is required")
 	}
-	c.logger.LogAPDU(APDUEvent{Direction: "->", Payload: append([]byte(nil), command...)})
+	if log {
+		c.logger.LogAPDU(APDUEvent{Direction: "->", Payload: append([]byte(nil), command...)})
+	}
 	response, err := send(c.inner, command)
 	if err != nil {
 		if len(response) > 0 {
@@ -95,7 +97,9 @@ func (c *LoggedCard) transmitThrough(command []byte, send func(Card, []byte) ([]
 		}
 		return nil, err
 	}
-	c.logger.LogAPDU(APDUEvent{Direction: "<-", Payload: append([]byte(nil), response...)})
+	if log {
+		c.logger.LogAPDU(APDUEvent{Direction: "<-", Payload: append([]byte(nil), response...)})
+	}
 	return response, nil
 }
 
