@@ -199,12 +199,21 @@ of that authorization on the card was not measured. The simulator permits
 the PIV reselection to retain it only within the transaction that both
 authenticated the management key and selected the admin applet.
 
-The model assigns the nine observed `6A82` write/read pairs to the nine
-two-byte selectors in `piv.KnownObjects()`. That assignment is inferred
-from the reset sequence. For the empty CCC it models a rejected clear
-with `6A80`, matching the [observed read status](#empty-public-objects-during-reset).
-The rejection triggers verification of the same object. The model still
-requires successful writes for all 48 key components.
+The four successful reset traces from 2026-12-14 cover a populated slot
+and a repeat reset in each of the two workflows. All four contain the
+same 221 exchanges from the first management challenge through the final
+management authentication. This excludes the checker's preliminary reads.
+The traces record command headers, object selectors and empty-clear tags
+where applicable, and response status words. They omit credential and key
+payloads.
+
+All 48 component clears returned `9000`. Clearing the CCC (`5FC107`) with
+`53 00` also returned `9000` without an immediate readback. Reading the
+[empty CCC](#empty-public-objects-during-reset) after reopening returned
+`6A80`. The nine clears at `0101`, `0100`, `0102`, `0500`,
+`6010`, `6011`, `3001`, `6030` and `9000` each returned `6A82`. A direct
+`GET DATA` for the same selector immediately followed each rejection and
+also returned `6A82`.
 
 The final credential update writes an AES-128 management key to `FF840B`
 and verifies it through a fresh authentication. The simulator accepts
@@ -215,9 +224,10 @@ malformed key](#management-key-retry-status-and-rotation). Use the
 virtual card.
 
 An offline check filled all 24 slots in separate runs for P-256, P-384,
-RSA-2048 and RSA-3072. Each reset and repeat reset produced 48 successful
-component clears and nine verified `6A82` pairs. After reopening, all 24
-containers were empty and signing with the previous keys failed.
+RSA-2048 and RSA-3072. All eight simulator resets (initial and repeat)
+matched the four hardware traces across all 221 exchanges on the recorded
+fields. After reopening, all 24 containers were empty and signing with
+the previous keys failed.
 In a separate P-256 run, the simulator dropped one response per reset
 after committing each of the 48 component clears or one of the three
 credential updates. In all 51 cases the SDK reported `Unknown` and sent

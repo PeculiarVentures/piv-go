@@ -187,7 +187,8 @@ func readPublicData(p profile.Profile, state *profile.State, serial uint32, cmd 
 		}
 	}
 	if p.FusionLifecycle && len(selector) == 2 {
-		if sw := fusionAbsentResetObject(selector); sw != 0 {
+		// These two-byte selectors report 6A82 on clear and readback.
+		if sw := fusionAbsentResetClearStatus(selector); sw != 0 {
 			return modelResponse{SW: sw, Selector: address.Selector}, nil
 		}
 	}
@@ -202,7 +203,7 @@ func writePublicData(p profile.Profile, state *profile.State, session *cardSessi
 	address := appletAddress(p, profile.PIV, profile.PIVData, selector)
 	binding, ok := p.Binding(address)
 	if !ok && p.FusionLifecycle && bytes.Equal(value, []byte{0x53, 0x00}) {
-		if sw := fusionAbsentResetObject(selector); sw != 0 {
+		if sw := fusionAbsentResetClearStatus(selector); sw != 0 {
 			if !session.mgm {
 				sw = swSecurityStatus
 			}

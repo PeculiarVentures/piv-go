@@ -132,26 +132,31 @@ func TestFusionResetSelectionRequiresScopedManagementAuthorization(t *testing.T)
 
 func TestFusionResetAbsentObjectClears(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		tag  uint
-		sw   uint16
+		name            string
+		tag             uint
+		readSW, clearSW uint16
 	}{
-		{"CCC", piv.ObjectCCC, 0x6a80},
-		{"PIV authentication key tag", piv.ObjectPIVAuthKey, 0x6a82},
+		{"CCC", piv.ObjectCCC, 0x6a80, 0x9000},
+		{"PIV authentication key tag", piv.ObjectPIVAuthKey, 0x6a82, 0x6a82},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			device, kit := createCard(t, store.NewMemory(), "fusion-public@1")
 			conn, client := selectedCard(t, device)
 			clear := []byte{0x53, 0}
 			before := device.Info().Revision
+			assertFusionPublicStatus(t, client, tc.tag, tc.readSW)
 			if err := client.PutData(tc.tag, clear); !iso7816.IsStatus(err, 0x6982) {
 				t.Fatalf("unauthorized clear = %v, want 6982", err)
 			}
 			fusionImportAuthenticate(t, conn, kit.MGM())
-			if err := client.PutData(tc.tag, clear); !iso7816.IsStatus(err, tc.sw) {
-				t.Fatalf("authorized clear = %v, want %04X", err, tc.sw)
+			err := client.PutData(tc.tag, clear)
+			sw, direct := piv.CommandResponseStatus(err)
+			if err == nil {
+				sw, direct = iso7816.SwSuccess, true
 			}
-			assertFusionPublicStatus(t, client, tc.tag, tc.sw)
+			if !direct || sw != tc.clearSW {
+				t.Fatalf("authorized clear = %v, want %04X", err, tc.clearSW)
+			}
 			if err := client.PutData(tc.tag, []byte{0x53, 0x01, 0x42}); !errors.Is(err, sim.ErrUnmodeled) {
 				t.Fatalf("nonempty write = %v, want ErrUnmodeled", err)
 			}

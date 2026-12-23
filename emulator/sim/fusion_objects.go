@@ -22,9 +22,9 @@ func fusionDiscovery(p profile.Profile) []byte {
 	return iso7816.EncodeTLV(0x7e, data)
 }
 
-// fusionAbsentResetObject identifies permanently empty public objects probed
-// by the Fusion reset workflow. It returns zero for other selectors.
-func fusionAbsentResetObject(selector []byte) uint16 {
+// fusionAbsentResetClearStatus reports the status of an authenticated empty
+// clear for a Fusion object without writable storage.
+func fusionAbsentResetClearStatus(selector []byte) uint16 {
 	switch len(selector) {
 	case 2:
 		switch uint(binary.BigEndian.Uint16(selector)) {
@@ -35,7 +35,7 @@ func fusionAbsentResetObject(selector []byte) uint16 {
 		}
 	case 3:
 		if fusionTag(selector) == piv.ObjectCCC {
-			return swWrongData
+			return swOK
 		}
 	}
 	return 0

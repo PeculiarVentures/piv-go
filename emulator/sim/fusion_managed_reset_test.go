@@ -50,6 +50,7 @@ func TestFusionManagedReset(t *testing.T) {
 				wire.checkGenerationClears(t, targets)
 				wire.checkPublicClearReadbacks(t)
 				card.reopen(t)
+				assertFusionPublicStatus(t, card.client, piv.ObjectCCC, iso7816.SwWrongData)
 				card.checkFactoryCredentials(t, adapter)
 				card.checkSlots(t, false, card.factory.PIN())
 				assertFusionObjectPair(t, card.client, piv.ObjectCHUID, fusionResetCHUIDAlias, false)
@@ -425,8 +426,7 @@ func (r *fusionResetRecorder) checkPublicClearReadbacks(t *testing.T) {
 		piv.ObjectPrintedInfo:    absent,
 		piv.ObjectFacialImage:    absent,
 		piv.ObjectSecurityObject: absent,
-		// The simulator assumes the CCC clear returns its observed read-time absence status.
-		piv.ObjectCCC: iso7816.SwWrongData,
+		piv.ObjectCCC:            iso7816.SwSuccess,
 	}
 	seen := make(map[uint]bool, len(want))
 	for i, exchange := range r.exchanges {
@@ -443,6 +443,16 @@ func (r *fusionResetRecorder) checkPublicClearReadbacks(t *testing.T) {
 		if seen[exchange.object] || exchange.status != status {
 			t.Fatalf("public object %06X clear returned %04X, want one clear with %04X", exchange.object, exchange.status, status)
 		}
+		seen[exchange.object] = true
+		if exchange.object == piv.ObjectCCC {
+			if i+1 < len(r.exchanges) {
+				next := r.exchanges[i+1]
+				if next.ins == 0xcb && next.object == piv.ObjectCCC {
+					t.Fatal("successful CCC clear was followed by a CCC readback")
+				}
+			}
+			continue
+		}
 		if i+1 == len(r.exchanges) {
 			t.Fatalf("public object %06X was not read after the clear returned %04X", exchange.object, status)
 		}
@@ -450,11 +460,10 @@ func (r *fusionResetRecorder) checkPublicClearReadbacks(t *testing.T) {
 		if read.ins != 0xcb || read.object != exchange.object || read.status != status {
 			t.Fatalf("public object %06X clear was not followed by a %04X absence readback", exchange.object, status)
 		}
-		seen[exchange.object] = true
 	}
 	for object, status := range want {
 		if !seen[object] {
-			t.Errorf("public object %06X is missing a %04X clear and readback", object, status)
+			t.Errorf("public object %06X is missing a %04X clear", object, status)
 		}
 	}
 }

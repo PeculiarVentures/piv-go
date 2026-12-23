@@ -440,11 +440,12 @@ The built-in profiles record the source of each modeled behavior. Status and
 counter details outside the documented device observations are assumptions for
 the named profile. This includes paired retired certificate views on Fusion.
 
-The Fusion profile reports the observed `6A80` for an empty CCC at `5FC107`.
-The split profile models the same response. Fusion also reports `6A82`
+Fusion accepts an authorized empty CCC clear at `5FC107` with `9000`.
+Reading the empty CCC returns `6A80` on both Fusion and the split profile.
+Fusion also reports `6A82`
 for the nine two-byte selectors in `piv.KnownObjects()`, so
 `diag object list` shows them as absent. An unrecognized selector still
-returns a simulator error. See the [Fusion reset assumptions](safenet-fusion.md#simulator-reset-behavior).
+returns a simulator error. See the [Fusion reset traces](safenet-fusion.md#simulator-reset-behavior).
 
 In the public images, VERIFY with a valid PIN and successful CHANGE PIN
 establish session authorization. A rejected PIN presentation clears it on
