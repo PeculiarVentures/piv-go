@@ -3,6 +3,7 @@ package safenet
 import (
 	"bytes"
 	"crypto"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 
@@ -29,10 +30,11 @@ func (a *Adapter) readCertificate(session *adapters.Session, slot piv.Slot) ([]b
 	if err != nil {
 		return nil, err
 	}
+	fusion := isFusionReader(session.ReaderName)
 	standardData, standardErr := readPublicObject(session.Client, standardTag)
 	var certData []byte
 	if standardErr == nil {
-		certData, standardErr = parsePublicObjectCertificate(standardData)
+		certData, standardErr = parsePublicObjectCertificate(publicObjectForParsing(fusion, standardTag, standardData))
 	}
 	if standardErr == nil {
 		session.Observe(adapters.LogLevelDebug, a, "read-certificate", "read standard certificate object for slot %s", slot)
@@ -45,7 +47,7 @@ func (a *Adapter) readCertificate(session *adapters.Session, slot piv.Slot) ([]b
 	session.Observe(adapters.LogLevelInfo, a, "read-certificate", "standard certificate object unavailable for slot %s, falling back to SafeNet mirror object", slot)
 	data, mirrorErr := readPublicObject(session.Client, tag)
 	if mirrorErr == nil {
-		certData, mirrorErr = parsePublicObjectCertificate(data)
+		certData, mirrorErr = parsePublicObjectCertificate(publicObjectForParsing(fusion, tag, data))
 	}
 	if mirrorErr == nil && !confirmedCertificateAbsence(standardErr) {
 		return nil, standardErr
@@ -83,6 +85,7 @@ func (a *Adapter) DescribeSlot(session *adapters.Session, slot piv.Slot) (adapte
 }
 
 type slotInspection struct {
+	fusion                         bool
 	standardTag, mirrorTag         uint
 	standardData, mirrorData       []byte
 	standardReadErr, mirrorReadErr error
@@ -90,15 +93,24 @@ type slotInspection struct {
 }
 
 func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, mutationProof bool) (slotInspection, error) {
-	var inspection slotInspection
+	inspection := slotInspection{fusion: isFusionReader(session.ReaderName)}
 	session.Observe(adapters.LogLevelDebug, a, "describe-slot", "inspecting SafeNet slot %s", slot)
 	read := func(tag uint) ([]byte, adapters.SlotDescription, error) {
+		var data []byte
+		var err error
 		if mutationProof {
-			data, err := session.Client.GetData(tag)
-			return data, describePublicObjectForProof(tag, data, err), err
+			data, err = session.Client.GetData(tag)
+		} else {
+			data, err = readPublicObject(session.Client, tag)
 		}
-		data, err := readPublicObject(session.Client, tag)
-		return data, adapterslots.DescribeDataObject(data, err), err
+		parseData := data
+		if err == nil {
+			parseData = publicObjectForParsing(inspection.fusion, tag, data)
+		}
+		if mutationProof {
+			return data, describePublicObjectForProof(tag, parseData, err), err
+		}
+		return data, adapterslots.DescribeDataObject(parseData, err), err
 	}
 	standardTag, err := piv.ObjectIDForSlot(slot)
 	if err != nil {
@@ -400,7 +412,7 @@ func (s slotInspection) sharedCertificateObjects(slot piv.Slot, der []byte, key 
 	}
 	if mirrorObject == nil {
 		// The shared object may already contain a recovered template alongside the certificate.
-		mirrorObject, err = recoveredCertificateKeyObject(s.mirror.PublicKey)
+		mirrorObject, err = s.recoveredCertificateKeyObject(s.mirror.PublicKey)
 	}
 	return nil, mirrorObject, err
 }
@@ -448,10 +460,10 @@ func (s slotInspection) certificateInstallationObjects(slot piv.Slot, der []byte
 	switch {
 	case hasIndependentTemplate(s.mirror):
 		if s.mirror.CertState == adapters.SlotStatePresent {
-			mirrorObject, err = mirrorTemplateFromObject(s.mirrorData)
+			mirrorObject, err = s.mirrorTemplateFromObject(s.mirrorTag, s.mirrorData)
 		}
 	case hasIndependentTemplate(s.standard):
-		mirrorObject, err = mirrorTemplateFromObject(s.standardData)
+		mirrorObject, err = s.mirrorTemplateFromObject(s.standardTag, s.standardData)
 	case s.standard.PublicKeyRecovered && !s.mirror.PublicKeyRecovered:
 		// The recognized legacy recovery layout is also valid in the mirror.
 		mirrorObject = s.standardData
@@ -466,7 +478,7 @@ func (s slotInspection) validateCertificateInstallation(slot piv.Slot, key crypt
 	if err := errors.Join(s.standard.ValidateCertificateMutation(slot), s.mirror.ValidateCertificateMutation(slot)); err != nil {
 		return adapters.CertificateImportEvidenceError(err)
 	}
-	if _, err := algorithmForPublicKey(key); err != nil {
+	if _, err := s.certificatePublicKeyAlgorithm(key); err != nil {
 		return fmt.Errorf("%w: %w", adapters.ErrCertificateKeyUnsupported, err)
 	}
 	if hasIndependentTemplate(s.standard) || hasIndependentTemplate(s.mirror) {
@@ -513,21 +525,30 @@ func (s slotInspection) certificateDeletionObjects(slot piv.Slot) (standardObjec
 	switch {
 	case hasIndependentTemplate(s.mirror):
 		if s.mirror.CertState == adapters.SlotStatePresent {
-			mirrorObject, err = mirrorTemplateFromObject(s.mirrorData)
+			mirrorObject, err = s.mirrorTemplateFromObject(s.mirrorTag, s.mirrorData)
 		}
 	case hasIndependentTemplate(s.standard) && standardObject != nil:
-		mirrorObject, err = mirrorTemplateFromObject(s.standardData)
+		mirrorObject, err = s.mirrorTemplateFromObject(s.standardTag, s.standardData)
 	case s.standard.PublicKeySource == adapters.PublicKeySourceStoredTemplate:
 		// A key-only standard object survives deletion of a mirror certificate.
 		mirrorObject = iso7816.EncodeTLV(0x53, nil)
 	case !s.mirror.PublicKeyRecovered:
-		mirrorObject, err = recoveredCertificateKeyObject(description.PublicKey)
+		mirrorObject, err = s.recoveredCertificateKeyObject(description.PublicKey)
 	}
 	return standardObject, mirrorObject, err
 }
 
-func recoveredCertificateKeyObject(key crypto.PublicKey) ([]byte, error) {
-	algorithm, err := algorithmForPublicKey(key)
+func (s slotInspection) certificatePublicKeyAlgorithm(key crypto.PublicKey) (byte, error) {
+	// Certificate changes require a mapped primary slot mirror. Permit
+	// RSA-3072 for these Fusion changes independently of key generation.
+	if rsaKey, ok := key.(*rsa.PublicKey); s.fusion && ok && rsaKey != nil && rsaKey.N != nil && rsaKey.N.BitLen() == 3072 {
+		return piv.PublicKeyAlgorithm(key)
+	}
+	return algorithmForPublicKey(key)
+}
+
+func (s slotInspection) recoveredCertificateKeyObject(key crypto.PublicKey) ([]byte, error) {
+	algorithm, err := s.certificatePublicKeyAlgorithm(key)
 	if err != nil {
 		return nil, err
 	}
@@ -549,8 +570,8 @@ func hasIndependentTemplate(d adapters.SlotDescription) bool {
 
 // mirrorTemplateFromObject moves a previously validated template to the
 // SafeNet mirror while dropping certificate fields and keeping its key bytes.
-func mirrorTemplateFromObject(data []byte) ([]byte, error) {
-	outer, _, err := iso7816.ParseTLV(data)
+func (s slotInspection) mirrorTemplateFromObject(tag uint, data []byte) ([]byte, error) {
+	outer, _, err := iso7816.ParseTLV(publicObjectForParsing(s.fusion, tag, data))
 	if err != nil {
 		return nil, err
 	}
