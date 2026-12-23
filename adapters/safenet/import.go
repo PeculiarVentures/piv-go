@@ -9,7 +9,6 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/internal/operation"
 	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
-	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -29,24 +28,24 @@ func (a *Adapter) ValidateImportTarget(session *adapters.Session, slot piv.Slot,
 	return err
 }
 
-func validateImportTarget(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte) (fusionImportTarget, error) {
+func validateImportTarget(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte) (fusionSlot, error) {
 	if err := requireSessionReaderName(session); err != nil {
-		return fusionImportTarget{}, fmt.Errorf("%w: %w", ErrImportTargetUnsupported, err)
+		return fusionSlot{}, fmt.Errorf("%w: %w", ErrImportTargetUnsupported, err)
 	}
 	if !isFusionReader(session.ReaderName) {
-		return fusionImportTarget{}, fmt.Errorf("%w: a SafeNet eToken Fusion reader is required", ErrImportTargetUnsupported)
+		return fusionSlot{}, fmt.Errorf("%w: a SafeNet eToken Fusion reader is required", ErrImportTargetUnsupported)
 	}
 	switch algorithm {
 	case piv.AlgECCP256, piv.AlgECCP384, piv.AlgRSA2048, piv.AlgRSA3072:
 	default:
-		return fusionImportTarget{}, fmt.Errorf("%w: algorithm %02X is unsupported", ErrImportTargetUnsupported, algorithm)
+		return fusionSlot{}, fmt.Errorf("%w: algorithm %02X is unsupported", ErrImportTargetUnsupported, algorithm)
 	}
 	if pinPolicy != piv.PinPolicyDefault || touchPolicy != piv.TouchPolicyDefault {
-		return fusionImportTarget{}, fmt.Errorf("%w: default PIN and touch policies are required", ErrImportTargetUnsupported)
+		return fusionSlot{}, fmt.Errorf("%w: default PIN and touch policies are required", ErrImportTargetUnsupported)
 	}
-	target, err := fusionImportTargetForSlot(slot)
+	target, err := fusionSlotForSlot(slot)
 	if err != nil {
-		return fusionImportTarget{}, fmt.Errorf("%w: %w", ErrImportTargetUnsupported, err)
+		return fusionSlot{}, fmt.Errorf("%w: %w", ErrImportTargetUnsupported, err)
 	}
 	return target, nil
 }
@@ -114,31 +113,29 @@ func (a *Adapter) ImportKey(session *adapters.Session, slot piv.Slot, algorithm 
 	return err
 }
 
-func (a *Adapter) checkImportSlot(session *adapters.Session, target fusionImportTarget) error {
+func (a *Adapter) checkImportSlot(session *adapters.Session, target fusionSlot) error {
 	if err := selectAdminApplet(session.Client); err != nil {
 		return err
 	}
-	version, proof := operationbridge.WithCommandEvidence(session.Client, operation.Step{Stage: "read-version", Role: operation.Read, Object: 0xDF30})
-	reply, err := version.ExecuteChecked(adminVersionCommand())
-	if err != nil {
-		return fmt.Errorf("read SafeNet admin applet version: %w", err)
-	}
-	if !proof.SuccessfulResponse() || !bytes.Equal(reply.Data, iso7816.EncodeTLV(0xDF30, []byte("v4.00"))) {
-		return fmt.Errorf("%w: expected a verified SafeNet admin applet version v4.00", ErrImportTargetUnsupported)
+	if err := checkFusionAdminVersion(session.Client); err != nil {
+		if errors.Is(err, errFusionAdminVersionUnsupported) {
+			return fmt.Errorf("%w: %w", ErrImportTargetUnsupported, err)
+		}
+		return err
 	}
 	if err := authenticateForMutation(session, a); err != nil {
 		return fmt.Errorf("authenticate management key: %w", err)
 	}
 
-	metadata, err := readImportMetadata(session.Client, target, "inspect import metadata", operation.Read)
+	metadata, err := readFusionSlotMetadata(session.Client, target, "inspect import metadata", operation.Read)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrImportSlotStateUnknown, err)
 	}
 	slot := target.slot
-	if metadata.slot == byte(slot) && metadata.status == 0x05 {
+	if metadata.status == fusionSlotStatusInstalled {
 		return fmt.Errorf("%w: slot %s has installed key metadata", ErrImportSlotNotEmpty, slot)
 	}
-	if metadata != (importSlotMetadata{slot: byte(slot), status: 0x03, algorithm: 0xFF, state: 0x00}) {
+	if metadata != target.emptyMetadata() {
 		return fmt.Errorf("%w: slot %s metadata does not describe an empty target", ErrImportSlotStateUnknown, slot)
 	}
 	if err := target.checkPublicObject(session.Client, target.standardTag, "inspect standard slot object"); err != nil {
@@ -147,22 +144,14 @@ func (a *Adapter) checkImportSlot(session *adapters.Session, target fusionImport
 	return target.checkPublicObject(session.Client, target.mirrorTag, "inspect mirror slot object")
 }
 
-func (target fusionImportTarget) checkPublicObject(client *piv.Client, tag uint, stage string) error {
+func (target fusionSlot) checkPublicObject(client *piv.Client, tag uint, stage string) error {
 	slot := target.slot
-	read, proof := operationbridge.WithCommandEvidence(client, operation.Step{Stage: stage, Role: operation.Read, Slot: byte(slot), Object: tag})
-	data, err := read.GetData(tag)
-	if err != nil {
-		// Fusion uses 6A80 for missing slot objects. Require the original
-		// GET DATA response and restrict this proof to the validated target.
-		if direct, ok := proof.DirectResponse(); ok && direct.Header == [4]byte{0x00, 0xCB, 0x3F, 0xFF} &&
-			(tag == target.standardTag || tag == target.mirrorTag) &&
-			(isSafeNetClearAbsence(direct.Status) || direct.Status == iso7816.SwWrongData) {
-			return nil
-		}
-		return fmt.Errorf("%w: read public object %06X in slot %s: %w", ErrImportSlotStateUnknown, tag, slot, err)
+	data, absent, err := target.readPublicObject(client, tag, stage)
+	if absent {
+		return nil
 	}
-	if !proof.SuccessfulResponse() {
-		return fmt.Errorf("%w: public object %06X response is unverified", ErrImportSlotStateUnknown, tag)
+	if err != nil {
+		return fmt.Errorf("%w: read public object %06X in slot %s: %w", ErrImportSlotStateUnknown, tag, slot, err)
 	}
 	if !bytes.Equal(data, []byte{0x53, 0x00}) {
 		return fmt.Errorf("%w: public object %06X in slot %s is present", ErrImportSlotNotEmpty, tag, slot)
@@ -170,7 +159,7 @@ func (target fusionImportTarget) checkPublicObject(client *piv.Client, tag uint,
 	return nil
 }
 
-func writeImportKey(client *piv.Client, target fusionImportTarget, algorithm byte, components []importComponent, mirror []byte, tracker *operation.Tracker) error {
+func writeImportKey(client *piv.Client, target fusionSlot, algorithm byte, components []importComponent, mirror []byte, tracker *operation.Tracker) error {
 	slot := target.slot
 	for _, component := range components {
 		if err := writeImportObject(client, slot, target.generationTag, component.stage, component.value); err != nil {
@@ -186,11 +175,11 @@ func writeImportKey(client *piv.Client, target fusionImportTarget, algorithm byt
 		return safeNetMutation(slot, "import key", storeStage, true, err)
 	}
 	const metadataStage = "verify import metadata"
-	metadata, err := readImportMetadata(client, target, metadataStage, operation.Verify)
+	metadata, err := readFusionSlotMetadata(client, target, metadataStage, operation.Verify)
 	if err != nil {
 		return safeNetMutation(slot, "import key", metadataStage, true, err)
 	}
-	if metadata != (importSlotMetadata{slot: byte(slot), status: 0x05, algorithm: algorithm, state: 0xAA}) {
+	if metadata != (fusionSlotMetadata{slot: byte(slot), status: fusionSlotStatusInstalled, algorithm: algorithm, state: fusionSlotStateImported}) {
 		return safeNetMutation(slot, "import key", metadataStage, true, errors.New("SafeNet metadata does not confirm the imported key"))
 	}
 	const mirrorStage = "verify imported public key"
@@ -216,49 +205,6 @@ func writeImportObject(client *piv.Client, slot piv.Slot, tag uint, stage string
 		return errors.New("SafeNet import write response is unverified")
 	}
 	return nil
-}
-
-type importSlotMetadata struct {
-	slot, status, algorithm, state byte
-}
-
-func readImportMetadata(client *piv.Client, target fusionImportTarget, stage string, role operation.Role) (importSlotMetadata, error) {
-	read, proof := operationbridge.WithCommandEvidence(client, operation.Step{
-		Stage: stage, Role: role, Slot: byte(target.slot), Object: target.generationTag, Required: role == operation.Verify,
-	})
-	data, err := getMetadata(read, target.generationTag)
-	if err != nil {
-		return importSlotMetadata{}, fmt.Errorf("read SafeNet import metadata: %w", err)
-	}
-	if !proof.SuccessfulResponse() {
-		return importSlotMetadata{}, errors.New("SafeNet import metadata response is unverified")
-	}
-	return parseImportMetadata(data)
-}
-
-func parseImportMetadata(data []byte) (importSlotMetadata, error) {
-	metadata := importSlotMetadata{}
-	fields, err := generationMetadataFields(data)
-	if err != nil {
-		return metadata, fmt.Errorf("parse SafeNet import metadata: %w", err)
-	}
-	required := map[uint]*byte{0x83: &metadata.slot, 0x8A: &metadata.status, 0x80: &metadata.algorithm, 0x9D: &metadata.state}
-	seen := make(map[uint]bool, len(required))
-	for _, field := range fields {
-		value, needed := required[field.Tag]
-		if !needed {
-			continue
-		}
-		if seen[field.Tag] || len(field.Value) != 1 {
-			return importSlotMetadata{}, fmt.Errorf("SafeNet import metadata contains an invalid or duplicate field %02X", field.Tag)
-		}
-		seen[field.Tag] = true
-		*value = field.Value[0]
-	}
-	if len(seen) != len(required) {
-		return importSlotMetadata{}, errors.New("SafeNet import metadata is missing required fields")
-	}
-	return metadata, nil
 }
 
 var _ adapters.KeyImportAdapter = (*Adapter)(nil)

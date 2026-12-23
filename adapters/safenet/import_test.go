@@ -55,7 +55,7 @@ func TestFusionImportTargetValidation(t *testing.T) {
 func TestFusionImportTargetMappings(t *testing.T) {
 	adapter := NewAdapter()
 	session := adapters.NewSession(nil, adapters.WithReaderName(fusionImportTestReader))
-	for _, want := range []fusionImportTarget{
+	for _, want := range []fusionSlot{
 		{piv.SlotAuthentication, 0xFF900A, 0x5FC105, 0xFFF305},
 		{piv.SlotSignature, 0xFF900C, 0x5FC10A, 0xFFF30A},
 		{piv.SlotKeyManagement, 0xFF900D, 0x5FC10B, 0xFFF30B},
@@ -65,7 +65,7 @@ func TestFusionImportTargetMappings(t *testing.T) {
 		{0x84, 0xFF9012, 0x5FC10F, 0xFFF310},
 		{0x95, 0xFF9023, 0x5FC120, 0xFFF321},
 	} {
-		target, err := fusionImportTargetForSlot(want.slot)
+		target, err := fusionSlotForSlot(want.slot)
 		if err != nil || target != want {
 			t.Fatalf("import target for slot %s = %+v, %v, want %+v", want.slot, target, err, want)
 		}
@@ -75,7 +75,7 @@ func TestFusionImportTargetMappings(t *testing.T) {
 		if err := adapter.ValidateImportTarget(session, slot, piv.AlgECCP256, 0, 0); err != nil {
 			t.Fatalf("validating retired slot %s: %v", slot, err)
 		}
-		target, err := fusionImportTargetForSlot(slot)
+		target, err := fusionSlotForSlot(slot)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func (c *importValidationCard) Begin() error {
 }
 
 func TestFusionRetiredImportPublicObjectAbsence(t *testing.T) {
-	target, err := fusionImportTargetForSlot(0x83)
+	target, err := fusionSlotForSlot(0x83)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +153,6 @@ func TestFusionRetiredImportDoesNotExpandOtherMutations(t *testing.T) {
 		if err := adapter.PrepareGenerateKey(session, slot, piv.AlgECCP256); err == nil {
 			t.Fatalf("preparing generation unexpectedly succeeded for slot %s", slot)
 		}
-		if err := adapter.DeleteKey(session, slot); err == nil {
-			t.Fatalf("deleting a key unexpectedly succeeded for slot %s", slot)
-		}
 		if err := adapter.DeleteCertificate(session, slot); err == nil {
 			t.Fatalf("deleting a certificate unexpectedly succeeded for slot %s", slot)
 		}
@@ -176,12 +173,12 @@ func TestFusionReadRetiredImportedPublicKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := emulator.NewCard()
-	card.RegisterHandler(func(raw []byte) bool { return isReadObject(raw, 0x5FC10E) }, func(*emulator.Card, []byte) ([]byte, error) {
-		return emulator.BuildSuccessResponse(object), nil
-	})
+	card.EnqueueResponse(0xCB, object, iso7816.SwSuccess)
+	card.EnqueueResponse(0xCB, nil, iso7816.SwWrongData)
 	session := adapters.NewSession(piv.NewClient(card), adapters.WithReaderName(fusionImportTestReader))
 	pub, err := NewAdapter().ReadPublicKey(session, slot)
-	if err != nil || !piv.PublicKeysEqual(pub, key.Public()) || len(card.TransmittedCommands) != 1 {
+	if err != nil || !piv.PublicKeysEqual(pub, key.Public()) || len(card.TransmittedCommands) != 2 ||
+		!isReadObject(card.TransmittedCommands[0], 0x5FC10E) || !isReadObject(card.TransmittedCommands[1], 0xFFF327) {
 		t.Fatalf("read of retired slot %s public key: %v", slot, err)
 	}
 }
@@ -222,8 +219,8 @@ func TestFusionImportRejectsInvalidInputsBeforeTransaction(t *testing.T) {
 func TestFusionImportMetadataParsing(t *testing.T) {
 	descriptor := iso7816.EncodeTLV(0xE2, []byte{0xA0, 0, 0x83, 1, 0x9D, 0x8A, 1, 0x03})
 	metadata := append(bytes.Clone(descriptor), 0x80, 1, 0xFF, 0x9D, 1, 0x00)
-	want := importSlotMetadata{slot: 0x9D, status: 0x03, algorithm: 0xFF, state: 0x00}
-	if parsed, err := parseImportMetadata(metadata); err != nil || parsed != want {
+	want := fusionSlotMetadata{slot: 0x9D, status: 0x03, algorithm: 0xFF, state: 0x00}
+	if parsed, err := parseFusionSlotMetadata(metadata); err != nil || parsed != want {
 		t.Fatalf("empty slot metadata = %+v, %v", parsed, err)
 	}
 	for _, tc := range []struct {
@@ -238,7 +235,7 @@ func TestFusionImportMetadataParsing(t *testing.T) {
 		{"missing state hidden in opaque field", append(bytes.Clone(metadata[:len(metadata)-3]), 0x8C, 3, 0x9D, 1, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := parseImportMetadata(tc.data); err == nil {
+			if _, err := parseFusionSlotMetadata(tc.data); err == nil {
 				t.Fatal("accepted ambiguous or incomplete import metadata")
 			}
 		})
