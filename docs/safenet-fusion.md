@@ -253,9 +253,11 @@ The import and deletion captures contain 101 metadata replies for these
 24 objects. In every reply, field `83` matched the listed slot. Only `9D`
 has captured vendor import writes. The remaining slots use the Fusion
 simulator's mirror mappings and still require hardware qualification.
-The import checks treat a direct `6A80` from either mapped public object as
-absence only after verifying empty key metadata. A failed GET RESPONSE
-cannot establish absence. Retired-slot inspection and export read both
+After verifying empty key metadata, import accepts direct `GET DATA`
+responses of `6A82`, `6A88` or `6A80` for the selected slot's standard
+object and mirror as evidence of public-object absence. A complete
+`53 00` also establishes an empty object. A failed `GET RESPONSE` cannot
+establish absence. Retired-slot inspection and export read both
 objects. A key can be present in just one of them. Conflicting keys or an
 unreadable copy block export. Tests exercise separate objects as well as
 the simulator's shared storage.
@@ -332,6 +334,24 @@ objects, then writes empty `7F48` and `7F49` to the selected component
 object. Success requires a fresh read of the empty metadata and confirmation
 that both public objects are empty. The SDK never retries a failed mutation
 automatically.
+
+### Handling an already empty public object
+
+The [full-reset hardware checks](#reset-and-credential-hardware-checks)
+recorded nine `PUT DATA 53 00` → `6A82` responses per reset. A direct
+`GET DATA` for each of those objects also returned `6A82`. Single-slot
+cleanup applies the same check. For example, clearing the standard
+object can also empty the mirror when both share storage.
+
+| Response during Fusion cleanup | Action |
+| --- | --- |
+| Direct `GET DATA` for a mapped public object returns `6A82`, `6A88` or `6A80` | Treat that public object as absent. This says nothing about the private component. |
+| Direct `PUT DATA 53 00` returns one of those statuses | Immediately read the same object. Continue only after confirmed absence or a complete empty `53 00`. Never repeat the write automatically. |
+| `GET RESPONSE` fails, the read is unverified, or the object is still populated | Stop. The response does not establish that the object is empty. |
+| `7F48` or `7F49` clear returns `6A82`, or required `FF90xx` metadata is missing | Stop. Component clears require success and empty metadata must be read back. |
+
+The hardware observations cover full reset. The shared-storage case for
+single-slot cleanup is tested by injecting responses in the simulator.
 
 In the four vendor deletion captures for `9D`, the module cleared the
 components first and the mirror last. The SDK used the same three clear

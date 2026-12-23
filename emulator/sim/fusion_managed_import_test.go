@@ -116,6 +116,10 @@ func (c *fusionImportReplyOverride) Transmit(frame []byte) ([]byte, error) {
 	response, err := c.fusionImportRecorder.Transmit(frame)
 	if err == nil && bytes.Equal(frame, c.command) {
 		c.remaining--
+		if c.remaining == 0 && c.from == nil {
+			c.replaced = true
+			return bytes.Clone(c.to), nil
+		}
 		if c.remaining == 0 && bytes.Contains(response, c.from) {
 			c.replaced = true
 			return bytes.Replace(response, c.from, c.to, 1), nil
@@ -257,5 +261,72 @@ func TestFusionManagedImportRequiresDirectAbsenceStatus(t *testing.T) {
 				t.Fatal("unqualified absence changed persistent state")
 			}
 		})
+	}
+}
+
+func TestFusionManagedImportFileNotFoundPreflight(t *testing.T) {
+	fixture := newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
+	for _, target := range []fusionImportTarget{fusionKeyManagementImportTarget, fusionRetiredImportTargets()[1]} {
+		standard, err := piv.ObjectIDForSlot(target.slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name         string
+			tag          uint
+			stage        string
+			continuation bool
+			metadata     bool
+		}{
+			{name: "direct standard absence", tag: standard},
+			{name: "direct mirror absence", tag: target.mirror},
+			{name: "continued standard absence", tag: standard, stage: "inspect standard slot object", continuation: true},
+			{name: "continued mirror absence", tag: target.mirror, stage: "inspect mirror slot object", continuation: true},
+			{name: "missing generation metadata", tag: target.generation, stage: "inspect import metadata", metadata: true},
+		} {
+			t.Run(target.slot.String()+"/"+tc.name, func(t *testing.T) {
+				device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-file-not-found")
+				conn, _ := selectedCard(t, device)
+				recorder := &fusionImportRecorder{Conn: conn}
+				var transport piv.Card
+				var injected func() bool
+				if tc.continuation {
+					continued := &fusionContinuedAbsence{fusionImportRecorder: recorder, tag: tc.tag, status: iso7816.SwFileNotFound}
+					transport, injected = continued, func() bool { return continued.handled }
+				} else {
+					command := &iso7816.Command{Ins: 0xCB, P1: 0x3F, P2: 0xFF, Data: fusionImportSelector(tc.tag), Le: 256}
+					from := []byte{0x6A, 0x80}
+					if tc.metadata {
+						command.Cla = 0x81
+						command.Data = iso7816.EncodeTLV(0x4D, iso7816.EncodeTag(tc.tag))
+						from = nil
+					}
+					override := &fusionImportReplyOverride{fusionImportRecorder: recorder, command: command.Bytes(), from: from, to: []byte{0x6A, 0x82}, remaining: 1}
+					transport, injected = override, func() bool { return override.replaced }
+				}
+				session, _ := fusionManagedImportSession(device, transport, kit)
+				before := device.Info().Revision
+				err := safenet.NewAdapter().ImportKey(session, target.slot, fixture.algorithm, fixture.private, 0, 0)
+				if !injected() {
+					t.Fatal("expected the preflight exchange to return 6A82")
+				}
+				if tc.stage == "" {
+					if err != nil {
+						t.Fatalf("direct 6A82 on an empty public object prevented import: %v", err)
+					}
+					recorder.checkWrites(t, fusionManagedImportFrames(target, fixture))
+					return
+				}
+				var op *piv.OperationError
+				if !errors.Is(err, safenet.ErrImportSlotStateUnknown) || !iso7816.IsStatus(err, iso7816.SwFileNotFound) ||
+					!errors.As(err, &op) || op.Stage != tc.stage || op.Outcome != piv.NotSent {
+					t.Fatalf("unverified absence at %s = %v", tc.stage, err)
+				}
+				recorder.checkWrites(t, nil)
+				if device.Info().Revision != before {
+					t.Fatal("unverified absence changed persistent state")
+				}
+			})
+		}
 	}
 }

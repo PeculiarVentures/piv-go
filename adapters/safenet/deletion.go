@@ -201,6 +201,9 @@ func (a *Adapter) clearSlotForDeletion(session *adapters.Session, target fusionS
 		} else {
 			err = clear.PutData(tag, value)
 		}
+		if err != nil && i.fusion && role == operation.Prepare {
+			return verifyRejectedSafeNetClear(clear, proof, value, true, err)
+		}
 		if err == nil && i.fusion && !proof.SuccessfulResponse() {
 			return errors.New("SafeNet slot clear response is unverified")
 		}
