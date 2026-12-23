@@ -26,6 +26,13 @@ type Framing struct {
 	saturateHint bool
 }
 
+// DiscardCommand drops a pending command chain with the given instruction.
+func (f *Framing) DiscardCommand(ins byte) {
+	if f.chain != nil && f.chain.INS == ins {
+		f.chain = nil
+	}
+}
+
 // Prepare consumes one frame. A non-nil reply completes the frame without
 // dispatching a command to the application. The bool reports whether this
 // frame was appended to an existing chain.

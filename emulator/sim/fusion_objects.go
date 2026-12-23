@@ -23,6 +23,8 @@ func fusionDiscovery(p profile.Profile) []byte {
 
 func fusionWriteGeneration(p profile.Profile, state *profile.State, session *cardSession, selector, value []byte) modelResponse {
 	response := modelResponse{SW: swSecurityStatus, Selector: fmt.Sprintf("%X", selector)}
+	pending := session.fusionImport
+	session.fusionImport = nil
 	if !session.mgm {
 		return response
 	}
@@ -35,13 +37,10 @@ func fusionWriteGeneration(p profile.Profile, state *profile.State, session *car
 		after.PrivateKeyPKCS8 = nil
 	case bytes.Equal(value, []byte{0x7f, 0x49, 0}):
 		after.PublicPresent = false
-		if slot := fusionPrimarySlot(tag); slot != 0 {
-			session.fusionP256Parameters[slot-0x9a] = 0
-		}
 	default:
 		response.SW = swWrongData
-		if p.FusionCrypto && fusionLoadP256Parameter(session, tag, value) {
-			response.SW = swOK
+		if p.FusionSupportsImport(tag) {
+			return fusionWriteImportComponent(state, session, pending, tag, value, response)
 		}
 		return response
 	}
@@ -131,6 +130,9 @@ func fusionGenerationMetadata(tag uint, object profile.FusionGenerationObject) [
 	}
 	if object.PublicPresent {
 		public = 0x55
+		if object.Imported {
+			public = 0xaa
+		}
 	}
 	data := fusionAccessDescriptor(accessSize, templateSize)
 	data = append(data, 0x83, 1, reference, 0x8a, 1, status)

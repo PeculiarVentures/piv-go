@@ -145,6 +145,57 @@ macOS (`darwin/amd64`, Go 1.26.7). The checker branch was based on
 The comparison of the `9A` public key before and after `9C` deletion was
 skipped because the initial read exposed no public key in `9A`.
 
+## Vendor key import and deletion
+
+On 2026-12-23, one SafeNet eToken Fusion running IDPrime PIV with admin
+applet `v4.00` was tested on macOS arm64 using SafeNet eToken PKCS#11 10.9
+and OpenSC 0.26.1. The firmware version was unrecorded. The vendor module
+authenticated the management key and wrote each key component separately to
+`FF900D` for an empty `9D`. It then wrote the public mirror `FFF30B`.
+
+| Key | Vendor algorithm | Import result | Public mirror readback |
+| --- | --- | --- | --- |
+| P-256 | `11` | `9000` | 77 bytes |
+| P-384 | `14` | `9000` | 109 bytes |
+| RSA-2048 | `07` | `9000` | 279 bytes, `6117` before GET RESPONSE |
+| RSA-3072 | `05` | `9000` | 407 bytes, `6197` before GET RESPONSE |
+| RSA-4096 | `30` | `6A80` at the final fragment of the first component | Unmeasured |
+
+For successful imports, metadata changed from `8A=03`, `80=FF`, `9D=00`
+to `8A=05`, `80` set to the vendor algorithm, `9D=AA`. The mirror matched
+the write byte for byte, including undersized nested `7F49` lengths in both
+RSA mirrors. The operator checked the public keys against OpenSSL. The
+chained writes used short `Le=00` on intermediate frames. Empty vendor
+SELECT on channel 2 returned 105 bytes of FCI.
+
+In the four deletion captures, the module cleared `FF900D` with `7F48 00`
+then `7F49 00`, followed by `53 00` at `FFF30B`. All three writes returned
+`9000`. Both successful imports and deletions were followed by a malformed
+GENERAL AUTHENTICATE request that returned `6A80`. That status belongs to
+the authentication request. In separate post-deletion checks the operator
+reported empty metadata, `6A80` on mirror reads, and `6A86` for an
+unauthenticated EC operation that had returned `6982` before deletion.
+
+The [Fusion simulator](emulator.md#safenet-etoken-fusion) uses these
+observations for `9D`. It models the same import protocol for `9A`, `9C`,
+`9E`, and retired slots `82`–`95`. It assumes an empty destination,
+consecutive component writes, publication on the last valid component,
+discard of interrupted staging, and PIN authorization for modeled private
+operations. PIN-authorized private operations on imported keys and import
+outside `9D` remain unqualified on hardware. The RSA-4096 result applies
+to this vendor encoding and request. Generation support is established
+separately from the import captures. [Import and deletion APDU evidence](https://github.com/PeculiarVentures/piv-go/issues/69)
+
+An offline replay used the five import and four deletion captures, with
+matching initial slot and CHUID sizes and 18 authentication replies
+recomputed using simulator challenges and test credentials. All 329 status
+words and response lengths matched. All 52 PUT DATA responses and six
+target public read fragments matched byte for byte. Metadata fields `83`,
+`8A`, `80` and `9D` matched across 105 `FF90xx` reads. In total, 111 complete
+responses matched byte for byte. Other response differences included
+synthetic device data, opaque descriptors, DF39, challenges, and neighboring
+objects.
+
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go
 [tag allowlist]: ../adapters/safenet/tags.go

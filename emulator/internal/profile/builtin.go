@@ -200,10 +200,25 @@ func safeNetProfile(split bool) Profile {
 		}
 		p.addPublicViews(slot.cert, slot.mirror, fmt.Sprintf("slot%02x-cert", slot.slot), split, true, source)
 	}
-	for _, selector := range []string{"0D", "0E", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "1A", "1B", "1C", "1D", "1E", "1F", "20"} {
-		p.addPublicViews("5FC1"+selector, "FFF3"+selector, "object-"+selector, split, true, assumed(fusionDoc))
+	mirrorOnly := []string{"0D", "22", "23"}
+	if split {
+		for _, selector := range []string{"0D", "0E", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "1A", "1B", "1C", "1D", "1E", "1F", "20"} {
+			p.addPublicViews("5FC1"+selector, "FFF3"+selector, "object-"+selector, true, true, assumed(fusionDoc))
+		}
+		mirrorOnly = []string{"21", "22", "23", "27"}
+	} else {
+		first, _ := piv.ObjectIDForSlot(0x82)
+		last, _ := piv.ObjectIDForSlot(0x95)
+		for _, mirror := range FusionMirrors() {
+			if mirror.Object >= first && mirror.Object <= last {
+				p.addPublicViews(
+					fmt.Sprintf("%06X", mirror.Object), fmt.Sprintf("FFF3%02X", mirror.Selector),
+					fmt.Sprintf("object-%02X", byte(mirror.Object)), false, true, assumed(fusionDoc),
+				)
+			}
+		}
 	}
-	for _, selector := range []string{"21", "22", "23", "27"} {
+	for _, selector := range mirrorOnly {
 		absentSW, source := uint16(0x6a80), assumed(fusionDoc)
 		if !split && selector == "23" {
 			absentSW, source = 0x6a82, hardware(fusionDoc)

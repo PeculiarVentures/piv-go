@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -284,19 +283,24 @@ func validateCells(p Profile, s State, checkFixtures bool) error {
 			return errors.New("state.FusionGeneration has an invalid object")
 		}
 		if object.Algorithm == 0 {
-			if object.PrivateKeyPKCS8 != nil {
-				return errors.New("state.FusionGeneration fixture has private material")
+			if object.Imported || object.PrivateKeyPKCS8 != nil {
+				return errors.New("state.FusionGeneration has invalid fixture key state")
 			}
 			continue
 		}
 		algorithm := FusionCryptoAlgorithm(object.Algorithm)
-		if !p.FusionCrypto || algorithm == "" || FusionGenerationTag(byte(tag)+0x90) != tag ||
+		validTag := FusionGenerationTag(byte(tag)+0x90) == tag
+		if object.Imported {
+			validTag = p.FusionSupportsImport(tag)
+			algorithm = FusionImportAlgorithm(object.Algorithm)
+		}
+		if !p.FusionCrypto || algorithm == "" || !validTag ||
 			object.PrivatePresent != (len(object.PrivateKeyPKCS8) != 0) {
-			return errors.New("state.FusionGeneration has invalid generated key state")
+			return errors.New("state.FusionGeneration has invalid key state")
 		}
 		if object.PrivatePresent {
-			if _, err := cardcrypto.ParsePKCS8(algorithm, object.PrivateKeyPKCS8); err != nil {
-				return errors.New("state.FusionGeneration has an invalid generated private key")
+			if _, err := object.RestorePrivateKey(); err != nil {
+				return errors.New("state.FusionGeneration has an invalid private key")
 			}
 		}
 	}

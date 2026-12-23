@@ -36,6 +36,43 @@ func FusionGenerationTag(slot byte) uint {
 	}
 }
 
+// FusionKeyTag maps primary and retired slots to their SafeNet key objects.
+func FusionKeyTag(slot byte) uint {
+	if piv.IsRetiredSlot(piv.Slot(slot)) {
+		return 0xff9010 + uint(slot-0x82)
+	}
+	return FusionGenerationTag(slot)
+}
+
+// FusionSupportsImport checks that the embedded profile has the key and mirror
+// binding for the target. Older snapshots may alias a retired mirror to a
+// different slot's public object.
+func (p Profile) FusionSupportsImport(tag uint) bool {
+	if !p.FusionCrypto || !FusionResettableGenerationTag(tag) {
+		return false
+	}
+	if tag < 0xff9010 {
+		return true
+	}
+	object, err := piv.ObjectIDForSlot(piv.Slot(tag - 0xff9010 + 0x82))
+	if err != nil {
+		return false
+	}
+	aid := hexBytes(pivAID)
+	standard, ok := p.Binding(Address{aid, PIVData, fmt.Sprintf("%06X", object)})
+	if !ok || standard.Cell == "" {
+		return false
+	}
+	for _, mirror := range FusionMirrors() {
+		if mirror.Object == object {
+			alias, ok := p.Binding(Address{aid, PIVData, fmt.Sprintf("FFF3%02X", mirror.Selector)})
+			return ok && standard.Cell == alias.Cell && standard.WriteMGM && alias.WriteMGM
+		}
+	}
+	return false
+}
+
+// FusionCryptoAlgorithm identifies the algorithms supported by GENERATE.
 func FusionCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
 	switch algorithm {
 	case piv.AlgRSA1024:
@@ -49,6 +86,26 @@ func FusionCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
 	default:
 		return ""
 	}
+}
+
+// FusionImportAlgorithm identifies the vendor algorithms modeled for import.
+func FusionImportAlgorithm(algorithm byte) cardcrypto.Algorithm {
+	switch algorithm {
+	case piv.AlgRSA3072:
+		return cardcrypto.RSA3072
+	case piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
+		return FusionCryptoAlgorithm(algorithm)
+	default:
+		return ""
+	}
+}
+
+// RestorePrivateKey decodes the key using the snapshot rules for its origin.
+func (object FusionGenerationObject) RestorePrivateKey() (cardcrypto.Key, error) {
+	if object.Imported {
+		return cardcrypto.ParseImportedPKCS8(FusionImportAlgorithm(object.Algorithm), object.PrivateKeyPKCS8)
+	}
+	return cardcrypto.ParsePKCS8(FusionCryptoAlgorithm(object.Algorithm), object.PrivateKeyPKCS8)
 }
 
 func (p *Profile) addFusionPublicAbsences() {

@@ -31,8 +31,9 @@ type cardSession struct {
 	pin      bool
 	pinFresh bool // A successful VERIFY available to the next transmitted command.
 	mgm      bool
-	// Masks of P-256 parameter fields loaded for primary slots 9A through 9E.
-	fusionP256Parameters [5]byte
+	// The primary slot with complete P-256 generation parameters.
+	fusionP256Ready byte
+	fusionImport    *fusionImportState
 }
 
 func newCardSession(p profile.Profile) cardSession {
@@ -48,6 +49,12 @@ func newCardSession(p profile.Profile) cardSession {
 func responseStatus(sw uint16) modelResponse { return modelResponse{SW: sw} }
 
 func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh bool) (modelResponse, error) {
+	if slot := session.fusionP256Ready; slot != 0 && !fusionGenerationFollowup(p, slot, cmd) {
+		session.fusionP256Ready = 0
+	}
+	if session.fusionImport != nil && !fusionKeyWriteCommand(cmd) {
+		session.fusionImport = nil
+	}
 	if !cmd.Proprietary && cmd.INS == 0xa4 && cmd.P1 == 0x04 && cmd.P2 == 0x00 {
 		return selectApplet(p, session, challenge, cmd), nil
 	}
@@ -96,8 +103,11 @@ func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cm
 				session.pin = false
 			}
 			session.mgm = false
-			session.fusionP256Parameters = [5]byte{}
+			session.fusionP256Ready = 0
 			*challenge = nil
+		}
+		if p.FusionCrypto && app.Name == profile.Vendor && len(cmd.Data) == 0 {
+			return modelResponse{Data: fusionVendorFCI, SW: swOK}
 		}
 		return modelResponse{Data: app.FCI, SW: swOK}
 	}

@@ -75,7 +75,7 @@ encrypted and it makes no guarantee about sudden power loss.
 
 | Image | Selection and reads | Credential and object changes |
 | --- | --- | --- |
-| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, initialization, primary slot key generation, signing, certificate management and slot resets |
+| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication, initialization, primary slot key generation, component-wise key import, signing, certificate management and slot resets |
 | `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | PIN verification, PIN and PUK changes, PIN unblock, AES-128 management authentication, and writes and clears of bound public cells |
 | `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
 | `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
@@ -110,6 +110,8 @@ object identifiers in DF35. It also exposes PIV Discovery (`7E`) and the
 admin object descriptors used by `InitializeToken`. New Fusion sessions
 return `6881` for those admin reads until channel 1 selects the admin applet.
 Mirror `FFF355` reads the label and `FFF356` reads the synthetic serial.
+An empty SELECT on vendor channel 2 returns the observed 105-byte FCI shape
+with synthetic values.
 The expanded credential metadata reads the current counters from the card
 state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
 `Le=00` reports the remaining PIN attempts,
@@ -141,6 +143,30 @@ The P-256 setup follows the recorded SafeNet generation exchange, and a
 physical Fusion run verified the P-256 certificate and signing lifecycle.
 The RSA-1024, RSA-2048 and P-384 paths follow the SDK algorithm selection and
 were verified offline in the simulator. [SafeNet hardware observations](safenet-fusion.md#reset-and-credential-hardware-checks)
+
+Authenticated component-wise `PUT DATA` imports P-256, P-384, RSA-2048,
+and RSA-3072 into an empty Fusion key object. New cards model all four
+primary slots and all twenty retired slots (`82`–`95`). The component
+sequence and imported metadata were measured on hardware in `9D`. The
+other slots use the same sequence as a simulator assumption. Existing
+snapshots retain their embedded mirror mappings. Create a fresh card for
+retired slots whose aliases differ in an older snapshot.
+
+Each upload targets one slot. The simulator discards staged components on
+rejection, interruption, transaction boundaries, or disconnect. Once the
+last valid component arrives, the snapshot holds the key and its imported
+origin. Metadata reports `9D=AA` while the imported public component is
+present. Generated and synthetic presence states from older snapshots
+retain their `9D=55` behavior. PIN verification authorizes the simulator's
+ECDSA signing and RSA private operations with the reconstructed key.
+
+The public mirror is a separate write and accepts the captured vendor RSA
+template bytes as well as canonical templates. A mirror write or clear
+updates the associated standard public alias. `7F48`, `7F49` and the
+mirror `53` clear act independently. Intermediate chained `PUT DATA`
+frames accept both the SDK form and the vendor's short `Le=00`. The
+simulator rejects the observed vendor RSA-4096 component with `6A80` after
+its final fragment. [SafeNet import observations](safenet-fusion.md#vendor-key-import-and-deletion)
 
 ### YubiKey 5C NFC profiles
 
@@ -372,8 +398,8 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | CHANGE REFERENCE (`24`) | PIN and PUK | PIN and PUK | PIN and PUK |
 | RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
 | GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-1024, RSA-2048, P-256, and P-384 keys in the four primary slots | | |
-| GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response. Fusion also supports RSA and ECDSA signing with generated keys after PIN verification | | |
-| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup and clearing the private key (`7F48`) and generated public part (`7F49`) | | |
+| GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response. Fusion also supports RSA and ECDSA signing with generated and imported keys after PIN verification | | |
+| PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup, component-wise key import, and independent `7F48` private and `7F49` public clears | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
 Use `piv sim restore` to restore a virtual card's initial objects and
