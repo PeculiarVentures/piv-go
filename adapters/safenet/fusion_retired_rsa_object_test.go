@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -25,6 +26,28 @@ func testFusionRetiredRSAObjects(t *testing.T, object, other fusionRSATestObject
 			}
 			testFusionRetiredRSACopies(t, target, algorithm, object, other)
 			testFusionRetiredRSAMalformed(t, target, algorithm, object)
+			t.Run("managed certificate", func(t *testing.T) {
+				state := map[uint][]byte{target.standardTag: object.short}
+				var fail uint
+				card, _, writes := safeNetCertificateMutationCard(t, state, &fail)
+				a := NewAdapter()
+				if err := a.PutCertificate(retiredCertificateTestSession(card), slot, object.certDER); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(state[target.mirrorTag], object.canonical) || !slices.Equal(*writes, []uint{target.mirrorTag, target.standardTag}) {
+					t.Fatalf("migration of vendor RSA template: writes = %X", *writes)
+				}
+				enqueueManagementAuthenticate(card)
+				if err := a.DeleteCertificate(retiredCertificateTestSession(card), slot); err != nil {
+					t.Fatal(err)
+				}
+				if key, err := a.ReadPublicKey(retiredCertificateTestSession(card), slot); err != nil || !piv.PublicKeysEqual(key, object.public) {
+					t.Fatalf("RSA public key after certificate removal: %v", err)
+				}
+				if !slices.Equal(*writes, []uint{target.mirrorTag, target.standardTag, target.standardTag}) {
+					t.Fatalf("writes = %X", *writes)
+				}
+			})
 		})
 	}
 }

@@ -153,8 +153,8 @@ type fusionSlot struct {
 	generationTag, standardTag, mirrorTag uint
 }
 
-// fusionSlotForSlot includes the Fusion retired slots independently
-// of the object mappings used by generation and certificate mutations.
+// fusionSlotForSlot maps Fusion primary and retired slots. The primary maps
+// are also used by operations shared with other SafeNet devices.
 func fusionSlotForSlot(slot piv.Slot) (fusionSlot, error) {
 	standard, err := piv.ObjectIDForSlot(slot)
 	if err != nil {

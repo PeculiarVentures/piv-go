@@ -221,11 +221,13 @@ managed key operation. Standard mode and unmatched readers retain standard PIV
 inspection and certificate commands.
 
 SafeNet Fusion supports [managed import into empty primary and retired PIV
-key slots](docs/safenet-fusion.md#managed-key-import), inspection and
-single-slot deletion. All 24 slots have simulator coverage. Physical-card
-traces cover vendor imports in `9D` only. Hardware qualification of the
-piv-go import workflow is pending. Key generation and certificate changes
-remain limited to primary Fusion slots.
+key slots](docs/safenet-fusion.md#managed-key-import), inspection,
+[certificate installation, renewal and removal](docs/safenet-fusion.md#retired-slot-certificates)
+and single-slot deletion. All 24 slots have simulator coverage. Key generation
+remains limited to primary Fusion slots. Physical-card traces cover vendor
+imports in `9D` and certificate changes with P-256 in `9C`. Hardware
+qualification of piv-go key import and retired-slot certificate changes
+is pending.
 
 `ManagedKeyState` distinguishes saved logical
 records from physical key state; `PublicKeyError` exposes contradictory or

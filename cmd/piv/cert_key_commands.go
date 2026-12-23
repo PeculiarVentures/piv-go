@@ -37,11 +37,11 @@ func (c *cli) newCertCommand() *cobra.Command {
 	importCommand := &cobra.Command{
 		Use:   "import <slot> <path>",
 		Short: "Import a certificate into a slot",
-		Long:  "Import a certificate into a slot. Managed certificate installation is unavailable in SafeNet Fusion retired slots 82 through 95.",
+		Long:  "Import a certificate that matches the slot key. On SafeNet Fusion, retired slots 82 through 95 support certificate import.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlotForMutation(args[0])
+				slot, err := app.ParseSlotForCertificateChange(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}
@@ -65,10 +65,11 @@ func (c *cli) newCertCommand() *cobra.Command {
 	deleteCommand := &cobra.Command{
 		Use:   "delete <slot>",
 		Short: "Delete a slot certificate",
+		Long:  "Delete a slot certificate. On SafeNet Fusion, retired slots 82 through 95 support certificate deletion.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.execute(cmd, func(ctx context.Context, global app.GlobalOptions) (app.Response, error) {
-				slot, err := app.ParseSlotForMutation(args[0])
+				slot, err := app.ParseSlotForCertificateChange(args[0])
 				if err != nil {
 					return app.Response{}, err
 				}

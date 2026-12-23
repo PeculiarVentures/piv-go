@@ -186,7 +186,7 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 				t.Fatalf("clear preview = %+v", preview)
 			}
 			notes := strings.Join(preview.Plan.Notes, " ")
-			for _, expected := range []string{"Hardware qualification", "certificate installation is unavailable", "Private-key state may be unknown", "does not authenticate"} {
+			for _, expected := range []string{"Hardware qualification", "Use cert export to save an existing certificate", "Private-key state may be unknown", "does not authenticate"} {
 				if !strings.Contains(notes, expected) {
 					t.Fatalf("clear preview notes missing %q: %s", expected, notes)
 				}
@@ -278,19 +278,11 @@ func TestSafeNetRetiredSlotCLIGuards(t *testing.T) {
 			}
 		}
 	})
-	t.Run("certificate writes remain unavailable", func(t *testing.T) {
-		for _, command := range [][]string{{"cert", "import", "82", "-"}, {"cert", "delete", "82", "--yes"}} {
-			device := newFusionImportDevice(t)
-			cli, stdout, _, card := fusionImportTestCLI(t, device, "", nil)
-			assertFusionImportError(t, executeCLI(cli, append(command, "--json", "--mgm-stdin")...), stdout, 1, "usage-error", "unsupported slot")
-			assertFusionImportTransactions(t, card, 0)
-		}
-	})
 }
 
 func TestSafeNetRetiredSlotCLIHelp(t *testing.T) {
 	for _, command := range [][]string{
-		{"slot", "show"}, {"key", "public"}, {"cert", "export"}, {"cert", "import"}, {"key", "delete"}, {"setup", "reset-slot"},
+		{"slot", "show"}, {"key", "public"}, {"cert", "export"}, {"cert", "import"}, {"cert", "delete"}, {"key", "delete"}, {"setup", "reset-slot"},
 	} {
 		cli, stdout, _ := newTestCLI(t, nil, bytes.NewReader(nil))
 		if err := executeCLI(cli, append(command, "--help")...); err != nil || !strings.Contains(stdout.String(), "82 through 95") {

@@ -378,6 +378,8 @@ Credential-bearing commands accept explicit stdin or environment-variable option
 APDU traces can contain credential material and token metadata. Route traces to a controlled destination with `--trace-file`, and redact them before sharing.
 Managed SafeNet Fusion key import, key deletion and slot reset suppress raw
 APDUs within the adapter's mutation scope, including management authentication.
+Retired-slot certificate changes also suppress raw APDUs during the
+adapter's certificate checks and writes.
 Reader selection and separate planning reads can still appear in traces.
 
 ## SafeNet Fusion private-key import
@@ -431,9 +433,43 @@ If you intend to discard the slot contents, use `key delete` or
 certificate and public objects**. Check the slot again after reconnecting.
 There is no need to reset the entire token to clear one slot.
 
-Fusion supports `cert export` for existing retired-slot certificates.
-Generation, certificate installation and certificate-only removal remain
-limited to primary slots. See [Fusion slot recovery](safenet-fusion.md#single-slot-recovery).
+### Managing a certificate in a Fusion retired slot
+
+After importing a key into `82`–`95`, use the same Fusion reader and slot
+to install a matching certificate. For example, these commands install,
+export and renew a certificate in slot `82`, then preview its removal.
+
+```sh
+piv cert import 82 issued.pem --reader "$READER" --mgm-stdin
+piv cert export 82 --reader "$READER" --format der --out installed.der
+piv cert import 82 renewed.pem --reader "$READER" --mgm-stdin
+piv cert delete 82 --reader "$READER" --dry-run
+```
+
+When both addresses expose matching key templates, the adapter checks
+the token label at `5FFF12` before writing. If the label is missing or
+unrecognized, import stops before prompting for management credentials.
+See the [Fusion label checks](safenet-fusion.md#retired-slot-certificates).
+
+The renewal must contain the same public key. Reimporting the identical
+certificate on a consistent slot requires no management authentication or
+write. To remove just the certificate, confirm the slot in the preview,
+then run the following commands. The key should still be readable.
+
+```sh
+piv cert delete 82 --reader "$READER" --yes --mgm-stdin
+piv key public 82 --reader "$READER" --format pem
+```
+
+After a partial failure, reconnect and inspect `slot show`, `cert export`
+and `key public` before attempting another change. An interrupted renewal
+can leave two different certificates for the same key. If import then
+reports an unavailable public key, follow the
+[certificate recovery steps](safenet-fusion.md#interrupted-renewal-with-independent-certificate-copies)
+before using `cert delete` and reinstalling. Both `key delete` and
+`setup reset-slot` erase the private key. Generation remains limited to
+primary slots. [Retired-slot hardware qualification](safenet-fusion.md#retired-slot-certificates)
+is pending.
 
 ## Managed public-key state
 

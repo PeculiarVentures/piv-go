@@ -65,8 +65,8 @@ var objectNameMap = func() map[string]uint {
 //
 // The YubiKey attestation aliases "attestation" and "f9" resolve to the
 // vendor attestation slot (0xF9) served from the attestation certificate
-// object. Use ParseSlotForMutation or ParseSlotForKeyChange for mutations so
-// the read-only attestation slot is rejected before any APDU.
+// object. Use a mutation-specific parser to reject the read-only attestation
+// slot before any APDU.
 func ParseSlot(value string) (piv.Slot, error) {
 	return parseSlot(value, false)
 }
@@ -132,7 +132,18 @@ func validateKeyChangeSlot(slot piv.Slot) error {
 // any APDU reaches the token: overwriting it would destroy the factory
 // attestation key.
 func ParseSlotForMutation(value string) (piv.Slot, error) {
-	slot, err := ParseSlot(value)
+	return parseMutationSlot(value, false)
+}
+
+// ParseSlotForCertificateChange resolves selectors for certificate import and
+// deletion. The mutation service checks whether the selected adapter supports
+// retired slots.
+func ParseSlotForCertificateChange(value string) (piv.Slot, error) {
+	return parseMutationSlot(value, true)
+}
+
+func parseMutationSlot(value string, allowRetired bool) (piv.Slot, error) {
+	slot, err := parseSlot(value, allowRetired)
 	if err != nil {
 		return 0, err
 	}

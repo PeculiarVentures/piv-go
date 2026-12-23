@@ -217,11 +217,15 @@ func (s *MutationService) CertImport(ctx context.Context, request CertImportRequ
 	// of being dropped with the empty error response.
 	defer func() {
 		if err != nil {
+			err = redactRetiredCertificateMutationError(err, request.Slot)
 			err = WithTrace(err, target.TraceLines())
 		}
 	}()
 	defer func() { _ = target.Close() }()
 
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
 	if request.TrustInstalledCertificateKey {
 		adapter, ok := target.Runtime.Adapter.(*yubikey.Adapter)
 		if !ok {
@@ -314,11 +318,15 @@ func (s *MutationService) CertDelete(ctx context.Context, request DeleteRequest)
 	// of being dropped with the empty error response.
 	defer func() {
 		if err != nil {
+			err = redactRetiredCertificateMutationError(err, request.Slot)
 			err = WithTrace(err, target.TraceLines())
 		}
 	}()
 	defer func() { _ = target.Close() }()
 
+	if err := requireFusionForRetiredSlot(target.Runtime, request.Slot); err != nil {
+		return Response{}, err
+	}
 	var needed bool
 	if err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 		var err error
