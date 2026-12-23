@@ -127,6 +127,69 @@ counters stayed at 16/16 for the management key and 5/5 for the PIN. This run
 qualifies the tested P-256 certificate workflow. Private-key import and
 storage limits remain separate qualification work.
 
+## Retired-slot certificates
+
+For readers identified as SafeNet Fusion or eToken Fusion, the SafeNet
+adapter supports managed certificate changes in slots `82`–`95`. Set
+`adapters.WithReaderName` on SDK sessions. Use `PutCertificate` for
+installation and renewal, `ReadCertificate` for export and
+`DeleteCertificate` for certificate-only removal. `CertificateChangeNeeded`
+previews a change. `ApplyCertificateChange` repeats the checks inside the
+write transaction and reports whether the certificate changed.
+[CLI examples](CLI.md#managing-a-certificate-in-a-fusion-retired-slot)
+
+The adapter checks both [mapped objects](#managed-key-import) before
+management authentication. A matching template can be the only public
+key in either view. When two copies contain just the same certificate,
+the existing Fusion label check permits comparison with its public key.
+Matching bytes alone cannot establish that two addresses share storage.
+Key matching establishes the stored association. A private-key operation
+is needed to prove possession.
+
+Certificate changes write only the selected standard object and mirror.
+With independent objects the mirror can retain the template while the
+standard object holds the certificate. When both addresses share a
+certificate, removal writes a recovered key template through the mirror
+and checks both views. It never clears `7F48` or `7F49` in the generation
+container. After an interrupted change, reconnect and inspect both the
+certificate and the public key before deciding whether to retry.
+
+### Qualification scope
+
+| Environment | Slot and algorithm | Observed storage behavior |
+| --- | --- | --- |
+| Physical Fusion, 2026-12-08, applet version unrecorded | `9C`, P-256 | Both addresses returned the same certificate, renewal and recovered key. [Hardware results](#certificate-lifecycle-on-the-tested-device) |
+| Physical Fusion, 2026-12-14, applet version unrecorded | `9C`, P-256 | In each completed workflow, installation used a chained write to `5FC10A`. Certificate removal wrote `FFF30A`. All write frames returned `9000`. |
+| Physical Fusion, 2026-12-23, admin `v4.00` | `9D`, P-256, P-384, RSA-2048 and RSA-3072 | Vendor import exposed public templates through `FFF30B`. These captures do not establish alias behavior for retired certificates. |
+| `fusion-public@1`, simulated admin `v4.00` | Every slot `82`–`95` with P-256, P-384, RSA-2048 and RSA-3072 | Each pair shares one cell. Changes through either address appear in both views after reopening. |
+
+The [simulator matrix](../emulator/sim/fusion_retired_certificate_test.go)
+covered 80 slot and algorithm combinations. After each change the test
+reopened the card, checked both views and verified a signature with the
+original key. It also checked the adjacent retired slots. The two special
+mirror mappings are `82` → `FFF30E` and `83` → `FFF327`.
+
+A separate offline check reused only the four public templates read
+from `FFF30B` in the vendor captures. It paired each with newly issued
+test certificates at all 20 retired addresses. Installation, identical
+reimport, renewal, removal and reinstallation succeeded in 320 cases
+across four layouts (standard only, mirror only, two independent copies
+and shared storage). These checks compared public keys and DER bytes.
+They did not exercise the physical private keys.
+
+In a separate fault-injection check on slot `83`, a test transport
+dropped one reply per run during a write or subsequent verification.
+Across 68 interruptions, the adapter returned `Unknown`, sent no further
+commands and left at least one readable copy of the public key. A failed
+`GET RESPONSE` cannot prove absence, even if it returns `6A82`.
+
+**Physical qualification of all 20 retired slots is pending.** On a
+disposable Fusion, record the admin version, slot and algorithm. Compare
+both addresses and neighboring slots after installation, renewal and
+certificate removal. Reconnect after each change, compare exported DER
+when present and verify a fresh private-key operation against the original
+public key. Record only selectors, status words and comparison results.
+
 ## RSA public templates written by the vendor module
 
 For slot `9D`, SafeNet's PKCS#11 module wrote RSA-2048 and RSA-3072
@@ -144,10 +207,10 @@ session. The adapter decodes a
 copy with the corrected nested length using the standard parser and retains
 the original bytes for comparisons. It reports a stored public key and an
 absent certificate for this layout. Generic `piv` key reads use strict BER
-and reject the short template. On primary slots, a template moved to the
+and reject the short template. A template moved to the
 mirror during certificate installation uses canonical BER lengths. RSA-3072
 is available for certificate matching and key recovery during certificate
-removal on those slots.
+removal on primary and retired Fusion slots.
 
 The only physical captures of this layout are from the `9D` mirror.
 An offline check replayed the captured public response fragments for both
@@ -443,10 +506,9 @@ components first and the mirror last. The SDK used the same three clear
 commands in the simulator, in a different order, and also cleared the
 populated standard object. The order and extra write need hardware testing.
 
-Generation and certificate changes remain limited to primary slots.
-[Retired-slot certificate changes](https://github.com/PeculiarVentures/piv-go/issues/74)
-are tracked separately. A [full reset](#simulator-reset-behavior) erases
-other slots as well.
+Generation remains limited to primary slots. To retain the private key,
+use [certificate-only removal](#retired-slot-certificates). A
+[full reset](#simulator-reset-behavior) erases other slots as well.
 
 [CHUID reader]: ../adapters/safenet/adapter.go
 [public-object reader]: ../adapters/safenet/public_objects.go

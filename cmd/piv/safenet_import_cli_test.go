@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,7 +95,7 @@ func TestSafeNetKeyImportCLIDryRun(t *testing.T) {
 	}
 	plan := strings.ToLower(stdout.String())
 	if !strings.Contains(plan, "empty safenet fusion slot 82") || !strings.Contains(plan, "aes-128") || !strings.Contains(plan, "a live import checks") || strings.Contains(plan, "replace") ||
-		!strings.Contains(plan, "default pin and touch policies") || !strings.Contains(plan, "hardware qualification for this slot is pending") || !strings.Contains(plan, "certificate installation is unavailable") {
+		!strings.Contains(plan, "default pin and touch policies") || !strings.Contains(plan, "hardware qualification for this slot is pending") || !strings.Contains(plan, "use cert export to save an existing certificate") {
 		t.Fatalf("unexpected dry-run plan %s", stdout)
 	}
 	assertFusionImportTransactions(t, card, 1)
@@ -318,9 +319,10 @@ func fusionImportTestCLI(t *testing.T, device *sim.Device, reader string, input 
 
 type fusionImportTestCard struct {
 	*sim.Conn
-	begun, ended    int
-	outside         bool
-	secretFragments [][]byte
+	begun, ended         int
+	outside              bool
+	secretFragments      [][]byte
+	transportErrorDetail string
 }
 
 func (c *fusionImportTestCard) Begin() error { return c.BeginContext(context.Background()) }
@@ -356,6 +358,9 @@ func (c *fusionImportTestCard) Transmit(command []byte) ([]byte, error) {
 		if len(command) >= 27 && bytes.Equal(command[5:9], []byte{0x5c, 0x03, 0xff, 0x90}) && bytes.Equal(command[10:12], []byte{0x7f, 0x48}) {
 			c.secretFragments = append(c.secretFragments, bytes.Clone(command[len(command)-17:len(command)-1]))
 		}
+	}
+	if err != nil && c.transportErrorDetail != "" {
+		err = fmt.Errorf("%s: %w", c.transportErrorDetail, err)
 	}
 	return response, err
 }

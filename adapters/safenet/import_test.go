@@ -145,7 +145,7 @@ func TestFusionRetiredImportPublicObjectAbsence(t *testing.T) {
 	}
 }
 
-func TestFusionRetiredImportDoesNotExpandOtherMutations(t *testing.T) {
+func TestFusionRetiredImportDoesNotExpandGeneration(t *testing.T) {
 	card := new(importValidationCard)
 	session := adapters.NewSession(piv.NewClient(card), adapters.WithReaderName(fusionImportTestReader))
 	adapter := NewAdapter()
@@ -153,12 +153,9 @@ func TestFusionRetiredImportDoesNotExpandOtherMutations(t *testing.T) {
 		if err := adapter.PrepareGenerateKey(session, slot, piv.AlgECCP256); err == nil {
 			t.Fatalf("preparing generation unexpectedly succeeded for slot %s", slot)
 		}
-		if err := adapter.DeleteCertificate(session, slot); err == nil {
-			t.Fatalf("deleting a certificate unexpectedly succeeded for slot %s", slot)
-		}
 	}
 	if card.begins != 0 {
-		t.Fatalf("other mutations attempted %d transactions", card.begins)
+		t.Fatalf("generation attempted %d transactions", card.begins)
 	}
 }
 

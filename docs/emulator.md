@@ -154,6 +154,13 @@ other slots use the same sequence as a simulator assumption. Existing
 snapshots retain their embedded mirror mappings. Create a fresh card for
 retired slots whose aliases differ in an older snapshot.
 
+On a fresh Fusion image, a retired slot's standard certificate object and
+mirror share storage. Installing or renewing a certificate changes both
+views. Certificate-only removal replaces the shared certificate with a
+recovered public-key template. The key remains usable after reopening.
+See [retired-slot certificate checks](safenet-fusion.md#retired-slot-certificates)
+for coverage of independent objects and the limits of the hardware evidence.
+
 Each upload targets one slot. The simulator discards staged components on
 rejection, interruption, transaction boundaries, or disconnect. Once the
 last valid component arrives, the snapshot holds the key and its imported

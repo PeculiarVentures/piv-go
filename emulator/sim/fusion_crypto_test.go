@@ -256,13 +256,18 @@ func checkFusionSignature(client *piv.Client, algorithm byte, slot piv.Slot, key
 
 func fusionTestCertificate(t *testing.T, public crypto.PublicKey) []byte {
 	t.Helper()
+	return fusionTestCertificateWithSerial(t, public, 1)
+}
+
+func fusionTestCertificateWithSerial(t *testing.T, public crypto.PublicKey, serial int64) []byte {
+	t.Helper()
 	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Fusion simulator fixture"},
+		SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "Fusion simulator fixture"},
 		NotBefore: start, NotAfter: start.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature,
 	}
 	issuer := &x509.Certificate{Subject: pkix.Name{CommonName: "Synthetic issuer"}}

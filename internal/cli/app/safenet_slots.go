@@ -59,9 +59,28 @@ func fusionSlotWorkflowNotes(slot piv.Slot) []string {
 		notes = append(notes, "Vendor hardware evidence covers slot 9D. Hardware qualification for this slot is pending.")
 	}
 	if piv.IsRetiredSlot(slot) {
-		notes = append(notes, "Use cert export to save an existing certificate. Managed certificate installation is unavailable in retired slots.")
+		notes = append(notes, "Use cert export to save an existing certificate.")
 	}
 	return notes
+}
+
+// redactRetiredCertificateMutationError avoids rendering underlying card or
+// transport error details along with the retired-slot certificate outcome.
+func redactRetiredCertificateMutationError(err error, slot piv.Slot) error {
+	if !piv.IsRetiredSlot(slot) {
+		return err
+	}
+	var partial *adapters.SlotMutationError
+	if !errors.As(err, &partial) {
+		return err
+	}
+	message := fmt.Sprintf("SafeNet %s in slot %s failed at %s. Public storage may have changed.", partial.Operation, SlotHex(slot), partial.Stage)
+	var end *piv.TransactionEndError
+	if errors.As(err, &end) {
+		message += " Card transaction cleanup also failed."
+	}
+	hint := fmt.Sprintf("check with piv cert export %s using the same --reader and --adapter options before retrying", SlotHex(slot))
+	return newCLIError("partial-failure", message, hint, 7, err)
 }
 
 func fusionSlotClearNotes(slot piv.Slot, dryRun bool, plan *adapters.KeyDeletionPlan) []string {

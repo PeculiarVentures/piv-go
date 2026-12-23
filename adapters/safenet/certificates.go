@@ -149,6 +149,9 @@ func (a *Adapter) inspectSlot(session *adapters.Session, slot piv.Slot, mutation
 	}
 	inspection.standardData, inspection.standard, inspection.standardReadErr = read(inspection.standardTag, "inspect standard slot object")
 	inspection.standard.Slot = slot
+	if strictRetiredRead && mutationProof && inspection.standard.PublicKeyError != nil {
+		return inspection, nil
+	}
 	if inspection.mirrorTag == 0 {
 		// Slots without a SafeNet mirror still have a standard PIV view.
 		return inspection, nil
@@ -206,6 +209,9 @@ func (a *Adapter) DeleteCertificate(session *adapters.Session, slot piv.Slot) er
 // CertificateChangeNeeded inspects both physical objects without authenticating
 // or writing.
 func (a *Adapter) CertificateChangeNeeded(session *adapters.Session, slot piv.Slot, certData []byte) (bool, error) {
+	if a.SupportsRetiredSlots(session) && piv.IsRetiredSlot(slot) {
+		session = mutationSession(session, operation.NewSensitive("preview-certificate-change"))
+	}
 	return a.changeCertificate(session, slot, certData, nil)
 }
 
@@ -216,13 +222,22 @@ func (a *Adapter) ApplyCertificateChange(session *adapters.Session, slot piv.Slo
 	if certData == nil {
 		id = piv.OperationDeleteCertificate
 	}
-	tracker := operation.New(id)
+	newTracker := operation.New
+	if a.SupportsRetiredSlots(session) && piv.IsRetiredSlot(slot) {
+		newTracker = operation.NewSensitive
+	}
+	tracker := newTracker(id)
 	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
 	return a.changeCertificate(mutationSession(session, tracker), slot, certData, tracker)
 }
 
 func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, certData []byte, tracker *operation.Tracker) (bool, error) {
-	if _, err := mirrorObjectTag(slot); err != nil {
+	retired := piv.IsRetiredSlot(slot)
+	if retired {
+		if !a.SupportsRetiredSlots(session) {
+			return false, fmt.Errorf("SafeNet retired slot %s requires a Fusion reader: %w", slot, piv.ErrUnsupportedSlot)
+		}
+	} else if _, err := mirrorObjectTag(slot); err != nil {
 		return false, err
 	}
 	var certKey crypto.PublicKey
@@ -243,6 +258,10 @@ func (a *Adapter) changeCertificate(session *adapters.Session, slot piv.Slot, ce
 		}
 		inspection, err := a.inspectSlot(scoped, slot, true)
 		if err != nil {
+			return err
+		}
+		if retired {
+			changed, err = a.changeRetiredCertificate(scoped, inspection, certData, certKey, tracker)
 			return err
 		}
 		shared, err := inspection.hasSharedCertificate(scoped.Client)
@@ -576,8 +595,7 @@ func (s slotInspection) certificateDeletionObjects(slot piv.Slot) (standardObjec
 }
 
 func (s slotInspection) certificatePublicKeyAlgorithm(key crypto.PublicKey) (byte, error) {
-	// Certificate changes require a mapped primary slot mirror. Permit
-	// RSA-3072 for these Fusion changes independently of key generation.
+	// Permit RSA-3072 for Fusion certificate changes independently of key generation.
 	if rsaKey, ok := key.(*rsa.PublicKey); s.fusion && ok && rsaKey != nil && rsaKey.N != nil && rsaKey.N.BitLen() == 3072 {
 		return piv.PublicKeyAlgorithm(key)
 	}
@@ -608,7 +626,12 @@ func hasIndependentTemplate(d adapters.SlotDescription) bool {
 // mirrorTemplateFromObject moves a previously validated template to the
 // SafeNet mirror while dropping certificate fields and keeping its key bytes.
 func (s slotInspection) mirrorTemplateFromObject(tag uint, data []byte) ([]byte, error) {
-	outer, _, err := iso7816.ParseTLV(publicObjectForParsing(s.fusion, tag, data))
+	if s.fusion && piv.IsRetiredSlot(s.standard.Slot) {
+		data = normalizeFusionRSAObject(data)
+	} else {
+		data = publicObjectForParsing(s.fusion, tag, data)
+	}
+	outer, _, err := iso7816.ParseTLV(data)
 	if err != nil {
 		return nil, err
 	}
