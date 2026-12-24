@@ -373,6 +373,33 @@ responses matched byte for byte. Other response differences included
 synthetic device data, opaque descriptors, DF39, challenges, and neighboring
 objects.
 
+## RSA private-operation transport
+
+On a Fusion with admin applet `v4.00` over T=1 on macOS arm64, an extended
+`GENERAL AUTHENTICATE` command with `Lc=394` for an imported RSA-3072 key
+in slot `83` received no response. The card responded after reinsertion.
+With a 216-byte `CLA=10` fragment followed by a 178-byte `CLA=00` fragment,
+the SDK checker obtained and verified two signatures. OpenSSL verified
+a signature in a separate standalone probe. The observation covers that
+card, reader and host combination.
+
+When the SafeNet adapter is bound to a Fusion reader, `adapters.NewRuntime`
+configures `runtime.Session.Client` to send oversized RSA `Sign` and
+`Authenticate` requests as short chained APDUs. The same option is
+available to direct PIV callers through `Client.WithRSACommandChaining`.
+Existing clients can continue using their default framing.
+
+## P-384 key generation
+
+The tested Fusion returned `6A80` to P-384 generation in slot `9A` when
+the curve parameters were omitted. After the parameters were written,
+P-384 generation succeeded in `9A`, `9D` and `9E`.
+
+For sessions identified as Fusion, the SafeNet adapter writes parameters
+`81`, `82`, `83`, `84`, `85` and `87` to the slot's `FF90xx` object
+before clearing the old public objects and sending `GENERATE`. SDK sessions
+can pass the reader name with `adapters.WithReaderName`.
+
 ## Managed key import
 
 The SafeNet adapter and `piv key import` accept any of the 24 PIV key slots

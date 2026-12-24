@@ -2,6 +2,7 @@ package safenet
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 
@@ -36,29 +37,19 @@ func (a *Adapter) SupportsRetiredSlots(session *adapters.Session) bool {
 	return session != nil && isFusionReader(session.ReaderName)
 }
 
+// RequiresRSACommandChaining reports whether RSA private operations must avoid
+// extended APDUs. A tested Fusion stopped responding after an extended RSA-3072
+// GENERAL AUTHENTICATE and signed the same key with two chained commands.
+func (a *Adapter) RequiresRSACommandChaining(session *adapters.Session) bool {
+	return session != nil && isFusionReader(session.ReaderName)
+}
+
 // FusionSlotStatus reads the vendor slot metadata without management
 // authentication. An absent slot has verified empty metadata. A present slot
 // has an occupied vendor key container, which may lack a usable private key.
 func (a *Adapter) FusionSlotStatus(session *adapters.Session, slot piv.Slot) (adapters.SlotState, error) {
-	if !a.SupportsRetiredSlots(session) {
-		return adapters.SlotStateUnknown, errors.New("safenet: a Fusion reader is required to read vendor slot status")
-	}
-	target, err := fusionSlotForSlot(slot)
-	if err != nil {
-		return adapters.SlotStateUnknown, err
-	}
 	state := adapters.SlotStateUnknown
-	err = session.WithTransaction(func(scoped *adapters.Session) error {
-		if err := selectAdminApplet(scoped.Client); err != nil {
-			return err
-		}
-		if err := checkFusionAdminVersion(scoped.Client); err != nil {
-			return err
-		}
-		metadata, err := readFusionSlotMetadata(scoped.Client, target, "read Fusion slot status", operation.Read)
-		if err != nil {
-			return err
-		}
+	err := a.withFusionSlotMetadata(context.Background(), session, slot, func(_ *piv.Client, target fusionSlot, metadata fusionSlotMetadata) error {
 		switch {
 		case metadata == target.emptyMetadata():
 			state = adapters.SlotStateAbsent
@@ -73,6 +64,70 @@ func (a *Adapter) FusionSlotStatus(session *adapters.Session, slot piv.Slot) (ad
 		return adapters.SlotStateUnknown, err
 	}
 	return state, nil
+}
+
+// FusionGeneratedSlotPublicObjectsAbsent reports whether Fusion metadata
+// describes a generated key of the requested algorithm and both the standard
+// and mirror public objects are empty or absent. The inspection reads only
+// and requires no management authentication. Metadata cannot establish when
+// the key was generated or whether it belongs to a specific request.
+func (a *Adapter) FusionGeneratedSlotPublicObjectsAbsent(ctx context.Context, session *adapters.Session, slot piv.Slot, algorithm byte) (bool, error) {
+	matched := false
+	err := a.withFusionSlotMetadata(ctx, session, slot, func(client *piv.Client, target fusionSlot, metadata fusionSlotMetadata) error {
+		generated := fusionSlotMetadata{
+			slot: byte(slot), status: fusionSlotStatusInstalled, algorithm: algorithm, state: fusionSlotStateGenerated,
+		}
+		if metadata != generated || !metadata.installed() {
+			return nil
+		}
+		for _, tag := range []uint{target.standardTag, target.mirrorTag} {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			empty, err := verifySafeNetObjectCleared(client, tag, []byte{0x53, 0x00}, true)
+			if err != nil {
+				return fmt.Errorf("read Fusion public object %06X: %w", tag, err)
+			}
+			if !empty {
+				return nil
+			}
+		}
+		matched = true
+		return nil
+	})
+	return matched && err == nil, err
+}
+
+func (a *Adapter) withFusionSlotMetadata(ctx context.Context, session *adapters.Session, slot piv.Slot, inspect func(*piv.Client, fusionSlot, fusionSlotMetadata) error) error {
+	if !a.SupportsRetiredSlots(session) {
+		return errors.New("safenet: a Fusion reader is required to read vendor slot status")
+	}
+	target, err := fusionSlotForSlot(slot)
+	if err != nil {
+		return err
+	}
+	return session.WithTransactionContext(ctx, func(scoped *adapters.Session) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := selectAdminApplet(scoped.Client); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkFusionAdminVersion(scoped.Client); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		metadata, err := readFusionSlotMetadata(scoped.Client, target, "read Fusion slot status", operation.Read)
+		if err != nil {
+			return err
+		}
+		return inspect(scoped.Client, target, metadata)
+	})
 }
 
 func checkFusionAdminVersion(client *piv.Client) error {

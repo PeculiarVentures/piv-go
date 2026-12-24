@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/elliptic"
+	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -126,6 +129,88 @@ func TestKeyChallengeReadsPublicKeyBeforeVerify(t *testing.T) {
 		t.Fatalf("KeyChallenge() error = %v", err)
 	}
 	assertCommandOrder(t, card.TransmittedCommands, 0xCB, 0x20)
+}
+
+func TestFusionRSAPrivateOperationTransaction(t *testing.T) {
+	const slot = piv.SlotSignature
+	for _, tc := range []struct {
+		name       string
+		reader     string
+		challenge  bool
+		pin        bool
+		wantScoped bool
+		wantCLA    []byte
+	}{
+		{name: "Fusion sign with PIN", reader: "SafeNet Fusion Test", pin: true, wantScoped: true, wantCLA: []byte{0x10, 0}},
+		{name: "Fusion challenge with PIN", reader: "SafeNet Fusion Test", challenge: true, pin: true, wantScoped: true, wantCLA: []byte{0x10, 0}},
+		{name: "Fusion challenge without PIN", reader: "SafeNet Fusion Test", challenge: true, wantScoped: true, wantCLA: []byte{0x10, 0}},
+		{name: "standard RSA uses normal transport", reader: "Standard Token", pin: true, wantCLA: []byte{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := &certificateTransactionCard{Card: emulator.NewCard(), directAPDUs: true}
+			stubSelect(card.Card)
+			modulus := iso7816.EncodeTLV(0x81, bytes.Repeat([]byte{0xA7}, 384))
+			exponent := iso7816.EncodeTLV(0x82, []byte{0x01, 0x00, 0x01})
+			publicKey := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, append(modulus, exponent...)))
+			stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: publicKey})
+			var verifyTransaction, authenticateTransaction, pinReads, verifications int
+			card.RegisterINSHandler(0x20, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				verifications++
+				verifyTransaction = card.begins
+				if card.InTransaction != tc.wantScoped || pinReads != 1 {
+					t.Errorf("VERIFY transaction active = %t, PIN input reads = %d", card.InTransaction, pinReads)
+				}
+				return emulator.BuildSuccessResponse(nil), nil
+			})
+			var frames []byte
+			card.RegisterINSHandler(0x87, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+				if len(frames) == 0 {
+					authenticateTransaction = card.begins
+				}
+				if card.InTransaction != tc.wantScoped || card.begins != authenticateTransaction || tc.pin && verifyTransaction != authenticateTransaction {
+					t.Errorf("authenticate frame left expected transaction %d; current=%d active=%t verify=%d", authenticateTransaction, card.begins, card.InTransaction, verifyTransaction)
+				}
+				frames = append(frames, raw[0])
+				if raw[0] == 0x10 {
+					return emulator.BuildSuccessResponse(nil), nil
+				}
+				return emulator.BuildSuccessResponse(iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x82, []byte{0x42}))), nil
+			})
+			targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{tc.reader: func() piv.Card { return card }}}, nil, nil, io.Discard)
+			input := mutationInput(func() string {
+				pinReads++
+				if card.InTransaction {
+					t.Error("PIN resolved inside card transaction")
+				}
+				return "123456\n"
+			})
+			service := NewMutationService(targets, nil, input, io.Discard)
+			options := GlobalOptions{Reader: tc.reader, NonInteractive: true}
+			pin := SecretRequest{Label: "PIN", ReadFromStdin: true}
+			var err error
+			if tc.challenge {
+				_, err = service.KeyChallenge(t.Context(), ChallengeRequest{
+					Global: options, Slot: slot, ChallengeHex: hex.EncodeToString(make([]byte, 384)),
+					Encoding: "base64", UsePIN: tc.pin, PIN: pin,
+				})
+			} else {
+				_, err = service.KeySign(t.Context(), SignRequest{
+					Global: options, Slot: slot, InputPath: writeSigningPayload(t), Hash: "sha256",
+					Encoding: "base64", UsePIN: tc.pin, PIN: pin,
+				})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPINReads := 0
+			if tc.pin {
+				wantPINReads = 1
+			}
+			if !slices.Equal(frames, tc.wantCLA) || pinReads != wantPINReads || verifications != wantPINReads || card.InTransaction || card.begins != card.ends {
+				t.Fatalf("auth frames %X, PIN reads %d, VERIFY calls %d, Begin/End %d/%d", frames, pinReads, verifications, card.begins, card.ends)
+			}
+		})
+	}
 }
 
 func newSigningTestCard(t *testing.T, withMetadata bool, pinPolicy byte) *emulator.Card {

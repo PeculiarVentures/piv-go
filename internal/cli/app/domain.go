@@ -88,6 +88,32 @@ func (target *ResolvedTarget) withTransaction(ctx context.Context, operation fun
 	})
 }
 
+// runSlotPrivateOperation keeps optional PIN verification and all RSA APDU
+// fragments together on Fusion. Any PIN input must be resolved before entry.
+func (target *ResolvedTarget) runSlotPrivateOperation(ctx context.Context, algorithm byte, pin string, operation func(*piv.Client) ([]byte, error)) ([]byte, error) {
+	run := func(client *piv.Client) ([]byte, error) {
+		if pin != "" {
+			if err := client.VerifyPIN(pin); err != nil {
+				return nil, err
+			}
+		}
+		return operation(client)
+	}
+	switch algorithm {
+	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096:
+		if fusionAdapter(target.Runtime) != nil {
+			var result []byte
+			err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
+				var err error
+				result, err = run(runtime.Session.Client)
+				return err
+			})
+			return result, err
+		}
+	}
+	return run(target.Session.Client)
+}
+
 // withMutationTransaction records whether the changing callback confirmed its
 // writes. A successful read, SELECT or idempotent callback confirms no write.
 func (target *ResolvedTarget) withMutationTransaction(ctx context.Context, action string, slot piv.Slot, operation func(*adapters.Runtime) (bool, error)) (bool, error) {

@@ -449,12 +449,23 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
+	var fusionSerial []byte
 	changed, err := target.withMutationTransaction(ctx, "key generation", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
+		if adapter := fusionAdapter(runtime); adapter != nil {
+			serial, err := readFusionGenerationSerial(adapter, runtime.Session)
+			if err != nil {
+				return false, fmt.Errorf("read SafeNet Fusion serial before key generation: %w", err)
+			}
+			fusionSerial = serial
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+		}
 		_, err := generateKeyPairWithPolicies(runtime, request.Slot, request.Algorithm, request.PinPolicy, request.TouchPolicy)
 		return err == nil, err
 	})
 	if err != nil && !changed {
-		return Response{}, err
+		return Response{}, s.checkIncompleteFusionGeneration(ctx, target, request, fusionSerial, err)
 	}
 	response = Response{Command: "key-generate", Target: target.Summary, Result: MutationResult{Action: "key-generate", Changed: changed, Algorithm: request.AlgorithmName}}
 	response.traceLines = target.TraceLines()
@@ -912,16 +923,16 @@ func (s *MutationService) KeySign(ctx context.Context, request SignRequest) (res
 	if err != nil {
 		return Response{}, err
 	}
+	var pin string
 	if shouldPromptPINForSign(policy, request.UsePIN) {
-		pin, resolveErr := resolver.ResolveString(request.PIN)
-		if resolveErr != nil {
-			return Response{}, resolveErr
-		}
-		if err := target.Session.Client.VerifyPIN(pin); err != nil {
+		pin, err = resolver.ResolveString(request.PIN)
+		if err != nil {
 			return Response{}, err
 		}
 	}
-	signature, err := target.Session.Client.Sign(algorithm, request.Slot, payload, hashMode)
+	signature, err := target.runSlotPrivateOperation(ctx, algorithm, pin, func(client *piv.Client) ([]byte, error) {
+		return client.Sign(algorithm, request.Slot, payload, hashMode)
+	})
 	if err != nil {
 		return Response{}, err
 	}
@@ -1005,21 +1016,16 @@ func (s *MutationService) KeyChallenge(ctx context.Context, request ChallengeReq
 		}
 		return s.binaryArtifactResponse(target, "key-challenge", "kem-secret", request.Encoding, request.Out, secret, request.Global.JSON)
 	}
+	var pin string
 	if request.UsePIN {
-		pin, resolveErr := resolver.ResolveString(request.PIN)
-		if resolveErr != nil {
-			return Response{}, resolveErr
-		}
-		if err := target.Session.Client.VerifyPIN(pin); err != nil {
-			return Response{}, err
-		}
-		responseData, err := target.Session.Client.Authenticate(algorithm, request.Slot, challenge)
+		pin, err = resolver.ResolveString(request.PIN)
 		if err != nil {
 			return Response{}, err
 		}
-		return s.binaryArtifactResponse(target, "key-challenge", "challenge-response", request.Encoding, request.Out, responseData, request.Global.JSON)
 	}
-	responseData, err := target.Session.Client.Authenticate(algorithm, request.Slot, challenge)
+	responseData, err := target.runSlotPrivateOperation(ctx, algorithm, pin, func(client *piv.Client) ([]byte, error) {
+		return client.Authenticate(algorithm, request.Slot, challenge)
+	})
 	if err != nil {
 		return Response{}, err
 	}

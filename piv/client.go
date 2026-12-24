@@ -18,6 +18,7 @@ type Client struct {
 	transaction      *transactionScope
 	operationTracker *operation.Tracker
 	operationCommand *operation.Command
+	rsaChaining      bool
 }
 
 // NewClient creates a new PIV Client using the provided card transport.
@@ -33,6 +34,28 @@ func NewClientWithCoordinator(card Card, coordinator *ConnectionCoordinator) *Cl
 		coordinator = new(ConnectionCoordinator)
 	}
 	return &Client{card: card, coordinator: coordinator}
+}
+
+// WithRSACommandChaining returns a client for the same connection that splits
+// oversized RSA GENERAL AUTHENTICATE commands into short APDUs. This includes
+// RSA-3072 and RSA-4096, which use extended-length APDUs by default.
+func (c *Client) WithRSACommandChaining() *Client {
+	if c == nil || c.rsaChaining {
+		return c
+	}
+	chained := *c
+	chained.rsaChaining = true
+	return &chained
+}
+
+// chainsRSAAuthenticate reports whether to fragment oversized authentication
+// commands. RSA-1024 and RSA-2048 also chain on legacy cards.
+func (c *Client) chainsRSAAuthenticate(alg byte) bool {
+	if alg == AlgRSA1024 || alg == AlgRSA2048 {
+		return true
+	}
+	_, rsa := rsaModulusLength(alg)
+	return rsa && c.rsaChaining
 }
 
 // Select sends the SELECT command to activate the PIV application on the card.
@@ -110,7 +133,8 @@ const (
 // message without padding, X25519 cannot sign and
 // rejects with "x25519 cannot sign: use ECDH"; ML-KEM has no sign flow and
 // gap-rejects without sending an APDU.
-// RSA-1024/2048 can use several command fragments. With a shared connection,
+// RSA-1024/2048 can use several command fragments, as can larger RSA keys
+// on a client from WithRSACommandChaining. With a shared connection,
 // use the scoped client from WithTransaction to keep the fragments together.
 func (c *Client) Sign(alg byte, slot Slot, data []byte, hashMode RSASignHashMode) ([]byte, error) {
 	if alg == AlgX25519 {
@@ -132,11 +156,7 @@ func (c *Client) Sign(alg byte, slot Slot, data []byte, hashMode RSASignHashMode
 		resp *iso7816.Response
 		err  error
 	)
-	if alg == AlgRSA1024 || alg == AlgRSA2048 {
-		// RSA-1024/2048 also run on legacy firmware without
-		// extended-APDU support: chain oversized challenges (CLA 0x10)
-		// instead of sending one extended-length AUTHENTICATE.
-		// Extension algorithms keep the proven extended form.
+	if c.chainsRSAAuthenticate(alg) {
 		resp, err = c.sendAuthenticate(authCmd)
 	} else {
 		resp, err = c.sendCommand(authCmd)
@@ -170,14 +190,13 @@ func (c *Client) Sign(alg byte, slot Slot, data []byte, hashMode RSASignHashMode
 	return sigTLV.Value, nil
 }
 
-// sendAuthenticate issues an RSA-1024/2048 GENERAL AUTHENTICATE command,
+// sendAuthenticate issues an RSA GENERAL AUTHENTICATE command,
 // splitting payloads above the short-APDU limit into chained commands (CLA
 // 0x10 intermediates, CLA 0x00 final), mirroring ykman and PutData. Legacy
 // firmware without extended-APDU support (for example YubiKey NEO) rejects
-// a single extended-length AUTHENTICATE with 6700, while host-padded RSA
-// challenges always exceed 255 bytes. Payloads within the short limit go
-// out byte-for-byte as before. Sign formats its challenge before this point;
-// Authenticate accepts caller-supplied challenge bytes unchanged.
+// a single extended-length AUTHENTICATE with 6700. Payloads within the short
+// limit go out byte-for-byte as before. Sign formats its challenge before
+// this point. Authenticate accepts caller-supplied challenge bytes unchanged.
 func (c *Client) sendAuthenticate(cmd *iso7816.Command) (*iso7816.Response, error) {
 	if len(cmd.Data) <= 0xFF {
 		return c.sendCommand(cmd)

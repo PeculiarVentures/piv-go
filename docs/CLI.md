@@ -221,7 +221,13 @@ command is needed and can fall back to replacement with `--allow-replacement`.
 A `partial-failure` identifies the failed stage and reports
 whether the private key may have changed. If all writes finish and transaction
 cleanup fails, the CLI reports that the operation completed before the cleanup
-error.
+error. When a SafeNet Fusion generation response is lost or incomplete, the
+CLI can reconnect within the command timeout and inspect the slot after checking
+that the hardware serial matches. It never repeats generation or management
+authentication during this check. The error reports when the slot metadata shows
+a generated key of the requested algorithm and both public objects are empty.
+The metadata cannot establish whether that key was created by the failed request.
+Inspect the slot with `piv slot show` before attempting another mutation.
 
 YubiKey slot policies: `key generate` and `key import` accept
 `--pin-policy never|once|always` and `--touch-policy never|always|cached`
