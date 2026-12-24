@@ -90,7 +90,7 @@ func (target *ResolvedTarget) withTransaction(ctx context.Context, operation fun
 
 // runSlotPrivateOperation keeps optional PIN verification and all RSA APDU
 // fragments together on Fusion. Any PIN input must be resolved before entry.
-func (target *ResolvedTarget) runSlotPrivateOperation(ctx context.Context, algorithm byte, pin string, operation func(*piv.Client) ([]byte, error)) ([]byte, error) {
+func (target *ResolvedTarget) runSlotPrivateOperation(ctx context.Context, algorithm byte, pin string, operation func(*piv.Client) ([]byte, error)) ([]byte, *Warning, error) {
 	run := func(client *piv.Client) ([]byte, error) {
 		if pin != "" {
 			if err := client.VerifyPIN(pin); err != nil {
@@ -103,15 +103,25 @@ func (target *ResolvedTarget) runSlotPrivateOperation(ctx context.Context, algor
 	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096:
 		if fusionAdapter(target.Runtime) != nil {
 			var result []byte
+			var operationSucceeded bool
 			err := target.withTransaction(ctx, func(runtime *adapters.Runtime) error {
 				var err error
 				result, err = run(runtime.Session.Client)
+				operationSucceeded = err == nil
 				return err
 			})
-			return result, err
+			var endErr *piv.TransactionEndError
+			if operationSucceeded && errors.As(err, &endErr) && endErr.CallbackSucceeded {
+				return result, &Warning{
+					Code:    "transaction-cleanup-failed",
+					Message: "The RSA operation completed. Ending the card transaction failed.",
+				}, nil
+			}
+			return result, nil, err
 		}
 	}
-	return run(target.Session.Client)
+	result, err := run(target.Session.Client)
+	return result, nil, err
 }
 
 // withMutationTransaction records whether the changing callback confirmed its
