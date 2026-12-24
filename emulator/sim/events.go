@@ -36,7 +36,9 @@ const (
 type FaultPoint string
 
 const (
-	FaultRejectBefore      FaultPoint = "reject-before"
+	FaultRejectBefore FaultPoint = "reject-before"
+	// FaultRefuseGenerateKey makes a Fusion GENERATE return 6A80 before changing the card.
+	FaultRefuseGenerateKey FaultPoint = "refuse-generate-key"
 	FaultAbortBeforeCommit FaultPoint = "abort-before-commit"
 	FaultDropAfterCommit   FaultPoint = "drop-after-commit"
 	FaultCommitUnknown     FaultPoint = "commit-unknown"
@@ -65,6 +67,10 @@ func validateFault(f Fault) error {
 	switch f.Point {
 	case FaultEndFails:
 		if f.Class == "" {
+			return nil
+		}
+	case FaultRefuseGenerateKey:
+		if f.Class == CommandGenerateKey {
 			return nil
 		}
 	case FaultRejectBefore, FaultAbortBeforeCommit, FaultDropAfterCommit, FaultCommitUnknown:

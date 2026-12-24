@@ -411,8 +411,10 @@ After `partial-failure`, reconnect and inspect the slot before deciding
 whether to clear it. A private component can remain even if no public key
 can be exported.
 
-The physical-card traces cover vendor imports in `9D` only. The SDK and CLI
-have offline coverage. Hardware qualification is pending for every slot.
+The managed SDK passed physical imports of all four algorithms in slots
+`9A`, `9D`, `9E` and `82`–`95` on one Fusion with admin applet `v4.00`.
+Occupied slot `9C` was excluded. The standalone import command has offline
+coverage. [Physical qualification matrix](safenet-fusion.md#hardware-qualification-matrix)
 
 ### Inspecting and clearing one Fusion slot
 
@@ -438,6 +440,8 @@ If you intend to discard the slot contents, use `key delete` or
 `setup reset-slot` on that slot. Either command removes the **key,
 certificate and public objects**. Check the slot again after reconnecting.
 There is no need to reset the entire token to clear one slot.
+The physical SDK campaign exercised `DeleteKey` and skipped the planned
+`ResetSlot` case. [Cleanup results](safenet-fusion.md#hardware-qualification-matrix)
 
 ### Managing a certificate in a Fusion retired slot
 
@@ -474,8 +478,9 @@ reports an unavailable public key, follow the
 [certificate recovery steps](safenet-fusion.md#interrupted-renewal-with-independent-certificate-copies)
 before using `cert delete` and reinstalling. Both `key delete` and
 `setup reset-slot` erase the private key. Generation remains limited to
-primary slots. [Retired-slot hardware qualification](safenet-fusion.md#retired-slot-certificates)
-is pending.
+primary slots. The managed SDK certificate workflow passed with RSA-3072
+in slot `83` on the tested card. Other retired-slot certificate combinations
+have simulator coverage. [Certificate qualification](safenet-fusion.md#qualification-scope)
 
 ## Managed public-key state
 

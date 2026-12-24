@@ -186,7 +186,7 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 				t.Fatalf("clear preview = %+v", preview)
 			}
 			notes := strings.Join(preview.Plan.Notes, " ")
-			for _, expected := range []string{"Hardware qualification", "Use cert export to save an existing certificate", "Private-key state may be unknown", "does not authenticate"} {
+			for _, expected := range []string{"Fusion v4.00 hardware qualification matrix", "Use cert export to save an existing certificate", "Private-key state may be unknown", "does not authenticate"} {
 				if !strings.Contains(notes, expected) {
 					t.Fatalf("clear preview notes missing %q: %s", expected, notes)
 				}

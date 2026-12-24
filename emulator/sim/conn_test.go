@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 
 	"github.com/PeculiarVentures/piv-go/emulator/catalog"
+	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -45,6 +46,10 @@ func selectedCard(t *testing.T, device *sim.Device) (*sim.Conn, *piv.Client) {
 		t.Fatal(err)
 	}
 	client := piv.NewClient(conn)
+	if device.Info().ProfileID == profile.FusionID {
+		// The Fusion adapter configures this through adapters.NewRuntime.
+		client = client.WithRSACommandChaining()
+	}
 	if err := client.Select(); err != nil {
 		t.Fatal(err)
 	}

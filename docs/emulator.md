@@ -110,8 +110,8 @@ object identifiers in DF35. It also exposes PIV Discovery (`7E`) and the
 admin object descriptors used by `InitializeToken`. New Fusion sessions
 return `6881` for those admin reads until channel 1 selects the admin applet.
 Mirror `FFF355` reads the label and `FFF356` reads the synthetic serial.
-An empty SELECT on vendor channel 2 returns the observed 105-byte FCI shape
-with synthetic values.
+A PIV SELECT returns the observed 19-byte FCI. An empty SELECT on vendor
+channel 2 returns the observed 105-byte FCI shape with synthetic values.
 The expanded credential metadata reads the current counters from the card
 state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
 `Le=00` reports the remaining PIN attempts,
@@ -133,33 +133,51 @@ write persists independently. Reopen the card to inspect the effects of
 an interrupted operation. Use the SDK for initialization and reset in
 virtual mode.
 
-The simulator generates and signs with RSA-1024, RSA-2048, P-256, and
-P-384 in the four primary slots. Generation uses the SafeNet adapter and
-management authentication, including the P-256 parameter writes.
-`piv.Client.SignRSA` and `piv.Client.SignECDSA` exercise the generated keys
-after PIN verification. The key survives certificate replacement or removal
-and reopens with the card snapshot. A slot reset clears the private key and
-its public objects. Use newly created instances for these operations.
+The generic profile generates and signs with RSA-1024, RSA-2048, P-256,
+and P-384 in all four primary slots. The SafeNet adapter authenticates the
+management key and loads six domain parameters before EC generation. The
+hardware run verified P-256 and P-384 generation in `9A`, `9D`, and `9E`.
+A generated key survives certificate replacement or removal and reopens
+with the card snapshot. Signing requires PIN verification.
 
-The P-256 setup follows the recorded SafeNet generation exchange, and a
-physical Fusion run verified the P-256 certificate and signing lifecycle.
-The RSA-1024, RSA-2048 and P-384 paths follow the SDK algorithm selection and
-were verified offline in the simulator. [SafeNet hardware observations](safenet-fusion.md#reset-and-credential-hardware-checks)
+A P-384 GENERATE without all six parameters returns `6A80`. On an empty
+`9A` with both public views absent, the simulator persists the measured
+metadata `8A=04`, `80=14`, and `9D=00` at `FF900A`. Both public views
+remain empty after reopening, and the container has no signing key. An
+explicit primary-slot reset clears the incomplete container. The test
+reopens the reset card, generates P-384 with the six parameters, and
+verifies signatures from the recovered and neighboring slots.
+
+The generic RSA generation paths are synthetic successes. The hardware
+regression tests inject faults on `CommandGenerateKey`. The RSA-1024
+test uses `FaultRefuseGenerateKey` to return the measured `6A80` in `9A`.
+The RSA-2048 test uses `FaultDropAfterCommit` to reproduce a lost response
+in `9A`. The reopened `9A` container reports `8A=05`, `80=07`, and
+`9D=55` with both public views absent. These reproduce the observations
+from one card and reader setup. [Hardware qualification matrix](safenet-fusion.md#hardware-qualification-matrix)
 
 Authenticated component-wise `PUT DATA` imports P-256, P-384, RSA-2048,
 and RSA-3072 into an empty Fusion key object. New cards model all four
-primary slots and all twenty retired slots (`82`–`95`). The component
-sequence and imported metadata were measured on hardware in `9D`. The
-other slots use the same sequence as a simulator assumption. Existing
-snapshots retain their embedded mirror mappings. Create a fresh card for
-retired slots whose aliases differ in an older snapshot.
+primary slots and all twenty retired slots (`82`–`95`). The December 2026
+hardware run covered the 23 writable slots reserved for testing. The
+separate algorithm comparison used `9D`. Existing snapshots retain their
+embedded mirror mappings. Create a fresh card for retired slots whose aliases
+differ in an older snapshot.
+
+For an imported RSA-3072 key, a valid extended GENERAL AUTHENTICATE with
+`Lc=394` leaves the simulated connection unusable and returns a transport
+error without a status word. The SafeNet runtime sends this request as two
+short frames with `Lc=216` and `Lc=178`. The first returns `9000`, and the
+second returns `6188` with 256 response bytes. GET RESPONSE returns the final 136 bytes and `9000`. The SDK
+reassembles the response into a verifiable signature.
 
 On a fresh Fusion image, a retired slot's standard certificate object and
 mirror share storage. Installing or renewing a certificate changes both
 views. Certificate-only removal replaces the shared certificate with a
 recovered public-key template. The key remains usable after reopening.
-See [retired-slot certificate checks](safenet-fusion.md#retired-slot-certificates)
-for coverage of independent objects and the limits of the hardware evidence.
+The hardware run verified the certificate lifecycle in slot `83`. See
+[retired-slot certificate checks](safenet-fusion.md#retired-slot-certificates)
+for coverage of independent objects.
 
 Each upload targets one slot. The simulator discards staged components on
 rejection, interruption, transaction boundaries, or disconnect. Once the

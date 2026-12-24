@@ -191,6 +191,11 @@ func safeNetProfile(split bool) Profile {
 		p.FusionQualifiedReads = true
 		p.FusionLifecycle = true
 		p.FusionCrypto = true
+		// FCI returned by the Fusion PIV applet on SELECT.
+		p.Applets[0].FCI = []byte{
+			0x61, 0x11, 0x4f, 0x06, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00,
+			0x79, 0x07, 0x4f, 0x05, 0xa0, 0x00, 0x00, 0x03, 0x08,
+		}
 	}
 	p.addPublicViews("5FC102", "FFF302", "chuid", split, false, hardware(fusionDoc+"#chuid-on-the-tested-device"))
 	for _, slot := range mainSlots {

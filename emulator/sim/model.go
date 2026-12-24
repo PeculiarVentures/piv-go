@@ -32,9 +32,8 @@ type cardSession struct {
 	pinFresh          bool // A successful VERIFY available to the next transmitted command.
 	mgm               bool
 	fusionTransaction fusionTransaction
-	// The primary slot with complete P-256 generation parameters.
-	fusionP256Ready byte
-	fusionImport    *fusionImportState
+	fusionECReady     fusionECSetup
+	fusionImport      *fusionImportState
 }
 
 // fusionTransaction tracks selections and MGM authentication within one
@@ -58,8 +57,8 @@ func newCardSession(p profile.Profile) cardSession {
 func responseStatus(sw uint16) modelResponse { return modelResponse{SW: sw} }
 
 func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh, joined bool) (modelResponse, error) {
-	if slot := session.fusionP256Ready; slot != 0 && !fusionGenerationFollowup(p, slot, cmd) {
-		session.fusionP256Ready = 0
+	if slot := session.fusionECReady.slot; slot != 0 && !fusionGenerationFollowup(p, slot, cmd) {
+		session.fusionECReady = fusionECSetup{}
 	}
 	if session.fusionImport != nil && !fusionKeyWriteCommand(cmd) {
 		session.fusionImport = nil
@@ -125,7 +124,7 @@ func selectApplet(p profile.Profile, session *cardSession, challenge *[]byte, cm
 				session.mgm = false
 				transaction.mgmAuthenticated = false
 			}
-			session.fusionP256Ready = 0
+			session.fusionECReady = fusionECSetup{}
 			*challenge = nil
 		}
 		if p.FusionCrypto && app.Name == profile.Vendor && len(cmd.Data) == 0 {
