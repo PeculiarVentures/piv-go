@@ -1430,6 +1430,7 @@ func (s *MutationService) SetupResetSlot(ctx context.Context, request SetupReset
 	var notes []string
 	if fusion != nil {
 		notes = fusionSlotClearNotes(request.Slot, request.DryRun, deletionPlan)
+		notes = append(notes, "The Fusion v4.00 hardware qualification run skipped its planned slot reset.")
 	}
 	plan := s.planner.Build(
 		fmt.Sprintf("reset slot %s", SlotName(request.Slot)),

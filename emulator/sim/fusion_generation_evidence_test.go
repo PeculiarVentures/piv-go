@@ -139,6 +139,32 @@ func TestFusionP384GenerationRequiresCompleteCurveParameters(t *testing.T) {
 	}
 }
 
+func TestFusionGenerationRequiresMatchingECAlgorithm(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		curve             elliptic.Curve
+		setupAlgorithm    byte
+		generateAlgorithm byte
+		status            uint16
+	}{
+		{"P-256 setup for P-384", elliptic.P256(), piv.AlgECCP256, piv.AlgECCP384, iso7816.SwWrongData},
+		{"P-384 setup for P-256", elliptic.P384(), piv.AlgECCP384, piv.AlgECCP256, iso7816.SwConditionsNotMet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dev, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-mismatched-curve")
+			conn, client := selectedCard(t, dev)
+			fusionImportAuthenticate(t, conn, kit.MGM())
+			fixture := newFusionECFixture(t, tc.setupAlgorithm, tc.curve)
+			writeFusionImportComponents(t, conn, tc.setupAlgorithm, fixture.components[:6])
+
+			key, err := client.GenerateKeyPair(fusionImportSlot, tc.generateAlgorithm)
+			if key != nil || !iso7816.IsStatus(err, tc.status) {
+				t.Fatalf("mismatched GENERATE returned key=%t, error=%v, want status %04X", key != nil, err, tc.status)
+			}
+		})
+	}
+}
+
 func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
