@@ -125,8 +125,10 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 		next.parts[next.next] = bytes.Clone(data)
 		next.next++
 		session.fusionImport = &next
-		if algorithm == piv.AlgECCP256 && next.next == len(fusionP256Parameters) {
-			session.fusionP256Ready = fusionPrimarySlot(target)
+		if !isRSAAlgorithm(algorithm) && next.next == len(fusionP256Parameters) {
+			if slot := fusionPrimarySlot(target); slot != 0 {
+				session.fusionECReady = fusionECSetup{slot, algorithm}
+			}
 		}
 		resp.SW = swOK
 		return resp

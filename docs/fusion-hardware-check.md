@@ -322,8 +322,9 @@ directory. Keep that path private.
 | `events.jsonl` | Match a case ID to slot snapshots and the ordered, filtered APDU trace. |
 
 In the APDU records, `le=-1` means the field was absent. For short commands,
-`le=256` represents the encoding `00`. Look for `extended=true` on the
-RSA-3072 signing command. The frame response length includes
+`le=256` represents the encoding `00`. Every command must show
+`extended=false`. RSA-2048 and RSA-3072 signing commands use two records with
+`chained=true`. The frame response length includes
 the two status bytes. Credential events contain only the operation and
 outcome plus ordering information. No key component values are needed.
 

@@ -738,7 +738,9 @@ func withInventoryConnection(cfg runConfig, tc testCase, callback func(*adapters
 			err = classifyFailure(closeErr)
 		}
 	}()
-	session := adapters.NewSession(piv.NewClient(g), adapters.WithReaderName(cfg.Reader))
+	session := adapters.NewRuntime(
+		adapters.NewSession(piv.NewClient(g), adapters.WithReaderName(cfg.Reader)), safenet.NewAdapter(),
+	).Session
 	err = session.WithTransactionContext(context.Background(), func(scoped *adapters.Session) error {
 		return callback(scoped, g)
 	})

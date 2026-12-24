@@ -14,7 +14,7 @@ func SafeNetP256Parameters() []iso7816.TLV {
 }
 
 // SafeNetP384Parameters returns the P-384 domain parameters in the order
-// used by SafeNet Fusion private key import.
+// used by SafeNet Fusion private key import and generation setup.
 func SafeNetP384Parameters() []iso7816.TLV {
 	return safeNetECParameters(elliptic.P384())
 }

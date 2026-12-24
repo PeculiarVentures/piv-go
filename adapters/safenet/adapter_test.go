@@ -573,7 +573,7 @@ func TestPrepareGenerateKeyClassifiesClearFailures(t *testing.T) {
 				card.EnqueueResponse(0xDB, nil, status)
 			}
 			session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
-			_, err := NewAdapter().GenerateKey(session, piv.SlotSignature, piv.AlgECCP384, 0, 0)
+			_, err := NewAdapter().GenerateKey(session, piv.SlotSignature, piv.AlgRSA2048, 0, 0)
 			var partial *adapters.SlotMutationError
 			if !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
 				t.Fatalf("error = %v, want denied clear", err)
@@ -587,6 +587,47 @@ func TestPrepareGenerateKeyClassifiesClearFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPrepareGenerateKeyLoadsCurveParameters(t *testing.T) {
+	for _, tc := range []struct {
+		algorithm  byte
+		parameters []iso7816.TLV
+	}{
+		{piv.AlgECCP256, internalutil.SafeNetP256Parameters()},
+		{piv.AlgECCP384, internalutil.SafeNetP384Parameters()},
+		{piv.AlgRSA2048, nil},
+	} {
+		card := emulator.NewCard()
+		card.SetSuccessResponse(0xA4, nil)
+		card.SetSuccessResponse(0xCB, nil)
+		card.SetSuccessResponse(0xDB, nil)
+		enqueueManagementAuthenticate(card)
+		session := adapters.NewSession(piv.NewClient(card), adapters.WithManagementCredentials(piv.AlgAES128, defaultManagementKey))
+		if err := NewAdapter().PrepareGenerateKey(session, piv.SlotAuthentication, tc.algorithm); err != nil {
+			t.Fatalf("algorithm %02X: %v", tc.algorithm, err)
+		}
+		var writes [][]byte
+		for _, raw := range card.TransmittedCommands {
+			if raw[1] == 0xDB {
+				cmd, err := iso7816.ParseCommand(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writes = append(writes, cmd.Data)
+			}
+		}
+		if len(writes) != len(tc.parameters)+2 {
+			t.Fatalf("algorithm %02X: %d writes, want %d parameters and two clears", tc.algorithm, len(writes), len(tc.parameters))
+		}
+		for i, parameter := range tc.parameters {
+			fields := append([]byte{0x80, 1, tc.algorithm}, iso7816.EncodeTLV(parameter.Tag, parameter.Value)...)
+			want := append([]byte{0x5C, 3, 0xFF, 0x90, 0x0A}, iso7816.EncodeTLV(0x7F49, fields)...)
+			if !bytes.Equal(writes[i], want) {
+				t.Fatalf("algorithm %02X parameter %d = %X, want %X", tc.algorithm, i, writes[i], want)
+			}
+		}
 	}
 }
 

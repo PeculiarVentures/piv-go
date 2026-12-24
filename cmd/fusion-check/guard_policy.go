@@ -221,7 +221,7 @@ func (g *guard) allowChain(cmd *iso7816.Command) (guardAction, bool) {
 	case 0xDB:
 		action, ok = g.allowWrite(cmd, data, complete)
 	case 0x87:
-		if g.tc.Alg == piv.AlgRSA2048 {
+		if g.tc.Alg == piv.AlgRSA2048 || g.tc.Alg == piv.AlgRSA3072 {
 			action, ok = g.allowSign(cmd, data, complete)
 		}
 	}

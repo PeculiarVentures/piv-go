@@ -55,7 +55,7 @@ func (g *guard) plannedWrites() []guardWrite {
 	}
 	public := guardWrite{guardWriteKey: guardWriteKey{target.mirror, 0x53}, public: 0x7F49}
 	var writes []guardWrite
-	if g.tc.Alg == piv.AlgECCP256 || g.tc.Alg == piv.AlgECCP384 && g.name == "import" {
+	if g.tc.Alg == piv.AlgECCP256 || g.tc.Alg == piv.AlgECCP384 {
 		parameters := internalutil.SafeNetP256Parameters()
 		if g.tc.Alg == piv.AlgECCP384 {
 			parameters = internalutil.SafeNetP384Parameters()

@@ -203,7 +203,7 @@ func TestGuardPermitsOneSignatureWithSDKFraming(t *testing.T) {
 	}{
 		{"RSA1024-short", piv.AlgRSA1024, 128, 1},
 		{"RSA2048-chained", piv.AlgRSA2048, 256, 2},
-		{"RSA3072-extended", piv.AlgRSA3072, 384, 1},
+		{"RSA3072-chained", piv.AlgRSA3072, 384, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &guardStub{}
@@ -212,7 +212,7 @@ func TestGuardPermitsOneSignatureWithSDKFraming(t *testing.T) {
 				events = append(events, data.(guardEvent))
 				return nil
 			})
-			client := piv.NewClient(g)
+			client := piv.NewClient(g).WithRSACommandChaining()
 			if err := client.VerifyPIN("testPIN"); err != nil {
 				t.Fatal(err)
 			}
@@ -230,7 +230,7 @@ func TestGuardPermitsOneSignatureWithSDKFraming(t *testing.T) {
 			}
 			for _, event := range events[3:] {
 				if event.Kind != "sign" || event.APDU == nil || event.APDU.Chained != (tc.frames == 2) ||
-					event.APDU.Extended != (tc.alg == piv.AlgRSA3072) {
+					event.APDU.Extended {
 					t.Fatalf("unexpected signature APDU: %+v", event)
 				}
 			}
@@ -238,6 +238,23 @@ func TestGuardPermitsOneSignatureWithSDKFraming(t *testing.T) {
 				t.Fatalf("second signature reached card: %v", err)
 			}
 		})
+	}
+}
+
+func TestGuardBlocksExtendedSignature(t *testing.T) {
+	stub := &guardStub{}
+	g := openGuardTest(t, stub, "sign", testCase{Slot: 0x83, Alg: piv.AlgRSA3072}, nil)
+	client := piv.NewClient(g)
+	if err := client.VerifyPIN("testPIN"); err != nil {
+		t.Fatal(err)
+	}
+	representative, err := rsascheme.EncodePKCS1v15(384, crypto.SHA256, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := stub.calls
+	if _, err := client.Authenticate(piv.AlgRSA3072, 0x83, representative); !errors.Is(err, iso7816.ErrNotTransmitted) || stub.calls != before {
+		t.Fatalf("extended signature reached the card: %v", err)
 	}
 }
 

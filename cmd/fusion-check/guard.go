@@ -217,8 +217,9 @@ func (g *guard) Transmit(raw []byte) ([]byte, error) {
 	}
 	g.frame++
 	number := g.frame
-	// RSA-3072 adds an extended header to its 394-byte GA template.
-	if len(raw) > 261 && !(g.name == "sign" && g.tc.Alg == piv.AlgRSA3072 && len(raw) == 403) {
+	// Every planned command is short. Fusion stops responding after an
+	// extended GENERAL AUTHENTICATE.
+	if len(raw) > 261 {
 		return nil, g.block(number)
 	}
 	cmd, err := iso7816.ParseCommand(raw)

@@ -45,6 +45,10 @@ func selectedCard(t *testing.T, device *sim.Device) (*sim.Conn, *piv.Client) {
 		t.Fatal(err)
 	}
 	client := piv.NewClient(conn)
+	if device.Info().AdapterKey == "safenet" {
+		// The Fusion adapter configures this through adapters.NewRuntime.
+		client = client.WithRSACommandChaining()
+	}
 	if err := client.Select(); err != nil {
 		t.Fatal(err)
 	}

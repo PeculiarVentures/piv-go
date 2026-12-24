@@ -127,7 +127,7 @@ func (c *Conn) damage() {
 func (c *Conn) discardFusionImport() {
 	if c.dev.snapshot.Profile.FusionCrypto {
 		c.dev.session.fusionImport = nil
-		c.dev.session.fusionP256Ready = 0
+		c.dev.session.fusionECReady = fusionECSetup{}
 		c.framing.DiscardCommand(0xdb)
 	}
 }
@@ -174,7 +174,9 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 
 	p := d.snapshot.Profile
 	cmd, err := apdu.Parse(raw)
-	if err != nil || !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+	if err != nil || !cmd.SupportedClass() || cmd.Extended && (!p.Extended || fusionSigningCommand(p, cmd)) {
+		// A physical Fusion stops responding after an extended private-key
+		// command, so there is no status word to model.
 		d.session.pinFresh = false
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e)
@@ -220,7 +222,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	if reply != nil {
 		if cmd.Chain {
 			// The follow-up GENERATE and public alias clears are single frames.
-			d.session.fusionP256Ready = 0
+			d.session.fusionECReady = fusionECSetup{}
 		} else {
 			c.discardFusionImport()
 		}

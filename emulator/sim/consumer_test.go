@@ -360,7 +360,7 @@ func selectTestCard(t *testing.T, dev *sim.Device) (*piv.Client, *adapters.Runti
 	if err != nil || rt == nil || rt.Adapter == nil || rt.Adapter.Name() != info.AdapterKey {
 		t.Fatalf("could not resolve adapter %s: %v", info.AdapterKey, err)
 	}
-	return client, rt, conn
+	return rt.Session.Client, rt, conn
 }
 
 func testPINRemaining(t *testing.T, rt *adapters.Runtime) int {

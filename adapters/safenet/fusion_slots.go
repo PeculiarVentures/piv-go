@@ -36,18 +36,58 @@ func (a *Adapter) SupportsRetiredSlots(session *adapters.Session) bool {
 	return session != nil && isFusionReader(session.ReaderName)
 }
 
+// RequiresRSACommandChaining reports whether RSA private operations must avoid
+// extended APDUs. A tested Fusion stopped responding after an extended RSA-3072
+// GENERAL AUTHENTICATE and signed the same key with two chained commands.
+func (a *Adapter) RequiresRSACommandChaining(session *adapters.Session) bool {
+	return session != nil && isFusionReader(session.ReaderName)
+}
+
 // FusionSlotStatus reads the vendor slot metadata without management
 // authentication. An absent slot has verified empty metadata. A present slot
 // has an occupied vendor key container, which may lack a usable private key.
 func (a *Adapter) FusionSlotStatus(session *adapters.Session, slot piv.Slot) (adapters.SlotState, error) {
-	if !a.SupportsRetiredSlots(session) {
-		return adapters.SlotStateUnknown, errors.New("safenet: a Fusion reader is required to read vendor slot status")
-	}
-	target, err := fusionSlotForSlot(slot)
+	target, metadata, err := a.readFusionSlot(session, slot)
 	if err != nil {
 		return adapters.SlotStateUnknown, err
 	}
-	state := adapters.SlotStateUnknown
+	switch {
+	case metadata == target.emptyMetadata():
+		return adapters.SlotStateAbsent, nil
+	case metadata.installed():
+		return adapters.SlotStatePresent, nil
+	default:
+		return adapters.SlotStateUnknown, fmt.Errorf("%w: response does not establish the status of slot %s", ErrFusionSlotMetadataInvalid, slot)
+	}
+}
+
+// FusionHasGeneratedKey reports whether the slot metadata describes a key of
+// this algorithm that was generated on the card. It needs no management
+// authentication and writes nothing.
+//
+// Use it on a new connection after GenerateKey loses the card's response.
+// GenerateKey clears the slot's public objects first, so a key found then has
+// no public key on the card and the lost response held the only copy. The
+// metadata does not tell a new key from a generated key of the same algorithm
+// that was in the slot before.
+func (a *Adapter) FusionHasGeneratedKey(session *adapters.Session, slot piv.Slot, algorithm byte) (bool, error) {
+	_, metadata, err := a.readFusionSlot(session, slot)
+	if err != nil {
+		return false, err
+	}
+	return metadata == fusionSlotMetadata{
+		slot: byte(slot), status: fusionSlotStatusInstalled, algorithm: algorithm, state: fusionSlotStateGenerated,
+	}, nil
+}
+
+func (a *Adapter) readFusionSlot(session *adapters.Session, slot piv.Slot) (target fusionSlot, metadata fusionSlotMetadata, err error) {
+	if !a.SupportsRetiredSlots(session) {
+		return target, metadata, errors.New("safenet: a Fusion reader is required to read vendor slot status")
+	}
+	target, err = fusionSlotForSlot(slot)
+	if err != nil {
+		return target, metadata, err
+	}
 	err = session.WithTransaction(func(scoped *adapters.Session) error {
 		if err := selectAdminApplet(scoped.Client); err != nil {
 			return err
@@ -55,24 +95,11 @@ func (a *Adapter) FusionSlotStatus(session *adapters.Session, slot piv.Slot) (ad
 		if err := checkFusionAdminVersion(scoped.Client); err != nil {
 			return err
 		}
-		metadata, err := readFusionSlotMetadata(scoped.Client, target, "read Fusion slot status", operation.Read)
-		if err != nil {
-			return err
-		}
-		switch {
-		case metadata == target.emptyMetadata():
-			state = adapters.SlotStateAbsent
-		case metadata.installed():
-			state = adapters.SlotStatePresent
-		default:
-			return fmt.Errorf("%w: response does not establish the status of slot %s", ErrFusionSlotMetadataInvalid, slot)
-		}
-		return nil
+		var err error
+		metadata, err = readFusionSlotMetadata(scoped.Client, target, "read Fusion slot status", operation.Read)
+		return err
 	})
-	if err != nil {
-		return adapters.SlotStateUnknown, err
-	}
-	return state, nil
+	return target, metadata, err
 }
 
 func checkFusionAdminVersion(client *piv.Client) error {
