@@ -76,6 +76,17 @@ func (a *Adapter) PrepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	return untrackedMutationError(piv.OperationPrepareGenerateKey, a.prepareGenerateKey(session, slot, algorithm))
 }
 
+// SupportsGenerationAlgorithm reports whether the SafeNet adapter accepts the
+// algorithm for generation. Individual cards may reject it.
+func (a *Adapter) SupportsGenerationAlgorithm(algorithm byte) bool {
+	switch algorithm {
+	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
 	if err := requireSessionClient(session); err != nil {
 		return err
@@ -88,9 +99,7 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	if err != nil {
 		return err
 	}
-	switch algorithm {
-	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
-	default:
+	if !a.SupportsGenerationAlgorithm(algorithm) {
 		return fmt.Errorf("unsupported SafeNet generation algorithm %02X", algorithm)
 	}
 	if err := authenticateForMutation(session, a); err != nil {

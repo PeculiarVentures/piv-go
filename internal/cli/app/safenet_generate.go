@@ -8,9 +8,6 @@ import (
 	"time"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
-	"github.com/PeculiarVentures/piv-go/adapters/safenet"
-	"github.com/PeculiarVentures/piv-go/internal/operation"
-	"github.com/PeculiarVentures/piv-go/internal/operationbridge"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -24,17 +21,9 @@ const (
 // connection before it responded to reads. Tests shorten the interval.
 var fusionGenerationProbeDelay = time.Second
 
-func readFusionGenerationSerial(adapter *safenet.Adapter, session *adapters.Session) ([]byte, error) {
-	// The hardware serial is only for matching the two connections.
-	scoped := *session
-	scoped.Client = operationbridge.WithOperation(session.Client, operation.NewSensitive("match Fusion serial"))
-	serial, err := adapter.SerialNumber(&scoped)
-	return bytes.Clone(serial), err
-}
-
 func (s *MutationService) checkIncompleteFusionGeneration(ctx context.Context, target *ResolvedTarget, request KeyGenerateRequest, serial []byte, generateErr error) error {
 	var mutation *adapters.SlotMutationError
-	if len(serial) == 0 || ctx.Err() != nil || errors.Is(generateErr, context.Canceled) ||
+	if ctx.Err() != nil || errors.Is(generateErr, context.Canceled) ||
 		!errors.As(generateErr, &mutation) || mutation.Stage != adapters.StageGenerateKey ||
 		!mutation.PrivateKeyMayHaveChanged || errors.Is(mutation.Err, iso7816.ErrNotTransmitted) {
 		return generateErr
@@ -42,7 +31,12 @@ func (s *MutationService) checkIncompleteFusionGeneration(ctx context.Context, t
 	if _, rejected := piv.CommandResponseStatus(mutation.Err); rejected {
 		return generateErr
 	}
+	hint := fmt.Sprintf("inspect with piv slot show %s on the same reader before running another mutation", SlotHex(request.Slot))
 	if err := target.Close(); err != nil {
+		message := fmt.Sprintf("key generation in slot %s could not be confirmed. Closing the original card connection failed, so read-only inspection was skipped", SlotName(request.Slot))
+		return newCLIError("partial-failure", message, hint, 7, errors.Join(generateErr, err))
+	}
+	if len(serial) == 0 {
 		return generateErr
 	}
 
@@ -76,7 +70,6 @@ func (s *MutationService) checkIncompleteFusionGeneration(ctx context.Context, t
 				return generateErr
 			}
 			message := fmt.Sprintf("key generation in slot %s could not be confirmed. The slot reports a generated %s key and both public objects are empty. The key may predate this attempt", SlotName(request.Slot), request.AlgorithmName)
-			hint := fmt.Sprintf("inspect with piv slot show %s on the same reader before running another mutation", SlotHex(request.Slot))
 			return newCLIError("partial-failure", message, hint, 7, generateErr)
 		}
 	}
@@ -98,7 +91,7 @@ func (s *MutationService) inspectIncompleteFusionGeneration(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		freshSerial, err := readFusionGenerationSerial(adapter, runtime.Session)
+		freshSerial, err := adapter.SerialNumberIfAvailable(runtime.Session)
 		if err != nil || !bytes.Equal(serial, freshSerial) {
 			return err
 		}

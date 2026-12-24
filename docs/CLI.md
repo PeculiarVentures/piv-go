@@ -183,6 +183,12 @@ whether to call `VERIFY PIN`.
 - If the slot policy is known to allow signing without PIN, the CLI skips the extra `VERIFY` unless you explicitly supply a PIN source.
 - If the policy is unknown, the CLI keeps the conservative behavior and still requires `VERIFY`.
 
+On SafeNet Fusion, `key sign` and `key challenge` keep PIN verification and
+all RSA command fragments in a single card transaction. If the card returns
+the result but closing the transaction fails, the CLI still writes the
+result and reports a warning on stderr or in the JSON `warnings` array.
+The CLI does not repeat the private-key operation.
+
 Run expert diagnostics:
 
 ```sh
@@ -221,13 +227,25 @@ command is needed and can fall back to replacement with `--allow-replacement`.
 A `partial-failure` identifies the failed stage and reports
 whether the private key may have changed. If all writes finish and transaction
 cleanup fails, the CLI reports that the operation completed before the cleanup
-error. When a SafeNet Fusion generation response is lost or incomplete, the
-CLI can reconnect within the command timeout and inspect the slot after checking
-that the hardware serial matches. It never repeats generation or management
-authentication during this check. The error reports when the slot metadata shows
-a generated key of the requested algorithm and both public objects are empty.
-The metadata cannot establish whether that key was created by the failed request.
-Inspect the slot with `piv slot show` before attempting another mutation.
+error.
+
+On SafeNet Fusion, `key generate` first reads the hardware serial so the CLI
+can identify the same card if the generation response is lost. If the serial
+is empty or unavailable, generation can continue without automatic inspection.
+For the vendor SELECT and serial read, only a direct, data-free `6A82`,
+`6A88`, `6D00` or `6E00` indicates unavailability. The vendor SELECT also
+accepts `6881` for an unsupported logical channel. A transport failure,
+failed continuation or malformed serial response stops generation before
+management authentication or writes.
+
+After a lost or incomplete generation response, the CLI can reconnect to the
+same reader within the command timeout. It checks that the serial matches
+before reading the slot. If closing the original connection fails, the CLI
+reports that it skipped inspection. It never repeats generation or management
+authentication during this check. If the metadata shows a generated key of
+the requested algorithm and both public objects are empty, the key may still
+predate this attempt. Inspect the slot with `piv slot show` before another
+mutation.
 
 YubiKey slot policies: `key generate` and `key import` accept
 `--pin-policy never|once|always` and `--touch-policy never|always|cached`

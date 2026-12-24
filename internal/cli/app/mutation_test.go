@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/elliptic"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -147,12 +151,7 @@ func TestFusionRSAPrivateOperationTransaction(t *testing.T) {
 		{name: "standard RSA uses normal transport", reader: "Standard Token", pin: true, wantCLA: []byte{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			card := &certificateTransactionCard{Card: emulator.NewCard(), directAPDUs: true}
-			stubSelect(card.Card)
-			modulus := iso7816.EncodeTLV(0x81, bytes.Repeat([]byte{0xA7}, 384))
-			exponent := iso7816.EncodeTLV(0x82, []byte{0x01, 0x00, 0x01})
-			publicKey := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, append(modulus, exponent...)))
-			stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: publicKey})
+			card := newRSAPrivateOperationTestCard()
 			var verifyTransaction, authenticateTransaction, pinReads, verifications int
 			card.RegisterINSHandler(0x20, func(_ *emulator.Card, _ []byte) ([]byte, error) {
 				verifications++
@@ -211,6 +210,160 @@ func TestFusionRSAPrivateOperationTransaction(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFusionRSAPrivateOperationEndFailure(t *testing.T) {
+	const reader = "SafeNet Fusion Test"
+	endErr := errors.New("test transport detail")
+	result := []byte{0x00, 0x42, 0xDD, 0xFF}
+	for _, tc := range []struct {
+		name       string
+		challenge  bool
+		json       bool
+		file       bool
+		failAt     string
+		wantPIN    int
+		wantVerify int
+		wantFrames int
+	}{
+		{name: "signature file", file: true, wantPIN: 1, wantVerify: 1, wantFrames: 2},
+		{name: "challenge raw stdout", challenge: true, wantPIN: 1, wantVerify: 1, wantFrames: 2},
+		{name: "signature JSON", json: true, wantPIN: 1, wantVerify: 1, wantFrames: 2},
+		{name: "initial selection cleanup", failAt: "initial selection", file: true},
+		{name: "private operation select refused", failAt: "select", file: true, wantPIN: 1},
+		{name: "private operation verify refused", failAt: "verify", file: true, wantPIN: 1, wantVerify: 1},
+		{name: "authentication refused", challenge: true, failAt: "authenticate", file: true, wantPIN: 1, wantVerify: 1, wantFrames: 2},
+		{name: "invalid signature response", failAt: "parse", file: true, wantPIN: 1, wantVerify: 1, wantFrames: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := newRSAPrivateOperationTestCard()
+			if tc.failAt == "initial selection" {
+				card.endErr = endErr
+				card.endErrAt = 1
+			}
+			card.RegisterINSHandler(0xA4, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				if tc.failAt == "select" && card.begins == card.endErrAt {
+					return emulator.BuildResponse(nil, iso7816.SwFileNotFound), nil
+				}
+				return emulator.BuildSuccessResponse(nil), nil
+			})
+			var pinReads, verifications, frames int
+			card.RegisterINSHandler(0x20, func(_ *emulator.Card, _ []byte) ([]byte, error) {
+				verifications++
+				if tc.failAt == "verify" {
+					return emulator.BuildResponse(nil, iso7816.SwSecurityNotSatisfied), nil
+				}
+				return emulator.BuildSuccessResponse(nil), nil
+			})
+			card.RegisterINSHandler(0x87, func(_ *emulator.Card, raw []byte) ([]byte, error) {
+				frames++
+				if raw[0] == 0x10 || tc.failAt == "parse" {
+					return emulator.BuildSuccessResponse(nil), nil
+				}
+				if tc.failAt == "authenticate" {
+					return emulator.BuildResponse(nil, iso7816.SwConditionsNotMet), nil
+				}
+				return emulator.BuildSuccessResponse(iso7816.EncodeTLV(0x7C, iso7816.EncodeTLV(0x82, result))), nil
+			})
+			targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{reader: func() piv.Card { return card }}}, nil, nil, io.Discard)
+			input := mutationInput(func() string {
+				pinReads++
+				card.endErr = endErr
+				card.endErrAt = card.begins + 1
+				return "123456\n"
+			})
+			service := NewMutationService(targets, nil, input, io.Discard)
+			options := GlobalOptions{Reader: reader, NonInteractive: true, JSON: tc.json}
+			pin := SecretRequest{Label: "PIN", ReadFromStdin: true}
+			var out string
+			if tc.file {
+				out = filepath.Join(t.TempDir(), "result")
+			}
+			var response Response
+			var err error
+			command, kind := "key-sign", "signature"
+			if tc.challenge {
+				command, kind = "key-challenge", "challenge-response"
+				response, err = service.KeyChallenge(t.Context(), ChallengeRequest{
+					Global: options, Slot: piv.SlotSignature, ChallengeHex: hex.EncodeToString(make([]byte, 384)),
+					Encoding: "raw", Out: out, UsePIN: true, PIN: pin,
+				})
+			} else {
+				response, err = service.KeySign(t.Context(), SignRequest{
+					Global: options, Slot: piv.SlotSignature, InputPath: writeSigningPayload(t), Hash: "sha256",
+					Encoding: "raw", Out: out, UsePIN: true, PIN: pin,
+				})
+			}
+			if pinReads != tc.wantPIN || verifications != tc.wantVerify || frames != tc.wantFrames {
+				t.Fatalf("PIN reads %d, VERIFY calls %d, GENERAL AUTHENTICATE frames %d, error %v", pinReads, verifications, frames, err)
+			}
+			card.requireClosed(t, card.endErrAt-1)
+			if tc.failAt != "" {
+				var cleanup *piv.TransactionEndError
+				if !errors.Is(err, endErr) || !errors.As(err, &cleanup) || cleanup.CallbackSucceeded != (tc.failAt == "initial selection") {
+					t.Fatalf("error = %v, want cleanup error retaining the callback outcome", err)
+				}
+				if response.Result != nil || len(response.Warnings) != 0 || len(response.rawOutput) != 0 {
+					t.Fatalf("failed operation produced response %+v", response)
+				}
+				if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("output stat error = %v, want nonexistent file", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			artifact, ok := response.Result.(ArtifactResult)
+			if !ok || artifact.Kind != kind || artifact.Path != out || response.Command != command {
+				t.Fatalf("artifact response = %+v", response)
+			}
+			var stdout, stderr bytes.Buffer
+			if err := (&Formatter{}).WriteResponse(&stdout, &stderr, response, options); err != nil {
+				t.Fatal(err)
+			}
+			const warningCode = "transaction-cleanup-failed"
+			const warningText = "Ending the card transaction failed."
+			if tc.json {
+				var got struct {
+					Result   ArtifactResult
+					Warnings []Warning
+				}
+				if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Result.Encoding != "base64" || got.Result.Data != base64.StdEncoding.EncodeToString(result) ||
+					len(got.Warnings) != 2 || got.Warnings[0].Code != "raw-json-coercion" || got.Warnings[1].Code != warningCode || !strings.Contains(got.Warnings[1].Message, warningText) {
+					t.Fatalf("JSON output = %s", &stdout)
+				}
+			} else {
+				if len(response.Warnings) != 1 || response.Warnings[0].Code != warningCode || !strings.Contains(stderr.String(), warningText) {
+					t.Fatalf("warnings = %+v, stderr = %q", response.Warnings, &stderr)
+				}
+				if tc.file {
+					data, err := os.ReadFile(out)
+					if err != nil || !bytes.Equal(data, result) || stdout.Len() != 0 {
+						t.Fatalf("file output = %x, error = %v, stdout = %x", data, err, stdout.Bytes())
+					}
+				} else if !bytes.Equal(stdout.Bytes(), result) {
+					t.Fatalf("stdout = %x, want %x", stdout.Bytes(), result)
+				}
+			}
+			if strings.Contains(stdout.String()+stderr.String(), endErr.Error()) {
+				t.Fatal("output exposed transport details")
+			}
+		})
+	}
+}
+
+func newRSAPrivateOperationTestCard() *certificateTransactionCard {
+	card := &certificateTransactionCard{Card: emulator.NewCard(), directAPDUs: true}
+	stubSelect(card.Card)
+	modulus := iso7816.EncodeTLV(0x81, bytes.Repeat([]byte{0xA7}, 384))
+	exponent := iso7816.EncodeTLV(0x82, []byte{0x01, 0x00, 0x01})
+	publicKey := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x7F49, append(modulus, exponent...)))
+	stubCertificateObjects(card.Card, map[uint][]byte{piv.ObjectCertDigitalSig: publicKey})
+	return card
 }
 
 func newSigningTestCard(t *testing.T, withMetadata bool, pinPolicy byte) *emulator.Card {

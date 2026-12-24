@@ -449,10 +449,15 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
+	fusion := fusionAdapter(target.Runtime)
 	var fusionSerial []byte
 	changed, err := target.withMutationTransaction(ctx, "key generation", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
-		if adapter := fusionAdapter(runtime); adapter != nil {
-			serial, err := readFusionGenerationSerial(adapter, runtime.Session)
+		if fusion != nil && fusion.SupportsGenerationAlgorithm(request.Algorithm) &&
+			request.PinPolicy == piv.PinPolicyDefault && request.TouchPolicy == piv.TouchPolicyDefault {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			serial, err := fusion.SerialNumberIfAvailable(runtime.Session)
 			if err != nil {
 				return false, fmt.Errorf("read SafeNet Fusion serial before key generation: %w", err)
 			}
@@ -465,7 +470,10 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 		return err == nil, err
 	})
 	if err != nil && !changed {
-		return Response{}, s.checkIncompleteFusionGeneration(ctx, target, request, fusionSerial, err)
+		if fusion != nil {
+			err = s.checkIncompleteFusionGeneration(ctx, target, request, fusionSerial, err)
+		}
+		return Response{}, err
 	}
 	response = Response{Command: "key-generate", Target: target.Summary, Result: MutationResult{Action: "key-generate", Changed: changed, Algorithm: request.AlgorithmName}}
 	response.traceLines = target.TraceLines()
@@ -930,13 +938,17 @@ func (s *MutationService) KeySign(ctx context.Context, request SignRequest) (res
 			return Response{}, err
 		}
 	}
-	signature, err := target.runSlotPrivateOperation(ctx, algorithm, pin, func(client *piv.Client) ([]byte, error) {
+	signature, cleanupWarning, err := target.runSlotPrivateOperation(ctx, algorithm, pin, func(client *piv.Client) ([]byte, error) {
 		return client.Sign(algorithm, request.Slot, payload, hashMode)
 	})
 	if err != nil {
 		return Response{}, err
 	}
-	return s.binaryArtifactResponse(target, "key-sign", "signature", request.Encoding, request.Out, signature, request.Global.JSON)
+	response, err = s.binaryArtifactResponse(target, "key-sign", "signature", request.Encoding, request.Out, signature, request.Global.JSON)
+	if err == nil && cleanupWarning != nil {
+		response.Warnings = append(response.Warnings, *cleanupWarning)
+	}
+	return response, err
 }
 
 // KeyChallenge runs GENERAL AUTHENTICATE with a supplied challenge. X25519
@@ -1023,13 +1035,17 @@ func (s *MutationService) KeyChallenge(ctx context.Context, request ChallengeReq
 			return Response{}, err
 		}
 	}
-	responseData, err := target.runSlotPrivateOperation(ctx, algorithm, pin, func(client *piv.Client) ([]byte, error) {
+	responseData, cleanupWarning, err := target.runSlotPrivateOperation(ctx, algorithm, pin, func(client *piv.Client) ([]byte, error) {
 		return client.Authenticate(algorithm, request.Slot, challenge)
 	})
 	if err != nil {
 		return Response{}, err
 	}
-	return s.binaryArtifactResponse(target, "key-challenge", "challenge-response", request.Encoding, request.Out, responseData, request.Global.JSON)
+	response, err = s.binaryArtifactResponse(target, "key-challenge", "challenge-response", request.Encoding, request.Out, responseData, request.Global.JSON)
+	if err == nil && cleanupWarning != nil {
+		response.Warnings = append(response.Warnings, *cleanupWarning)
+	}
+	return response, err
 }
 
 // PINVerify verifies the card PIN.

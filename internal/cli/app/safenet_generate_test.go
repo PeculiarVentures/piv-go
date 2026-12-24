@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -19,11 +20,16 @@ import (
 
 type fusionGenerationTestCard struct {
 	piv.Card
-	transmit func([]byte) ([]byte, error)
+	transmit   func([]byte) ([]byte, error)
+	close      func() error
+	unattested bool
 }
 
 func (c *fusionGenerationTestCard) Transmit(raw []byte) ([]byte, error) { return c.transmit(raw) }
-func (c *fusionGenerationTestCard) DirectAPDUResponses(card any) bool   { return c == card }
+func (c *fusionGenerationTestCard) Close() error                        { return c.close() }
+func (c *fusionGenerationTestCard) DirectAPDUResponses(card any) bool {
+	return c == card && !c.unattested
+}
 
 func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 	previous := fusionGenerationProbeDelay
@@ -31,6 +37,7 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 	t.Cleanup(func() { fusionGenerationProbeDelay = previous })
 
 	const slot = piv.SlotAuthentication
+	closeErr := errors.New("private close diagnostic")
 	for _, tc := range []struct {
 		name         string
 		fault        sim.FaultPoint
@@ -42,6 +49,10 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 		mode         string
 		standard     bool
 		mirror       bool
+		closeErr     error
+		preflight    string
+		preflightErr error
+		success      bool
 	}{
 		{name: "key created", fault: sim.FaultDropAfterCommit, connections: 2, found: true, present: true},
 		{name: "first read fails", fault: sim.FaultDropAfterCommit, unresponsive: 1, connections: 3, found: true, present: true},
@@ -52,7 +63,22 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 		{name: "replacement card", fault: sim.FaultDropAfterCommit, mode: "replacement", connections: 2, present: true},
 		{name: "canceled", fault: sim.FaultDropAfterCommit, mode: "canceled", connections: 1, present: true},
 		{name: "unknown serial", fault: sim.FaultDropAfterCommit, mode: "unknown serial", connections: 1, present: true},
-		{name: "serial transport error", mode: "serial transport error", connections: 1},
+		{name: "serial refused and key generated", mode: "serial refused", connections: 1, success: true, present: true},
+		{name: "serial refused and generation response lost", fault: sim.FaultDropAfterCommit, mode: "serial refused", connections: 1, present: true},
+		{name: "unsupported serial selection", mode: "serial select unsupported", connections: 1, success: true, present: true},
+		{name: "failed close after generation response lost", fault: sim.FaultDropAfterCommit, closeErr: closeErr, connections: 1, present: true},
+		{name: "failed close and unavailable serial after generation response lost", fault: sim.FaultDropAfterCommit, mode: "serial refused", closeErr: closeErr, connections: 1, present: true},
+		{name: "serial transport error", mode: "serial transport error", preflight: "read serial number", preflightErr: sim.ErrTransport, connections: 1},
+		{name: "serial status carried by transport error", mode: "serial transport status", preflight: "read serial number", preflightErr: sim.ErrTransport, connections: 1},
+		{name: "serial access denied", mode: "serial denied", preflight: "read serial number", preflightErr: iso7816.StatusError(iso7816.SwSecurityNotSatisfied), connections: 1},
+		{name: "serial continuation rejects with absence", mode: "serial continuation status", preflight: "read serial number", preflightErr: iso7816.StatusError(iso7816.SwFileNotFound), connections: 1},
+		{name: "serial select continuation rejects with unsupported", mode: "serial select continuation status", preflight: "select vendor application", preflightErr: iso7816.StatusError(iso7816.SwClaNotSupported), connections: 1},
+		{name: "unattested serial selection", mode: "serial unattested", preflight: "serial command response is unverified", connections: 1},
+		{name: "malformed serial APDU", mode: "serial short APDU", preflight: "response too short", connections: 1},
+		{name: "malformed serial length", mode: "serial bad length", preflight: "serial number response length mismatch", connections: 1},
+		{name: "malformed serial header", mode: "serial bad header", preflight: "unexpected serial number response header", connections: 1},
+		{name: "malformed serial refusal", mode: "serial refusal with data", preflight: "read serial number", preflightErr: iso7816.StatusError(iso7816.SwFileNotFound), connections: 1},
+		{name: "serial refusal with canceled context", mode: "serial canceled", preflight: "context canceled", preflightErr: context.Canceled, connections: 1},
 		{name: "malformed success response", mode: "malformed", connections: 1, present: true},
 		{name: "direct refusal", mode: "refusal", connections: 1},
 		{name: "generation continuation not transmitted", mode: "continuation unsent", connections: 2, found: true, present: true},
@@ -96,15 +122,23 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var connections, generationCommands, managementCommands int
+			var connections atomic.Int32
+			var generationCommands, managementCommands, originalCloses int
 			connect := func() piv.Card {
 				conn, err := device.Connect()
 				if err != nil {
 					panic(err)
 				}
-				connections++
-				connection := connections
-				return &fusionGenerationTestCard{Card: conn, transmit: func(raw []byte) ([]byte, error) {
+				connection := int(connections.Add(1))
+				close := func() error {
+					err := conn.Close()
+					if connection == 1 {
+						originalCloses++
+						return errors.Join(err, tc.closeErr)
+					}
+					return err
+				}
+				return &fusionGenerationTestCard{Card: conn, close: close, unattested: tc.mode == "serial unattested", transmit: func(raw []byte) ([]byte, error) {
 					if connection > 1 {
 						if raw[1] == 0xDB || raw[1] == 0x47 || raw[1] == 0x87 || raw[1] == 0x20 {
 							t.Errorf("mutation or authentication on read-only connection: %02X", raw[1])
@@ -129,44 +163,71 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 			targets := NewTargetResolver(mutationTestCardContextFactory{builders: map[string]func() piv.Card{reader: connect}}, nil, strings.NewReader(""), nil)
 			service := NewMutationService(targets, nil, strings.NewReader(hex.EncodeToString(credentials.MGM())+"\n"), nil)
 
-			_, err = service.KeyGenerate(ctx, KeyGenerateRequest{
+			response, err := service.KeyGenerate(ctx, KeyGenerateRequest{
 				Global: GlobalOptions{Reader: reader, NonInteractive: true, Trace: TraceAll}, Slot: slot,
 				Algorithm: piv.AlgRSA2048, AlgorithmName: "rsa2048",
 				ManagementKey: SecretRequest{Label: "management key", ReadFromStdin: true},
 			})
-			if tc.mode == "serial transport error" {
-				if !errors.Is(err, sim.ErrTransport) || connections != 1 || generationCommands != 0 || managementCommands != 0 {
-					t.Fatalf("preflight error = %v, connection count = %d, generation commands = %d, management commands = %d", err, connections, generationCommands, managementCommands)
+			if got := int(connections.Load()); got != tc.connections || originalCloses != 1 {
+				t.Fatalf("opened %d connections (want %d) and closed the original %d times (want 1)", got, tc.connections, originalCloses)
+			}
+			traceLines := TraceLinesFromError(err)
+			if err == nil {
+				traceLines = response.traceLines
+			}
+			trace := strings.Join(traceLines, "\n")
+			if strings.Contains(trace, "APDU -> 02 a4 04 00") || strings.Contains(trace, "APDU -> 82 ca 01 04") {
+				t.Fatalf("trace included the hardware serial exchange: %s", trace)
+			}
+			if tc.preflight != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.preflight) ||
+					tc.preflightErr != nil && !errors.Is(err, tc.preflightErr) ||
+					generationCommands != 0 || managementCommands != 0 {
+					t.Fatalf("preflight error = %v, generation commands = %d, management commands = %d", err, generationCommands, managementCommands)
 				}
 				return
 			}
-			var mutation *adapters.SlotMutationError
-			stage := adapters.StageGenerateKey
-			if tc.mode == "malformed" {
-				stage = "decode generated public key"
+			if tc.success {
+				if err != nil || !response.Result.(MutationResult).Changed {
+					t.Fatalf("generation response = %+v, error = %v", response.Result, err)
+				}
+			} else {
+				var mutation *adapters.SlotMutationError
+				stage := adapters.StageGenerateKey
+				if tc.mode == "malformed" {
+					stage = "decode generated public key"
+				}
+				if !errors.As(err, &mutation) || mutation.Stage != stage || tc.fault != "" && !errors.Is(err, sim.ErrTransport) {
+					t.Fatalf("generation error = %v, expected stage %q and underlying fault %q", err, stage, tc.fault)
+				}
+				notSent := tc.fault == sim.FaultRejectBefore
+				mayHaveChanged := !notSent && tc.mode != "refusal"
+				if errors.Is(err, iso7816.ErrNotTransmitted) != notSent || mutation.PrivateKeyMayHaveChanged != mayHaveChanged {
+					t.Fatalf("generation has incorrect transmission evidence: %v", err)
+				}
+				mapped := (&ErrorMapper{}).Map(err)
+				if mapped.Code != "partial-failure" || mapped.ExitCode != 7 ||
+					strings.Contains(mapped.Message, "both public objects are empty") != tc.found ||
+					strings.Contains(mapped.Message, "may predate this attempt") != tc.found ||
+					strings.Contains(mapped.Hint, "key delete") || strings.Contains(mapped.Message, "response was lost") {
+					t.Fatalf("mapped error = %+v", mapped)
+				}
+				if tc.closeErr != nil {
+					if !errors.Is(err, tc.closeErr) ||
+						!strings.Contains(mapped.Message, "Closing the original card connection failed") ||
+						!strings.Contains(mapped.Message, "read-only inspection was skipped") ||
+						!strings.Contains(mapped.Hint, "piv slot show 9a") ||
+						strings.Contains(mapped.Message+mapped.Hint, tc.closeErr.Error()) {
+						t.Fatalf("cleanup failure lost a cause or disclosed private details: %v, hint %q", mapped, mapped.Hint)
+					}
+				}
 			}
-			if !errors.As(err, &mutation) || mutation.Stage != stage || tc.fault != "" && !errors.Is(err, sim.ErrTransport) {
-				t.Fatalf("generation error = %v, expected stage %q and underlying fault %q", err, stage, tc.fault)
-			}
-			notSent := tc.fault == sim.FaultRejectBefore
-			mayHaveChanged := !notSent && tc.mode != "refusal"
-			if errors.Is(err, iso7816.ErrNotTransmitted) != notSent || mutation.PrivateKeyMayHaveChanged != mayHaveChanged {
-				t.Fatalf("generation has incorrect transmission evidence: %v", err)
-			}
-			mapped := (&ErrorMapper{}).Map(err)
-			if mapped.Code != "partial-failure" || mapped.ExitCode != 7 ||
-				strings.Contains(mapped.Message, "both public objects are empty") != tc.found ||
-				strings.Contains(mapped.Message, "may predate this attempt") != tc.found ||
-				strings.Contains(mapped.Hint, "key delete") || strings.Contains(mapped.Message, "response was lost") {
-				t.Fatalf("mapped error = %+v", mapped)
-			}
-			if connections != tc.connections || generationCommands != 1 || managementCommands != 4 {
-				t.Fatalf("connections = %d (want %d), generation commands = %d, management commands = %d", connections, tc.connections, generationCommands, managementCommands)
+			if generationCommands != 1 || managementCommands != 4 && !tc.success {
+				t.Fatalf("generation commands = %d, management commands = %d", generationCommands, managementCommands)
 			}
 
-			trace := strings.Join(TraceLinesFromError(err), "\n")
-			if !strings.Contains(trace, "APDU -> 00 47") || strings.Contains(trace, "APDU -> 82 ca 01 04") {
-				t.Fatalf("generation trace omitted the command or included the hardware serial exchange: %s", trace)
+			if !strings.Contains(trace, "APDU -> 00 47") {
+				t.Fatalf("generation trace omitted the command: %s", trace)
 			}
 			conn, err := device.Connect()
 			if err != nil {
@@ -184,12 +245,40 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 
 func fusionGenerationTestExchange(conn piv.Card, raw []byte, mode string, cancel context.CancelFunc) ([]byte, error) {
 	switch raw[1] {
+	case 0xA4:
+		if raw[0] == 0x02 {
+			switch mode {
+			case "serial select unsupported":
+				return []byte{0x68, 0x81}, nil
+			case "serial select continuation status":
+				return []byte{0x61, 0x01}, nil
+			}
+		}
 	case 0xCA:
 		switch mode {
 		case "unknown serial":
 			return []byte{0x01, 0x04, 0x00, 0x90, 0x00}, nil
+		case "serial refused":
+			return []byte{0x6A, 0x82}, nil
 		case "serial transport error":
 			return nil, sim.ErrTransport
+		case "serial transport status":
+			return nil, errors.Join(sim.ErrTransport, adapters.ErrSerialNumberUnsupported, iso7816.StatusError(iso7816.SwFileNotFound))
+		case "serial denied":
+			return []byte{0x69, 0x82}, nil
+		case "serial continuation status":
+			return []byte{0x61, 0x01}, nil
+		case "serial short APDU":
+			return []byte{0x90}, nil
+		case "serial bad length":
+			return []byte{0x01, 0x04, 0x02, 0x37, 0x90, 0x00}, nil
+		case "serial bad header":
+			return []byte{0x01, 0x05, 0x01, 0x37, 0x90, 0x00}, nil
+		case "serial refusal with data":
+			return []byte{0x37, 0x6A, 0x82}, nil
+		case "serial canceled":
+			cancel()
+			return []byte{0x6A, 0x82}, nil
 		}
 	case 0x47:
 		if mode == "refusal" {
@@ -212,8 +301,10 @@ func fusionGenerationTestExchange(conn piv.Card, raw []byte, mode string, cancel
 		switch mode {
 		case "continuation unsent":
 			return nil, iso7816.ErrNotTransmitted
-		case "continuation status":
+		case "continuation status", "serial continuation status":
 			return []byte{0x6A, 0x82}, nil
+		case "serial select continuation status":
+			return []byte{0x6E, 0x00}, nil
 		}
 	}
 	return conn.Transmit(raw)
