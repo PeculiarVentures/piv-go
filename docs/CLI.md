@@ -221,7 +221,9 @@ command is needed and can fall back to replacement with `--allow-replacement`.
 A `partial-failure` identifies the failed stage and reports
 whether the private key may have changed. If all writes finish and transaction
 cleanup fails, the CLI reports that the operation completed before the cleanup
-error.
+error. If a SafeNet Fusion loses the response to `key generate`, the CLI
+reconnects and checks whether the slot now holds a generated key without its
+public key. If so, the error says how to delete it.
 
 YubiKey slot policies: `key generate` and `key import` accept
 `--pin-policy never|once|always` and `--touch-policy never|always|cached`

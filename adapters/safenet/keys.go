@@ -19,6 +19,11 @@ import (
 // GenerateKey replaces the slot's key and public objects, including its old
 // certificate. It confirms generation metadata and the new mirror in the same
 // transaction. An interruption during preparation may leave changes in place.
+//
+// If the response to the generation command is lost, the card may still have
+// created the key. The error is then an adapters.SlotMutationError with stage
+// adapters.StageGenerateKey and no status word. On a Fusion, open a new
+// connection and call FusionHasGeneratedKey before retrying.
 func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte) (_ crypto.PublicKey, err error) {
 	tracker := operation.New(piv.OperationGenerateKey)
 	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
@@ -43,10 +48,10 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 	if err := a.prepareGenerateKey(session, slot, algorithm); err != nil {
 		return nil, err
 	}
-	generate := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "generate command", Role: operation.Target, Slot: byte(slot)})
+	generate := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: adapters.StageGenerateKey, Role: operation.Target, Slot: byte(slot)})
 	key, err := generate.GenerateKeyPair(slot, algorithm)
 	if err != nil {
-		return nil, safeNetMutation(slot, "generate key", "generate command", internalutil.CardWriteMayHaveChanged(err), err)
+		return nil, safeNetMutation(slot, "generate key", adapters.StageGenerateKey, internalutil.CardWriteMayHaveChanged(err), err)
 	}
 	if err := a.finalizeGenerateKey(session, slot, algorithm, key); err != nil {
 		return key, err
@@ -89,9 +94,9 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	if err := readMetadata(session.Client, slot); err != nil {
 		return err
 	}
-	parametersLoaded := algorithm == piv.AlgECCP256
+	parametersLoaded := algorithm == piv.AlgECCP256 || algorithm == piv.AlgECCP384
 	if parametersLoaded {
-		if err := loadECCP256Parameters(session.Client, slot, generationTag, algorithm); err != nil {
+		if err := loadECParameters(session.Client, slot, generationTag, algorithm); err != nil {
 			return err
 		}
 	}
@@ -239,8 +244,14 @@ func generationMetadataFields(data []byte) ([]*iso7816.TLV, error) {
 	return fields, nil
 }
 
-func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
-	for index, parameter := range internalutil.SafeNetP256Parameters() {
+// loadECParameters writes the curve parameters the card needs before it can
+// generate an EC key. A tested Fusion refused P-384 generation without them.
+func loadECParameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
+	parameters := internalutil.SafeNetP256Parameters()
+	if algorithm == piv.AlgECCP384 {
+		parameters = internalutil.SafeNetP384Parameters()
+	}
+	for index, parameter := range parameters {
 		write := operationbridge.WithOperationStep(client, operation.Step{Stage: "load ECC parameters", Role: operation.Prepare, Object: tag, Slot: byte(slot)})
 		if err := write.PutData(tag, encodeKeyComponent(0x7F49, algorithm, parameter.Tag, parameter.Value)); err != nil {
 			return safeNetWriteError(slot, "generate key", "load ECC parameters", index > 0, err)

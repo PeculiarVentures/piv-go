@@ -14,6 +14,7 @@ import (
 // the short-APDU limit go out as chained short APDUs (CLA 0x10), exactly
 // like Sign, so legacy firmware without extended-APDU support answers
 // instead of rejecting with 6700; the challenge padding itself is untouched.
+// A client from WithRSACommandChaining does the same for RSA-3072/4096.
 // On a shared connection use the scoped client from WithTransaction to keep
 // all command fragments together.
 func (c *Client) Authenticate(algorithm byte, slot Slot, challenge []byte) ([]byte, error) {
@@ -41,7 +42,7 @@ func (c *Client) Authenticate(algorithm byte, slot Slot, challenge []byte) ([]by
 		resp *iso7816.Response
 		err  error
 	)
-	if algorithm == AlgRSA1024 || algorithm == AlgRSA2048 {
+	if c.chainsAuthenticate(algorithm) {
 		resp, err = c.sendAuthenticate(cmd)
 	} else {
 		resp, err = c.sendCommand(cmd)

@@ -135,7 +135,8 @@ virtual mode.
 
 The simulator generates and signs with RSA-1024, RSA-2048, P-256, and
 P-384 in the four primary slots. Generation uses the SafeNet adapter and
-management authentication, including the P-256 parameter writes.
+management authentication, including the P-256 and P-384 parameter writes.
+GENERATE for P-384 without those writes returns `6A80`, as on a physical card.
 `piv.Client.SignRSA` and `piv.Client.SignECDSA` exercise the generated keys
 after PIN verification. The key survives certificate replacement or removal
 and reopens with the card snapshot. A slot reset clears the private key and

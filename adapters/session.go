@@ -97,8 +97,21 @@ type Runtime struct {
 	Adapter Adapter
 }
 
+// RSACommandChainingAdapter reports readers whose cards need every RSA private
+// operation sent as short chained commands instead of one extended APDU.
+// The check must use session details only and perform no card I/O.
+type RSACommandChainingAdapter interface {
+	RequiresRSACommandChaining(session *Session) bool
+}
+
 // NewRuntime creates a runtime from an already prepared session and adapter.
+// If the adapter requires RSA command chaining for this session, NewRuntime
+// replaces session.Client with a client for the same connection that uses it.
+// Take the client from the session after this call.
 func NewRuntime(session *Session, adapter Adapter) *Runtime {
+	if chaining, ok := adapter.(RSACommandChainingAdapter); ok && session != nil && chaining.RequiresRSACommandChaining(session) {
+		session.Client = session.Client.WithRSACommandChaining()
+	}
 	return &Runtime{Session: session, Adapter: adapter}
 }
 

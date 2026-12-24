@@ -454,7 +454,7 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 		return err == nil, err
 	})
 	if err != nil && !changed {
-		return Response{}, err
+		return Response{}, s.checkLostGeneration(ctx, target, request, err)
 	}
 	response = Response{Command: "key-generate", Target: target.Summary, Result: MutationResult{Action: "key-generate", Changed: changed, Algorithm: request.AlgorithmName}}
 	response.traceLines = target.TraceLines()

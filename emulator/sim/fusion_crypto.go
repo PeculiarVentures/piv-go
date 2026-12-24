@@ -23,8 +23,12 @@ func fusionPrimarySlot(tag uint) byte {
 
 var fusionP256Parameters = internalutil.SafeNetP256Parameters()
 
+// fusionECSetup records which primary slot has a complete set of curve
+// parameters for a following GENERATE and which algorithm they belong to.
+type fusionECSetup struct{ slot, algorithm byte }
+
 // The generation flow may clear the slot's public aliases after sending
-// the same six domain parameters that begin a P-256 import.
+// the same six domain parameters that begin an EC import.
 func fusionGenerationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bool {
 	if cmd.CLA != 0 {
 		return false
@@ -47,8 +51,8 @@ func fusionGenerationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bo
 
 func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
 	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
-	p256Ready := session.fusionP256Ready == cmd.P2
-	session.fusionP256Ready = 0
+	ready := session.fusionECReady
+	session.fusionECReady = fusionECSetup{}
 	tag := profile.FusionGenerationTag(cmd.P2)
 	if cmd.P1 != 0 || tag == 0 {
 		return resp, nil
@@ -71,9 +75,15 @@ func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Comm
 	if keyType == "" {
 		return resp, nil
 	}
-	if algorithm == piv.AlgECCP256 && !p256Ready {
-		resp.SW = swConditions
-		return resp, nil
+	if ready != (fusionECSetup{cmd.P2, algorithm}) {
+		switch algorithm {
+		case piv.AlgECCP256:
+			resp.SW = swConditions
+			return resp, nil
+		case piv.AlgECCP384:
+			// A physical Fusion returned 6A80 without the curve parameters.
+			return resp, nil
+		}
 	}
 	key, err := cardcrypto.Generate(keyType)
 	if err != nil {

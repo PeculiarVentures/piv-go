@@ -373,6 +373,55 @@ responses matched byte for byte. Other response differences included
 synthetic device data, opaque descriptors, DF39, challenges, and neighboring
 objects.
 
+## RSA-3072 signing transport
+
+On 2026-12-24, a Fusion with admin applet `v4.00` was tested on macOS arm64
+over T=1 with a synthetic RSA-3072 key imported in slot `83`.
+
+| `GENERAL AUTHENTICATE` form | Result |
+| --- | --- |
+| One extended APDU, `00 87 05 83`, `Lc=394` | No response. The reader reported a mute card until it was reinserted. Observed once and not repeated. |
+| `10 87 05 83` with 216 bytes, then `00 87 05 83` with 178 bytes | `9000` for the first fragment, then `6188` and a 384-byte signature. OpenSSL verified it. |
+
+The tests do not show whether the card, reader or macOS driver causes the
+failure. `adapters.NewRuntime` therefore configures Fusion sessions to chain
+all RSA private operations. Take the client from `runtime.Session.Client`.
+A client created separately with `piv.NewClient` keeps the extended form for
+RSA-3072 unless you call `WithRSACommandChaining`. Other devices keep their
+existing framing. The Fusion simulator rejects an extended private-key
+command as unmodeled.
+
+## P-384 generation setup
+
+On 2026-12-24, the same card refused to generate P-384 in `9A` with `6A80`
+when `GENERATE` was sent without curve parameters. P-256 generation in the
+same slot succeeded after writing its six parameters. The refused attempt left
+no public object, but the slot metadata changed to `8A=04`, `80=14`, `9D=00`.
+The adapter now writes the six P-384 parameters to the slot's `FF90xx` object
+before `GENERATE`, in the order used by vendor import.
+
+## Lost RSA-2048 generation response
+
+On 2026-12-24, RSA-2048 generation on the same card created the key, but the
+host never received the response. This happened in `9A` with this SDK and in
+`9D` with the vendor PKCS#11 module, whose `SCardTransmit` failed with
+`0x80100016` after five seconds. The slot metadata then read `8A=05`, `80=07`,
+`9D=55`. Both runs used the same macOS host and reader. The cause is not
+confirmed, but the timing suggests a timeout in the reader or its driver.
+
+The lost response held the only copy of the public key, so the new key is
+unusable. `GenerateKey` returns an `adapters.SlotMutationError` with stage
+`adapters.StageGenerateKey`. On a new connection, `FusionHasGeneratedKey`
+reports whether the slot metadata describes a generated key of the requested
+algorithm. It cannot tell a new key from a generated key of the same algorithm
+that was in the slot before. Reads may fail at first: after the vendor run,
+the first one failed and the next succeeded.
+
+`piv key generate` makes this check itself, with up to three attempts, and
+reports the key it finds. It does not delete the key or generate again. On
+2026-12-24, it found the key in `9D` on the same card after the response was
+lost again. `piv key delete` then returned the slot to its empty state.
+
 ## Managed key import
 
 The SafeNet adapter and `piv key import` accept any of the 24 PIV key slots
