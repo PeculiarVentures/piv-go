@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -19,6 +20,13 @@ import (
 // GenerateKey replaces the slot's key and public objects, including its old
 // certificate. It confirms generation metadata and the new mirror in the same
 // transaction. An interruption during preparation may leave changes in place.
+//
+// After a lost generation response the card may already have created the key.
+// An adapters.SlotMutationError at adapters.StageGenerateKey with
+// PrivateKeyMayHaveChanged and no direct rejection denotes an uncertain write.
+// On a new Fusion connection, FusionGeneratedSlotPublicObjectsAbsent can
+// check the slot metadata and public storage. A matching metadata record
+// can also describe a key generated earlier.
 func (a *Adapter) GenerateKey(session *adapters.Session, slot piv.Slot, algorithm, pinPolicy, touchPolicy byte) (_ crypto.PublicKey, err error) {
 	tracker := operation.New(piv.OperationGenerateKey)
 	defer func() { err = operationbridge.FinishOperation(tracker, err) }()
@@ -43,10 +51,18 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 	if err := a.prepareGenerateKey(session, slot, algorithm); err != nil {
 		return nil, err
 	}
-	generate := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "generate command", Role: operation.Target, Slot: byte(slot)})
+	generate, proof := operationbridge.WithCommandEvidence(session.Client, operation.Step{Stage: adapters.StageGenerateKey, Role: operation.Target, Slot: byte(slot)})
 	key, err := generate.GenerateKeyPair(slot, algorithm)
 	if err != nil {
-		return nil, safeNetMutation(slot, "generate key", "generate command", internalutil.CardWriteMayHaveChanged(err), err)
+		keyMayHaveChanged := internalutil.CardWriteMayHaveChanged(err)
+		if isFusionReader(session.ReaderName) {
+			if proof.SuccessfulResponse() {
+				return nil, safeNetMutation(slot, "generate key", "decode generated public key", true, err)
+			}
+			_, directRejection := piv.CommandResponseStatus(err)
+			keyMayHaveChanged = !errors.Is(err, iso7816.ErrNotTransmitted) && (!directRejection || keyMayHaveChanged)
+		}
+		return nil, safeNetMutation(slot, "generate key", adapters.StageGenerateKey, keyMayHaveChanged, err)
 	}
 	if err := a.finalizeGenerateKey(session, slot, algorithm, key); err != nil {
 		return key, err
@@ -58,6 +74,17 @@ func (a *Adapter) generateKey(session *adapters.Session, slot piv.Slot, algorith
 // the same Session.WithTransaction scope through generation and finalization.
 func (a *Adapter) PrepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
 	return untrackedMutationError(piv.OperationPrepareGenerateKey, a.prepareGenerateKey(session, slot, algorithm))
+}
+
+// SupportsGenerationAlgorithm reports whether the SafeNet adapter accepts the
+// algorithm for generation. Individual cards may reject it.
+func (a *Adapter) SupportsGenerationAlgorithm(algorithm byte) bool {
+	switch algorithm {
+	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
@@ -72,9 +99,7 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	if err != nil {
 		return err
 	}
-	switch algorithm {
-	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
-	default:
+	if !a.SupportsGenerationAlgorithm(algorithm) {
 		return fmt.Errorf("unsupported SafeNet generation algorithm %02X", algorithm)
 	}
 	if err := authenticateForMutation(session, a); err != nil {
@@ -89,15 +114,19 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	if err := readMetadata(session.Client, slot); err != nil {
 		return err
 	}
-	parametersLoaded := algorithm == piv.AlgECCP256
-	if parametersLoaded {
-		if err := loadECCP256Parameters(session.Client, slot, generationTag, algorithm); err != nil {
-			return err
-		}
+	var parameters []iso7816.TLV
+	switch {
+	case algorithm == piv.AlgECCP256:
+		parameters = internalutil.SafeNetP256Parameters()
+	case algorithm == piv.AlgECCP384 && isFusionReader(session.ReaderName):
+		parameters = internalutil.SafeNetP384Parameters()
+	}
+	if err := loadECParameters(session.Client, slot, generationTag, algorithm, parameters); err != nil {
+		return err
 	}
 	clearMirror := operationbridge.WithOperationStep(session.Client, operation.Step{Stage: "clear previous mirror", Role: operation.Prepare, Object: mirrorTag, Slot: byte(slot)})
 	if err := clearMirror.PutData(mirrorTag, iso7816.EncodeTLV(0x53, nil)); err != nil {
-		return safeNetWriteError(slot, "generate key", "clear previous mirror", parametersLoaded, err)
+		return safeNetWriteError(slot, "generate key", "clear previous mirror", len(parameters) > 0, err)
 	}
 	standardTag, _ := piv.ObjectIDForSlot(slot) // generationObjectTag already validated the slot.
 	clearCert := operationbridge.WithOperationStep(session.Client, operation.Step{
@@ -239,8 +268,8 @@ func generationMetadataFields(data []byte) ([]*iso7816.TLV, error) {
 	return fields, nil
 }
 
-func loadECCP256Parameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte) error {
-	for index, parameter := range internalutil.SafeNetP256Parameters() {
+func loadECParameters(client *piv.Client, slot piv.Slot, tag uint, algorithm byte, parameters []iso7816.TLV) error {
+	for index, parameter := range parameters {
 		write := operationbridge.WithOperationStep(client, operation.Step{Stage: "load ECC parameters", Role: operation.Prepare, Object: tag, Slot: byte(slot)})
 		if err := write.PutData(tag, encodeKeyComponent(0x7F49, algorithm, parameter.Tag, parameter.Value)); err != nil {
 			return safeNetWriteError(slot, "generate key", "load ECC parameters", index > 0, err)
