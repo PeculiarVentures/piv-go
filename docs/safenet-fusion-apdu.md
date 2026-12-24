@@ -61,7 +61,7 @@ Do not confuse a leading data tag `61` with a trailing status `61xx`.
 | `00 CB 3F FF 05 5C 03 5F FF 12 05` | Token label. **Observed** 64 response bytes despite Le 5. **Host policy** looks for `80 00 11 01 <length> <text>` or uses printable text. It maps `eToken Fusion NFC PIV` and `Token Fusion NFC PIV` to `IDPrime PIV` for display. |
 | `00 CB 3F FF 03 5C 01 7E 00` | PIV Discovery object. **Observed** tag `7E` with application identifier `4F`. |
 | `81 CB DF 39 04` | **Observed** four opaque response data bytes. Their meaning is **unverified**. |
-| `81 CB DF 35 00` and `81 CB DF 34 00` | **Host policy** parses lists of three-byte identifiers for admin objects and public mirrors respectively. Discovery can omit `9E` entries. Use the [slot map](#slot-addresses) to resolve key references. |
+| `81 CB DF 35 00` and `81 CB DF 34 00` | Lists of three-byte identifiers for admin objects and public mirrors respectively. See [slot discovery](#slot-discovery) for the two admin objects with reference `9E`. |
 
 **Host policy.** Keep PIV selected on channel 0 for public reads, writes and
 authentication. Select admin on channel 1 for proprietary `81 CB` reads.
@@ -115,12 +115,33 @@ The four primary references are `9A` (authentication), `9C` (signature), `9D`
 with **`82` → `FFF30E` and `83` → `FFF327`**. Only from `84` through `95`
 do the mirrors form a consecutive run beginning at `FFF310`.
 
-For public storage, managed imports wrote only the mirror. Both addresses
-exposed templates in all exercised slots (all except occupied `9C`).
+### Slot discovery
+
+**Observed.** All four vendor deletion captures list both `FF840E` and
+`FF900E` in `DF35`. Both descriptors contain `83 01 9E`. Only `FF900E`
+is the mapped key container and has the key state field `9D`. Resolve
+the container by address, then check `83`. Taking the first match for
+`83=9E` would select `FF840E` in these captures.
+
+The [Fusion qualification fixture](../emulator/sim/fusion_qualification_test.go)
+also lists `FFF301` in `DF34`. The separate [initialization fixture](../adapters/safenet/testdata/initialize_token_apdu_trace.txt)
+omits `FF900E` from `DF35` and `FFF301` from `DF34`. **Host policy.**
+The [Fusion reset path](../adapters/safenet/initialization.go) handles
+`9E` explicitly even if those entries are missing.
+
+### Public storage
+
+**Observed.** Managed imports wrote the public key object only to the
+mirror. Both addresses exposed templates in all exercised slots (all
+except occupied `9C`).
 Certificate changes were visible through both addresses in the tested
 `83` and `9C` workflows.
 [CHUID](safenet-fusion.md#chuid-on-the-tested-device) also exposed matching
 data at `5FC102` and `FFF302` after writes through either address.
+In the vendor captures, the metadata read
+`81 CB 3F FF 05 4D 03 FF F3 02 00` returned `84 03 5F C1 02` inside
+`E2`, explicitly naming the standard CHUID address. The vendor captures
+do not establish an equivalent `84` field for each slot mirror.
 
 **Inferred.** These pairs can act as aliases on the tested configuration.
 Two empty reads cannot establish aliasing. Matching provisioned reads cannot
@@ -140,8 +161,14 @@ the four fields used for slot inspection has a one-byte value.
   99 02 FF FF 9C 02 FF FF 80 01 FF 9D 01 00 90 00
 ```
 
-Here `83` identifies the slot, `8A` tracks container status, `80` selects
-the algorithm and `9D` tracks key state. The value of `83` happens to equal
+The vendor captures show `E2 16 A0 0E` with 14 descriptor bytes for
+`9D` during import and for `9A`, `9C` and `9E` during deletion. All 20
+retired containers start with `E2 15 A0 0D` and 13 descriptor bytes in
+the deletion captures. Follow the TLV lengths to locate `83`.
+
+Within a mapped container, `83` identifies the slot, `8A` tracks container
+status, `80` selects the algorithm and `9D` tracks key state.
+The value of `83` happens to equal
 the last field's tag in this example. Parse the entire response, including
 fields following `E2`. The [parser](../adapters/safenet/keys.go) also accepts
 fields inside `E2` or its direct `A1` child.
@@ -304,9 +331,28 @@ workflows also exercised `9C`. Omitting P-384 parameters in `9A` produced
 `6A80` and [partial metadata](#container-metadata).
 The SDK accepts generation requests for RSA-1024 (`06`) and RSA-2048
 (`07`). The tested `9A` requests yielded `6A80` and a lost reply,
-respectively. Successful RSA generation on this setup remains **unverified**.
-See the [managed sequence fixture](../adapters/safenet/testdata/managed_generate_key_ecc_p256_9a_apdu_trace.txt)
+respectively. See the [managed sequence fixture](../adapters/safenet/testdata/managed_generate_key_ecc_p256_9a_apdu_trace.txt)
 and [P-384 and RSA transport changes](https://github.com/PeculiarVentures/piv-go/pull/78).
+
+### RSA-2048 in slot 9D
+
+**Observed.** Two [separate attempts outside the checker](safenet-fusion.md#hardware-qualification-matrix)
+used different GENERATE templates. The SafeNet PKCS#11 module included the
+public exponent 65537 in tag `81`. The CLI sent only the algorithm in `80`.
+
+```text
+> 00 47 00 9D 0A AC 08 80 01 07 81 03 01 00 01 00   SafeNet PKCS#11
+< no APDU response (SCardTransmit 0x80100016 after 5.006 s)
+> 00 47 00 9D 05 AC 03 80 01 07 00                  piv key generate
+< no APDU response
+```
+
+The PC/SC error is a transport result. Neither attempt returned a card
+status word or a public key. The CLI subsequently reported a generated
+RSA-2048 key with no stored public key. The saved `9D` inventories were
+taken after cleanup. **Unverified** whether either request created a
+usable key or why the responses were lost. Treat the outcome as
+[uncertain](#status-and-recovery) even when the exponent is explicit.
 
 ## Private key import
 
@@ -442,6 +488,12 @@ The SDK enables short RSA chaining for Fusion sessions. Direct callers
 can use `Client.WithRSACommandChaining`. The cause of the extended-command
 failure remains **unverified**.
 
+### Other private key operations
+
+**Unverified.** The available signing traces do not establish support
+for ECDH key agreement or RSA decryption, including in key management
+slot `9D`. Their request formats and access rules need separate evidence.
+
 ## Certificate replacement and removal
 
 **Host policy.** Read both public views before authenticating MGM. Compare
@@ -454,18 +506,24 @@ Install or renew   53 { 70 { <DER certificate> } 71 01 00 FE 00 }
 Recover a key      53 { 7F49 { <public fields> } 82 19 <marker> <alg> 71 01 00 FE 00 }
 ```
 
-- **Install or renew.** Write the certificate to the standard address.
-  Preserve a separate key template in the mirror where possible. If a
-  retired slot exposes matching templates through both views, the SDK
-  requires a recognized [Fusion label](#selection-and-identity) before
-  risking replacement of the only template. Verify the resulting views.
+- **Install or renew.** When both views expose matching key templates,
+  the SDK checks the [Fusion label](#selection-and-identity) before a
+  write could replace the only template. This guard covers independent
+  templates in [primary slots](../adapters/safenet/certificates.go) and
+  also covers recovered templates in [retired slots](../adapters/safenet/retired_certificates.go).
+  Preserve a separate template in the mirror where possible. Write the
+  certificate to the standard address and verify the resulting views.
 - **Remove only the certificate.** Retain an independent template if
   present. When both addresses expose only the certificate, recover its
   public key and write the recovered template through the mirror. The
   [SDK marker](../piv/public_key.go) is the 24 ASCII bytes
   `piv-go:public-key:cert:1` followed by the algorithm byte within tag
-  `82`. This records certificate provenance. Confirm certificate absence
-  and key equality. **Leave the component container untouched.**
+  `82`. This records certificate provenance. If the standard object still
+  holds the certificate after the key is preserved in an independent
+  mirror, clear the standard address with `53 00`. Skip that clear when
+  the mirror write already replaced the certificate in both views.
+  Confirm certificate absence and key equality. **Leave the component
+  container untouched.**
 
 **Observed.** In `83` with RSA-3072, both views exposed a 407-byte key
 template, then a 1,002-byte object after installation and renewal through
