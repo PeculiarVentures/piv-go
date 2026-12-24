@@ -141,6 +141,45 @@ func TestSafeNetFusionSlotShowTransactionFailure(t *testing.T) {
 	assertFusionImportTransactions(t, card, 2)
 }
 
+func TestSafeNetFusionWorkflowQualificationNotesCLI(t *testing.T) {
+	const skippedSlot = "The Fusion v4.00 hardware qualification run skipped slot 9C because it was occupied."
+	const skippedReset = "The Fusion v4.00 hardware qualification run skipped its planned slot reset."
+	const certificateExport = "Use cert export to save an existing certificate."
+	key := marshalFusionImportKey(t, newFusionImportKey(t, elliptic.P256(), 0))
+	for _, tc := range []struct {
+		command string
+		args    []string
+		flags   []string
+	}{
+		{"key-import", []string{"key", "import"}, []string{"--alg", "p256", "--in", "-"}},
+		{"key-delete", []string{"key", "delete"}, nil},
+		{"setup-reset-slot", []string{"setup", "reset-slot"}, nil},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			for _, slot := range []string{"9c", "9d", "82"} {
+				t.Run(slot, func(t *testing.T) {
+					device := newFusionImportDevice(t)
+					cli, stdout, _, _ := fusionImportTestCLI(t, device, "", key)
+					args := append(slices.Clone(tc.args), slot, "--dry-run", "--mgm-stdin", "--json")
+					if err := executeCLI(cli, append(args, tc.flags...)...); err != nil {
+						t.Fatalf("dry run: %v, output %s", err, stdout)
+					}
+					result := decodeFusionCommand[app.MutationResult](t, stdout, tc.command)
+					if result.Plan == nil {
+						t.Fatal("missing dry-run plan")
+					}
+					notes := result.Plan.Notes
+					if slices.Contains(notes, skippedSlot) != (slot == "9c") ||
+						slices.Contains(notes, skippedReset) != (tc.command == "setup-reset-slot") ||
+						slices.Contains(notes, certificateExport) != (slot == "82") {
+						t.Fatalf("unexpected qualification notes: %v", notes)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 	for _, tc := range []struct {
 		command             []string
@@ -186,7 +225,7 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 				t.Fatalf("clear preview = %+v", preview)
 			}
 			notes := strings.Join(preview.Plan.Notes, " ")
-			for _, expected := range []string{"Hardware qualification", "Use cert export to save an existing certificate", "Private-key state may be unknown", "does not authenticate"} {
+			for _, expected := range []string{"Fusion v4.00 hardware qualification matrix", "Use cert export to save an existing certificate", "Private-key state may be unknown", "does not authenticate"} {
 				if !strings.Contains(notes, expected) {
 					t.Fatalf("clear preview notes missing %q: %s", expected, notes)
 				}

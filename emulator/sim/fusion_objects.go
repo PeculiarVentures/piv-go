@@ -57,6 +57,7 @@ func fusionWriteGeneration(p profile.Profile, state *profile.State, session *car
 		after.PrivateKeyPKCS8 = nil
 	case bytes.Equal(value, []byte{0x7f, 0x49, 0}):
 		after.PublicPresent = false
+		after.Incomplete = false
 	default:
 		response.SW = swWrongData
 		if p.FusionSupportsImport(tag) {
@@ -64,11 +65,11 @@ func fusionWriteGeneration(p profile.Profile, state *profile.State, session *car
 		}
 		return response
 	}
-	if after.FusionGenerationState != before.FusionGenerationState {
-		state.FusionGeneration = maps.Clone(state.FusionGeneration)
+	if after.FusionGenerationState != before.FusionGenerationState || before.Incomplete != after.Incomplete {
 		if after.PrivatePresent || after.PublicPresent {
-			state.FusionGeneration[tag] = after
+			setFusionGenerationObject(state, tag, after)
 		} else {
+			state.FusionGeneration = maps.Clone(state.FusionGeneration)
 			delete(state.FusionGeneration, tag)
 		}
 	}
@@ -142,7 +143,9 @@ func fusionGenerationMetadata(tag uint, object profile.FusionGenerationObject) [
 		accessSize, reference = 5, byte(tag)+0x72
 	}
 	status, algorithm, public := byte(0x03), byte(0xff), byte(0)
-	if object.PrivatePresent || object.PublicPresent {
+	if object.Incomplete {
+		status, algorithm = 0x04, object.Algorithm
+	} else if object.PrivatePresent || object.PublicPresent {
 		status, algorithm = 0x05, object.Algorithm
 		if algorithm == 0 {
 			algorithm = 0x11 // Synthetic P-256 object markers.

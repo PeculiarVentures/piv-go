@@ -127,7 +127,7 @@ func (c *Conn) damage() {
 func (c *Conn) discardFusionImport() {
 	if c.dev.snapshot.Profile.FusionCrypto {
 		c.dev.session.fusionImport = nil
-		c.dev.session.fusionP256Ready = 0
+		c.dev.session.fusionECReady = fusionECSetup{}
 		c.framing.DiscardCommand(0xdb)
 	}
 }
@@ -220,12 +220,19 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	if reply != nil {
 		if cmd.Chain {
 			// The follow-up GENERATE and public alias clears are single frames.
-			d.session.fusionP256Ready = 0
+			d.session.fusionECReady = fusionECSetup{}
 		} else {
 			c.discardFusionImport()
 		}
 		e.SW = binary.BigEndian.Uint16(reply[len(reply)-2:])
 		return reply, nil
+	}
+
+	if fault := d.takeFault(e.Class, FaultRefuseGenerateKey); fault.Point != "" {
+		c.discardFusionImport()
+		e.Selector = piv.Slot(cmd.P2).String()
+		e.Fault, e.SW = fault.Point, swWrongData
+		return engine.Response(nil, e.SW), nil
 	}
 
 	before := d.snapshot.Current
@@ -240,6 +247,12 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		return nil, c.unmodeled(&e)
 	}
 	e.Selector = out.Selector
+	if out.SW == swOK && p.FusionCrypto && e.Class == CommandSign &&
+		cmd.CLA == 0 && cmd.Extended && !joined && cmd.P1 == piv.AlgRSA3072 && len(cmd.Data) == 394 {
+		// The observed single extended RSA-3072 command received no response.
+		c.damage()
+		return nil, ErrTransport
+	}
 	firstResponseLimit := p.MaxResponse
 	chunks := p.RSA2048FirstResponseChunks
 	variableRSA2048 := len(chunks) != 0 && out.SW == swOK && signChain && cmd.P1 == piv.AlgRSA2048 && cmd.Channel == 0

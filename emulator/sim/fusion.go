@@ -34,7 +34,7 @@ func dispatchFusion(p profile.Profile, state *profile.State, session *cardSessio
 	case cmd.INS == 0x87 && cmd.P1 == 0x08 && cmd.P2 == 0x9b:
 		return fusionAuthenticate(p, &state.MGM, session, challenge, cmd)
 	case p.FusionCrypto && cmd.INS == 0x47:
-		return fusionGenerateKey(state, session, cmd)
+		return fusionGenerateKey(p, state, session, cmd)
 	case p.FusionCrypto && cmd.INS == 0x87 && cmd.P2 != byte(piv.SlotManagement):
 		return fusionSign(state, session, cmd)
 	case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:

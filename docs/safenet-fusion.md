@@ -186,6 +186,7 @@ key deletion or a slot reset to recover a certificate.
 | Physical Fusion, 2026-12-08, applet version unrecorded | `9C`, P-256 | Both addresses returned the same certificate, renewal and recovered key. [Hardware results](#certificate-lifecycle-on-the-tested-device) |
 | Physical Fusion, 2026-12-14, applet version unrecorded | `9C`, P-256 | In each completed workflow, installation used a chained write to `5FC10A`. Certificate removal wrote `FFF30A`. All write frames returned `9000`. |
 | Physical Fusion, 2026-12-23, admin `v4.00` | `9D`, P-256, P-384, RSA-2048 and RSA-3072 | Vendor import exposed public templates through `FFF30B`. These captures do not establish alias behavior for retired certificates. |
+| Physical Fusion, 2026-12-24, admin `v4.00` | `83`, RSA-3072 | Managed installation and renewal through `5FC10E`, then certificate-only removal with public-key template recovery through `FFF327`. A fresh signature verified after recovery. [Hardware matrix](#hardware-qualification-matrix) |
 | `fusion-public@1`, simulated admin `v4.00` | Every slot `82`–`95` with P-256, P-384, RSA-2048 and RSA-3072 | Each pair shares one cell. Changes through either address appear in both views after reopening. |
 
 The [simulator matrix](../emulator/sim/fusion_retired_certificate_test.go)
@@ -208,8 +209,8 @@ Across 68 interruptions, the adapter returned `Unknown`, sent no further
 commands and left at least one readable copy of the public key. A failed
 `GET RESPONSE` cannot prove absence, even if it returns `6A82`.
 
-**Physical qualification of all 20 retired slots is pending.** On a
-disposable Fusion, record the admin version, slot and algorithm. Compare
+Physical qualification of the remaining retired-slot certificate cases is
+pending. On a disposable Fusion, record the admin version, slot and algorithm. Compare
 both addresses and neighboring slots after installation, renewal and
 certificate removal. Reconnect after each change, compare exported DER
 when present and verify a fresh private-key operation against the original
@@ -358,10 +359,10 @@ observations for `9D`. It models the same import protocol for `9A`, `9C`,
 `9E`, and retired slots `82`–`95`. It assumes an empty destination,
 consecutive component writes, publication on the last valid component,
 discard of interrupted staging, and PIN authorization for modeled private
-operations. PIN-authorized private operations on imported keys and import
-outside `9D` remain unqualified on hardware. The RSA-4096 result applies
-to this vendor encoding and request. Generation support is established
-separately from the import captures. [Import and deletion APDU evidence](https://github.com/PeculiarVentures/piv-go/issues/69)
+operations. The [managed SDK matrix](#hardware-qualification-matrix) covers
+imports and PIN-authorized signing across primary and retired slots. The
+RSA-4096 result applies to this vendor encoding and request.
+[Vendor import and deletion APDU evidence](https://github.com/PeculiarVentures/piv-go/issues/69)
 
 An offline replay used the five import and four deletion captures, with
 matching initial slot and CHUID sizes and 18 authentication replies
@@ -426,9 +427,9 @@ Ranges in each row advance together in hexadecimal order.
 | `84`–`95` | `FF9012`–`FF9023` | `5FC10F`–`5FC120` | `FFF310`–`FFF321` |
 
 The import and deletion captures contain 101 metadata replies for these
-24 objects. In every reply, field `83` matched the listed slot. Only `9D`
-has captured vendor import writes. The remaining slots use the Fusion
-simulator's mirror mappings and still require hardware qualification.
+24 objects. In every reply, field `83` matched the listed slot. The vendor
+import captures cover `9D`. See the [managed SDK matrix](#hardware-qualification-matrix)
+for qualification of the other mappings.
 After verifying empty key metadata, import accepts direct `GET DATA`
 responses of `6A82`, `6A88` or `6A80` for the selected slot's standard
 object and mirror as evidence of public-object absence. A complete
@@ -443,9 +444,8 @@ It requires `83=<slot>`, `8A=05`, `80=<vendor algorithm>`,
 and `9D=AA` in the post-import metadata, and checks that the mirror matches
 the write byte for byte. Generated keys retain their separate `9D=55`
 metadata check. The SDK splits chained PUT DATA at 216 bytes and omits Le on
-intermediate frames. The vendor capture used intermediate `Le=00`. Confirm
-the SDK framing, canonical RSA template, and single authentication on
-hardware. [Managed import evidence and qualification](https://github.com/PeculiarVentures/piv-go/issues/68)
+intermediate frames. The vendor capture used intermediate `Le=00`.
+[Managed import implementation history](https://github.com/PeculiarVentures/piv-go/issues/68)
 
 For `9D`, all 38 PUT DATA frame shapes and response statuses from the SDK
 using fresh synthetic keys matched the four vendor captures after masking per-key
@@ -471,22 +471,53 @@ the failed stage and whether the key or public storage may have changed. SDK
 APDU logging suppresses payloads during managed Fusion import. Custom
 transport implementations are responsible for their own logging.
 
-| Device and slot | Algorithm | Vendor hardware result | Managed SDK and CLI hardware qualification |
-| --- | --- | --- | --- |
-| Fusion, admin `v4.00`, `9D` | P-256 | Import and mirror readback passed | Pending |
-| Fusion, admin `v4.00`, `9D` | P-384 | Import and mirror readback passed | Pending |
-| Fusion, admin `v4.00`, `9D` | RSA-2048 | Import and mirror readback passed | Pending |
-| Fusion, admin `v4.00`, `9D` | RSA-3072 | Import and mirror readback passed | Pending |
-| Fusion, admin `v4.00`, `9A`, `9C`, `9E` | All four | No import writes captured | Pending |
-| Fusion, admin `v4.00`, `82`–`95` | All four | No import writes captured | Pending |
+## Hardware qualification matrix
 
-Start hardware qualification with a disposable card and an empty `9D`.
-For each slot and algorithm, use a fresh test key. After reconnecting,
-compare the public key and independently verify a PIN-authorized operation
-appropriate for that slot. Delete the test key, inspect the empty slot and
-re-import. Compare neighboring slot objects before and after the test.
-Repeat on another primary slot and on `82`, `83` and `95` before expanding
-the matrix. Record each result separately. RSA-4096 remains unsupported.
+On 2026-12-24, a standalone qualification checker exercised the managed SDK
+on one SafeNet eToken Fusion with admin applet `v4.00` over T=1 on macOS
+arm64. The unmodified `8070fae` build covered P-256 import in `9D`. The other
+97 passes used `8070fae` with local changes. These results apply to that
+card and reader. The [vendor module captures](#vendor-key-import-and-deletion)
+are a separate run, and the standalone `piv` CLI has separate offline tests
+and the individual hardware observation below.
+
+| Managed SDK operation | Slots | Algorithms | Physical checker outcome | Pairs |
+| --- | --- | --- | --- | ---: |
+| Import | `9A`, `9D`, `9E`, `82`–`95` | P-256, P-384, RSA-2048, RSA-3072 | Passed | 92 |
+| Import | `9C` | P-256, P-384, RSA-2048, RSA-3072 | Unrun, occupied slot | 4 |
+| Generate | `9A`, `9D`, `9E` | P-256, P-384 | Passed | 6 |
+| Generate | `9A` | RSA-1024 | Failed, `GENERATE` returned `6A80` after clearing both public objects | 1 |
+| Generate | `9A` | RSA-2048 | Failed, response lost. Readback showed `8A=05`, `80=07`, `9D=55` and both public objects empty | 1 |
+| Generate | `9C` | P-256, P-384, RSA-1024, RSA-2048 | Unrun, occupied slot | 4 |
+| Generate | `9D`, `9E` | RSA-1024, RSA-2048 | Unrun in the checker | 4 |
+| **Total** | | | **98 passed, 2 failed, 12 unrun** | **112** |
+
+The 98 passes include 92 imports across 23 slots and six EC generations.
+The checker verified key metadata, public-key readback and a PIN-authorized
+signature. After managed `DeleteKey`, it reopened the connection, confirmed
+the selected container and public objects were empty, and checked neighboring
+slots. `ResetSlot` was planned for `9C` and skipped. Full token reset was
+outside this campaign. Slot `9C` remained occupied and its recorded inventory
+matched before and after the campaign. A key fingerprint was unavailable for
+that comparison.
+
+The certificate workflow covered an RSA-3072 key in slot `83`. It installed
+and renewed a certificate through `5FC10E`, restored the public-key template
+through `FFF327` on certificate-only removal, then verified a fresh signature
+with the imported key before deleting it.
+
+An initial P-384 generation in `9A` returned `6A80` with no curve parameter
+writes. The container then reported `8A=04`, `80=14`, `9D=00`, which differs
+from its empty metadata. Preparation with the six curve parameters succeeded
+in all three exercised slots. Outside the checker, both the vendor PKCS#11
+module and `piv key generate` lost the RSA-2048 generation response in `9D`.
+The recorded inventories there were taken after cleanup. The vendor
+exchange reported about five seconds and PC/SC error `0x80100016`.
+
+An independent simulator run on `602ba3d` matched all 1,339 recorded
+`PUT DATA` and `GENERATE` frame shapes across the 98 physical passes.
+The comparison used recorded APDU fields, response lengths and status words.
+Command payload bytes were outside that comparison.
 
 ## Single-slot recovery
 
@@ -550,13 +581,14 @@ object can also empty the mirror when both share storage.
 | `GET RESPONSE` fails, the read is unverified, or the object is still populated | Stop. The response does not establish that the object is empty. |
 | `7F48` or `7F49` clear returns `6A82`, or required `FF90xx` metadata is missing | Stop. Component clears require success and empty metadata must be read back. |
 
-The hardware observations cover full reset. The shared-storage case for
-single-slot cleanup is tested by injecting responses in the simulator.
+The nine rejected-clear and readback observations come from full reset.
+Simulator fault injection exercises the shared-storage case for single-slot
+cleanup.
 
 In the four vendor deletion captures for `9D`, the module cleared the
-components first and the mirror last. The SDK used the same three clear
-commands in the simulator, in a different order, and also cleared the
-populated standard object. The order and extra write need hardware testing.
+components first and the mirror last. The SDK clears populated public objects
+first, then clears the generation container. The [hardware matrix](#hardware-qualification-matrix)
+records managed deletion, empty readback and neighbor checks on the tested card.
 
 Generation remains limited to primary slots. To retain the private key,
 use [certificate-only removal](#retired-slot-certificates). A

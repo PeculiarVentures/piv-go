@@ -95,7 +95,7 @@ func TestSafeNetKeyImportCLIDryRun(t *testing.T) {
 	}
 	plan := strings.ToLower(stdout.String())
 	if !strings.Contains(plan, "empty safenet fusion slot 82") || !strings.Contains(plan, "aes-128") || !strings.Contains(plan, "a live import checks") || strings.Contains(plan, "replace") ||
-		!strings.Contains(plan, "default pin and touch policies") || !strings.Contains(plan, "hardware qualification for this slot is pending") || !strings.Contains(plan, "use cert export to save an existing certificate") {
+		!strings.Contains(plan, "default pin and touch policies") || !strings.Contains(plan, "fusion v4.00 hardware qualification matrix") || !strings.Contains(plan, "use cert export to save an existing certificate") {
 		t.Fatalf("unexpected dry-run plan %s", stdout)
 	}
 	assertFusionImportTransactions(t, card, 1)

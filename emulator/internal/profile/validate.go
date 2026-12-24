@@ -279,7 +279,17 @@ func validateCells(p Profile, s State, checkFixtures bool) error {
 		}
 	}
 	for tag, object := range s.FusionGeneration {
-		if !p.FusionLifecycle || !FusionResettableGenerationTag(tag) || (!object.PrivatePresent && !object.PublicPresent) {
+		if !p.FusionLifecycle || !FusionResettableGenerationTag(tag) {
+			return errors.New("state.FusionGeneration has an invalid object")
+		}
+		if object.Incomplete {
+			if !p.FusionCrypto || tag != FusionGenerationTag(byte(piv.SlotAuthentication)) || object.Algorithm != piv.AlgECCP384 ||
+				object.PrivatePresent || object.PublicPresent || object.Imported || len(object.PrivateKeyPKCS8) != 0 {
+				return errors.New("state.FusionGeneration has an invalid incomplete key state")
+			}
+			continue
+		}
+		if !object.PrivatePresent && !object.PublicPresent {
 			return errors.New("state.FusionGeneration has an invalid object")
 		}
 		if object.Algorithm == 0 {

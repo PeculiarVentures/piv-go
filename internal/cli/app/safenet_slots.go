@@ -54,9 +54,9 @@ func fusionRetiredPublicReadError(err error, slot piv.Slot, object string, absen
 }
 
 func fusionSlotWorkflowNotes(slot piv.Slot) []string {
-	var notes []string
-	if slot != piv.SlotKeyManagement {
-		notes = append(notes, "Vendor hardware evidence covers slot 9D. Hardware qualification for this slot is pending.")
+	notes := []string{"See docs/safenet-fusion.md for the Fusion v4.00 hardware qualification matrix."}
+	if slot == piv.SlotSignature {
+		notes = append(notes, "The Fusion v4.00 hardware qualification run skipped slot 9C because it was occupied.")
 	}
 	if piv.IsRetiredSlot(slot) {
 		notes = append(notes, "Use cert export to save an existing certificate.")

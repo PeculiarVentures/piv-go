@@ -224,10 +224,10 @@ SafeNet Fusion supports [managed import into empty primary and retired PIV
 key slots](docs/safenet-fusion.md#managed-key-import), inspection,
 [certificate installation, renewal and removal](docs/safenet-fusion.md#retired-slot-certificates)
 and single-slot deletion. All 24 slots have simulator coverage. Key generation
-remains limited to primary Fusion slots. Physical-card traces cover vendor
-imports in `9D` and certificate changes with P-256 in `9C`. Hardware
-qualification of piv-go key import and retired-slot certificate changes
-is pending.
+remains limited to primary Fusion slots. One Fusion with admin applet
+`v4.00` passed 92 managed imports across 23 slots and six EC generations,
+each followed by managed deletion. An RSA-3072 certificate lifecycle also
+passed in slot `83`. [Physical qualification matrix](docs/safenet-fusion.md#hardware-qualification-matrix)
 
 `ManagedKeyState` distinguishes saved logical
 records from physical key state; `PublicKeyError` exposes contradictory or

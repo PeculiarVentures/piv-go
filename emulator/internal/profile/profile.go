@@ -371,6 +371,8 @@ type FusionGenerationObject struct {
 	Algorithm       byte   `json:",omitempty"`
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
 	Imported        bool   `json:",omitempty"` // Omitted in legacy snapshots.
+	// Incomplete marks the observed failed P-384 generation state in slot 9A.
+	Incomplete bool `json:",omitempty"`
 }
 
 // CellSpec supplies either an artifact reference or bytes in the named format.

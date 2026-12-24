@@ -23,8 +23,12 @@ func fusionPrimarySlot(tag uint) byte {
 
 var fusionP256Parameters = internalutil.SafeNetP256Parameters()
 
+// fusionECSetup records which primary slot has a complete set of curve
+// parameters for a following GENERATE and which algorithm they belong to.
+type fusionECSetup struct{ slot, algorithm byte }
+
 // The generation flow may clear the slot's public aliases after sending
-// the same six domain parameters that begin a P-256 import.
+// the same six domain parameters that begin an EC import.
 func fusionGenerationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bool {
 	if cmd.CLA != 0 {
 		return false
@@ -45,10 +49,10 @@ func fusionGenerationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bo
 	return found && bound && standard.Cell == alias.Cell && alias.WriteMGM && alias.ClearEmpty
 }
 
-func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
+func fusionGenerateKey(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
 	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
-	p256Ready := session.fusionP256Ready == cmd.P2
-	session.fusionP256Ready = 0
+	ready := session.fusionECReady
+	session.fusionECReady = fusionECSetup{}
 	tag := profile.FusionGenerationTag(cmd.P2)
 	if cmd.P1 != 0 || tag == 0 {
 		return resp, nil
@@ -71,9 +75,19 @@ func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Comm
 	if keyType == "" {
 		return resp, nil
 	}
-	if algorithm == piv.AlgECCP256 && !p256Ready {
-		resp.SW = swConditions
-		return resp, nil
+	if ready != (fusionECSetup{cmd.P2, algorithm}) {
+		switch algorithm {
+		case piv.AlgECCP256:
+			resp.SW = swConditions
+			return resp, nil
+		case piv.AlgECCP384:
+			if cmd.P2 == byte(piv.SlotAuthentication) && fusionAuthSlotEmpty(p, state, tag) {
+				setFusionGenerationObject(state, tag, profile.FusionGenerationObject{
+					Algorithm: algorithm, Incomplete: true,
+				})
+			}
+			return resp, nil
+		}
 	}
 	key, err := cardcrypto.Generate(keyType)
 	if err != nil {
@@ -87,17 +101,37 @@ func fusionGenerateKey(state *profile.State, session *cardSession, cmd apdu.Comm
 	if err != nil {
 		return modelResponse{}, err
 	}
-	state.FusionGeneration = maps.Clone(state.FusionGeneration)
-	if state.FusionGeneration == nil {
-		state.FusionGeneration = make(map[uint]profile.FusionGenerationObject)
-	}
-	state.FusionGeneration[tag] = profile.FusionGenerationObject{
+	setFusionGenerationObject(state, tag, profile.FusionGenerationObject{
 		FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
 		Algorithm:             algorithm,
 		PrivateKeyPKCS8:       der,
-	}
+	})
 	resp.Data, resp.SW = public, swOK
 	return resp, nil
+}
+
+// The failed generation was observed on 9A with an empty container and both
+// public views absent. Preserve an existing key or public object on rejection.
+func fusionAuthSlotEmpty(p profile.Profile, state *profile.State, generationTag uint) bool {
+	if _, exists := state.FusionGeneration[generationTag]; exists {
+		return false
+	}
+	for _, selector := range []uint{piv.ObjectCertPIVAuth, 0xfff305} {
+		binding, ok := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(selector)))
+		if !ok || state.Cells[binding.Cell].Present {
+			return false
+		}
+	}
+	return true
+}
+
+func setFusionGenerationObject(state *profile.State, tag uint, object profile.FusionGenerationObject) {
+	objects := maps.Clone(state.FusionGeneration)
+	if objects == nil {
+		objects = make(map[uint]profile.FusionGenerationObject)
+	}
+	objects[tag] = object
+	state.FusionGeneration = objects
 }
 
 func fusionSigningCommand(p profile.Profile, cmd apdu.Command) bool {

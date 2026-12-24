@@ -5,8 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
-	"maps"
-	"math/big"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -40,7 +38,7 @@ var fusionImportFields = map[byte][]fusionImportField{
 	piv.AlgRSA2048: fusionRSAImportFields(256),
 	piv.AlgRSA3072: fusionRSAImportFields(384),
 	piv.AlgECCP256: fusionECImportFields(fusionP256Parameters, 32),
-	piv.AlgECCP384: fusionECImportFields(fusionP384Parameters(), 48),
+	piv.AlgECCP384: fusionECImportFields(internalutil.SafeNetP384Parameters(), 48),
 }
 
 func fusionRSAImportFields(width int) []fusionImportField {
@@ -52,19 +50,6 @@ func fusionRSAImportFields(width int) []fusionImportField {
 		{outer: fusionPrivateComponent, tag: 0x96, width: width / 2}, // dQ
 		{outer: fusionPublicComponent, tag: 0x81, width: width},      // N
 		{outer: fusionPublicComponent, tag: 0x82, width: 3, exact: []byte{1, 0, 1}},
-	}
-}
-
-func fusionP384Parameters() []iso7816.TLV {
-	curve := elliptic.P384()
-	params := curve.Params()
-	return []iso7816.TLV{
-		{Tag: 0x81, Value: params.P.Bytes()},
-		{Tag: 0x82, Value: new(big.Int).Sub(params.P, big.NewInt(3)).Bytes()},
-		{Tag: 0x83, Value: params.B.Bytes()},
-		{Tag: 0x84, Value: internalutil.MustEncodeUncompressedPoint(curve, params.Gx, params.Gy)},
-		{Tag: 0x85, Value: params.N.Bytes()},
-		{Tag: 0x87, Value: []byte{0, 1}},
 	}
 }
 
@@ -125,8 +110,10 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 		next.parts[next.next] = bytes.Clone(data)
 		next.next++
 		session.fusionImport = &next
-		if algorithm == piv.AlgECCP256 && next.next == len(fusionP256Parameters) {
-			session.fusionP256Ready = fusionPrimarySlot(target)
+		if (algorithm == piv.AlgECCP256 || algorithm == piv.AlgECCP384) && next.next == len(fields)-2 {
+			if slot := fusionPrimarySlot(target); slot != 0 {
+				session.fusionECReady = fusionECSetup{slot, algorithm}
+			}
 		}
 		resp.SW = swOK
 		return resp
@@ -135,7 +122,7 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 	if !ok {
 		return resp
 	}
-	if before := state.FusionGeneration[target]; before.PrivatePresent || before.PublicPresent {
+	if before := state.FusionGeneration[target]; before.PrivatePresent || before.PublicPresent || before.Incomplete {
 		resp.SW = swConditions
 		return resp
 	}
@@ -143,17 +130,12 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 	if err != nil {
 		return resp
 	}
-	objects := maps.Clone(state.FusionGeneration)
-	if objects == nil {
-		objects = make(map[uint]profile.FusionGenerationObject)
-	}
-	objects[target] = profile.FusionGenerationObject{
+	setFusionGenerationObject(state, target, profile.FusionGenerationObject{
 		FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
 		Algorithm:             algorithm,
 		PrivateKeyPKCS8:       der,
 		Imported:              true,
-	}
-	state.FusionGeneration = objects
+	})
 	resp.SW = swOK
 	return resp
 }

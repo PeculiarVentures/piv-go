@@ -47,12 +47,13 @@ func TestFusionCryptoLifecycle(t *testing.T) {
 			if _, err := client.GenerateKeyPair(tc.slot, tc.algorithm); !iso7816.IsStatus(err, 0x6982) {
 				t.Fatalf("unauthorized generation: %v", err)
 			}
-			if tc.algorithm == piv.AlgECCP256 {
+			unprepared := map[byte]uint16{piv.AlgECCP256: 0x6985, piv.AlgECCP384: 0x6a80}
+			if status, ok := unprepared[tc.algorithm]; ok {
 				if err := rt.Session.AuthenticateManagementKey(adapter); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := client.GenerateKeyPair(tc.slot, tc.algorithm); !iso7816.IsStatus(err, 0x6985) {
-					t.Fatalf("P-256 generation without prepared parameters: %v", err)
+				if _, err := client.GenerateKeyPair(tc.slot, tc.algorithm); !iso7816.IsStatus(err, status) {
+					t.Fatalf("%s generation without prepared parameters: %v", tc.name, err)
 				}
 			}
 
