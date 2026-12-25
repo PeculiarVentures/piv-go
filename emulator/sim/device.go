@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -25,9 +25,7 @@ var (
 	ErrUnmodeled          = errors.New("sim: command is not modeled")
 	ErrTransport          = errors.New("sim: transport exchange failed")
 	ErrNoTransaction      = errors.New("sim: no transaction to end")
-	ErrProfileMismatch    = errors.New("sim: unexpected card profile")
-	ErrReaderNotFound     = errors.New("sim: reader not found")
-	ErrDuplicateReader    = errors.New("sim: duplicate reader")
+	ErrModelMismatch      = errors.New("sim: unexpected card model")
 	ErrInvalidFault       = errors.New("sim: invalid fault")
 	ErrUnusedFaults       = errors.New("sim: planned faults were not used")
 	ErrDurabilityDegraded = errors.New("sim: snapshot durability degraded")
@@ -40,8 +38,7 @@ var ErrRepositoryIO = errors.New("sim: repository I/O failure")
 // Info is a copy of the public metadata and diagnostic counters of a card.
 type Info struct {
 	ID                 string             `json:"id"`
-	ProfileID          string             `json:"profileID"`
-	ImageID            string             `json:"imageID"`
+	Model              string             `json:"model"`
 	AdapterKey         string             `json:"adapterKey"`
 	ReaderName         string             `json:"readerName"`
 	ReaderID           string             `json:"readerID"`
@@ -54,15 +51,15 @@ type Info struct {
 }
 
 type options struct {
-	expectedProfile string
+	expectedModel string
 }
 
 // Option configures the simulator before it opens a card.
 type Option func(*options)
 
-// WithExpectedProfile rejects a card from a different profile.
-func WithExpectedProfile(id string) Option {
-	return func(opts *options) { opts.expectedProfile = id }
+// WithExpectedModel rejects a card from a different model.
+func WithExpectedModel(id string) Option {
+	return func(opts *options) { opts.expectedModel = id }
 }
 
 func checkOptions(p profile.Profile, opts []Option) error {
@@ -72,8 +69,8 @@ func checkOptions(p profile.Profile, opts []Option) error {
 			opt(&cfg)
 		}
 	}
-	if cfg.expectedProfile != "" && cfg.expectedProfile != p.ID {
-		return ErrProfileMismatch
+	if cfg.expectedModel != "" && cfg.expectedModel != p.ID {
+		return ErrModelMismatch
 	}
 	return nil
 }
@@ -102,29 +99,28 @@ type Device struct {
 func (*Device) String() string   { return "sim.Device" }
 func (*Device) GoString() string { return "sim.Device" }
 
-// Create validates and publishes a new virtual card with explicit synthetic credentials.
-func Create(ctx context.Context, repo store.Repository, id string, image catalog.ImageSpec, creds *Credentials, opts ...Option) (*Device, error) {
-	p, initial, err := profile.Resolve(profile.Spec(image))
+// Create validates and publishes a new virtual card. Nil creds uses the model’s
+// factory test credentials.
+func Create(ctx context.Context, repo store.Repository, id string, spec Spec, creds *Credentials, opts ...Option) (*Device, error) {
+	p, err := resolveModel(spec.Model)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	if err := fillCredentials(p, &initial, creds); err != nil {
-		return nil, err
-	}
-	if err := seedYubiKeySigningFixtures(p, &initial); err != nil {
-		return nil, err
-	}
-	if err := profile.ValidateInitial(p, initial); err != nil {
+	initial, err := initialState(ctx, p, spec, creds)
+	if err != nil {
 		return nil, err
 	}
 	s := state.Snapshot{
-		Version: state.Version, ProfileID: p.ID, ImageID: image.ID, Identity: newIdentity(),
+		Version: state.Version, Model: p.ID, Identity: newIdentity(spec.Serial),
 		Initial: initial, Current: initial.Clone(),
 	}
 	data, err := s.Encode()
+	if errors.Is(err, state.ErrSnapshotTooLarge) {
+		return nil, errors.New("sim: encoded card specification exceeds the snapshot size limit")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +133,7 @@ func Create(ctx context.Context, repo store.Repository, id string, image catalog
 	return d, nil
 }
 
-// Open acquires an existing card and validates its snapshot against the built-in profile.
+// Open acquires an existing card and validates its snapshot against the built-in model.
 func Open(ctx context.Context, repo store.Repository, id string, opts ...Option) (*Device, error) {
 	lease, err := repo.Open(ctx, id)
 	if err != nil {
@@ -169,34 +165,11 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 }
 
 func snapshotOpenError(err error) error {
-	if _, hint := SnapshotDiagnostic(err); hint != "" {
+	if _, hint := simdiag.Describe(err); hint != "" {
 		// Open passes simulator errors or repository errors sanitized by repositoryError.
 		return fmt.Errorf("%w (%s)", err, hint)
 	}
 	return err
-}
-
-// SnapshotDiagnostic returns a safe message and recovery hint for snapshot errors.
-// It returns empty strings for other failures.
-func SnapshotDiagnostic(err error) (message, hint string) {
-	const recreate = "recreate the virtual card with piv sim create and a new card ID"
-	message, legacy := state.Diagnostic(err)
-	switch {
-	case errors.Is(err, store.ErrCorrupt):
-		if message == "" {
-			message = "virtual card snapshot is corrupt or invalid"
-		}
-		return message, recreate
-	case errors.Is(err, store.ErrUnsupportedVersion):
-		if message == "" {
-			message = "virtual card snapshot has an unsupported version"
-		}
-		if legacy {
-			return message, recreate
-		}
-		return message, "try a compatible or newer piv build, or recreate the virtual card with piv sim create and a new card ID"
-	}
-	return "", ""
 }
 
 func newDevice(lease store.Lease, p profile.Profile, s state.Snapshot, revision uint64) *Device {
@@ -209,16 +182,15 @@ func newDevice(lease store.Lease, p profile.Profile, s state.Snapshot, revision 
 	}
 }
 
-func newIdentity() state.Identity {
+func newIdentity(serial uint32) state.Identity {
 	var readerID [16]byte
-	var serial [4]byte
+	var generated [4]byte
 	_, _ = rand.Read(readerID[:])
-	var n uint32
-	for n == 0 {
-		_, _ = rand.Read(serial[:])
-		n = binary.BigEndian.Uint32(serial[:])
+	for serial == 0 {
+		_, _ = rand.Read(generated[:])
+		serial = binary.BigEndian.Uint32(generated[:])
 	}
-	return state.Identity{ReaderID: hex.EncodeToString(readerID[:]), Serial: n}
+	return state.Identity{ReaderID: hex.EncodeToString(readerID[:]), Serial: serial}
 }
 
 func (d *Device) lock()   { d.gate <- struct{}{} }
@@ -249,7 +221,7 @@ func (d *Device) Info() Info {
 	defer d.unlock()
 	s := d.snapshot
 	return Info{
-		ID: d.id, ProfileID: d.profile.ID, ImageID: s.ImageID, AdapterKey: d.profile.AdapterKey,
+		ID: d.id, Model: d.profile.ID, AdapterKey: d.profile.AdapterKey,
 		ReaderName: d.readerName, ReaderID: s.Identity.ReaderID, Serial: s.Identity.Serial,
 		ATR: slices.Clone(d.profile.ATR), Revision: d.revision, Counters: counters(s.Current),
 		DurabilityDegraded: d.durabilityDegraded, DroppedEvents: d.events.dropped(),
@@ -303,9 +275,9 @@ func (d *Device) resetSession() {
 	d.session = newCardSession(d.profile)
 }
 
-// RestoreImage publishes the initial image and resets the session. The device
+// RestoreInitial publishes the initial state and resets the session. The device
 // must have no active connection.
-func (d *Device) RestoreImage() error {
+func (d *Device) RestoreInitial() error {
 	d.lock()
 	defer d.unlock()
 	if d.stopped != nil {

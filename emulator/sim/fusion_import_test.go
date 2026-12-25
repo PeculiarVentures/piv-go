@@ -42,7 +42,7 @@ func TestFusionVendorImportLifecycle(t *testing.T) {
 
 			const id = "fusion-vendor-import"
 			repo := store.NewMemory()
-			device, kit := createTestCardFromSpec(t, repo, id, populatedFusionImage(t))
+			device, kit := createTestCardFromSpec(t, repo, id, populatedFusionSpec(t))
 			conn, client := selectedCard(t, device)
 			selectFusionAdmin(t, conn)
 			fusionImportSelectVendor(t, conn)
@@ -134,7 +134,7 @@ func checkFusionImportDeleted(t *testing.T, conn *sim.Conn, client *piv.Client, 
 }
 
 func TestFusionVendorImportRejectsRSA4096Component(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-rsa4096")
+	device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-rsa4096")
 	conn, _ := selectedCard(t, device)
 	selectFusionAdmin(t, conn)
 	fusionImportSelectVendor(t, conn)

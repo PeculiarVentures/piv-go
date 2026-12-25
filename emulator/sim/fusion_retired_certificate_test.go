@@ -76,7 +76,7 @@ func testFusionRetiredCertificateLifecycle(t *testing.T, target fusionImportTarg
 	slot := target.slot
 	standard := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, client := selectedCard(t, device)
 	var apduLogs fusionCertificateAPDUCounter
 	openSession := func() *adapters.Session {

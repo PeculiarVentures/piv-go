@@ -36,7 +36,7 @@ func TestFusionManagedImportFaultEvidence(t *testing.T) {
 			t.Parallel()
 			repo := store.NewMemory()
 			const id = "fusion-managed-import-fault"
-			device, kit := createTestCard(t, repo, "fusion-public@1", id)
+			device, kit := createTestCard(t, repo, fusionModel, id)
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
 			session, trace := fusionManagedImportSession(device, recorder, kit)
@@ -157,7 +157,7 @@ func TestFusionManagedImportChecksPreflightAndReadback(t *testing.T) {
 		{"different public mirror", object(fusionImportMirrorTag), fixture.canonicalMirror, other.canonicalMirror, 2, "verify imported public key", piv.Unknown, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-managed-import-readback")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-managed-import-readback")
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
 			transport := &fusionImportReplyOverride{
@@ -234,7 +234,7 @@ func TestFusionManagedImportRequiresDirectAbsenceStatus(t *testing.T) {
 		{"mirror object via continuation", fusionImportMirrorTag, "inspect mirror slot object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-managed-import-absence")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-managed-import-absence")
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
 			transport := &fusionContinuedAbsence{fusionImportRecorder: recorder, tag: tc.tag, status: iso7816.SwWrongData}
@@ -285,7 +285,7 @@ func TestFusionManagedImportFileNotFoundPreflight(t *testing.T) {
 			{name: "missing generation metadata", tag: target.generation, stage: "inspect import metadata", metadata: true},
 		} {
 			t.Run(target.slot.String()+"/"+tc.name, func(t *testing.T) {
-				device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-file-not-found")
+				device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-import-file-not-found")
 				conn, _ := selectedCard(t, device)
 				recorder := &fusionImportRecorder{Conn: conn}
 				var transport piv.Card

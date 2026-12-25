@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -21,8 +21,8 @@ import (
 )
 
 func TestSafeNetRetiredSlotShowCLI(t *testing.T) {
-	device := newFusionTestDevice(t, func(image *catalog.ImageSpec) {
-		image.FusionGeneration = map[uint]catalog.FusionGenerationState{0xff9010: {PrivatePresent: true}}
+	device := newFusionTestDevice(t, sim.Spec{
+		Slots: map[piv.Slot]sim.Slot{0x82: {Key: piv.AlgECCP256}},
 	})
 	occupied := showFusionSlot(t, device, "82")
 	if occupied.FusionContainerState != adapters.SlotStatePresent || occupied.KeyState != adapters.SlotStateUnknown ||
@@ -55,11 +55,8 @@ func TestSafeNetRetiredSlotShowCLI(t *testing.T) {
 func TestSafeNetFusionSlotShowDiagnostics(t *testing.T) {
 	const secret = "synthetic-credential-do-not-print"
 	const reader = "SafeNet eToken Fusion"
-	certificate, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
-	if !ok {
-		t.Fatal("missing synthetic certificate")
-	}
-	certObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, certificate.Data))
+	der := newFusionCertificateDER(t, newFusionImportKey(t, elliptic.P256(), 0), 1)
+	certObject := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, der))
 	wrongReference := []byte{0x83, 1, 0x83, 0x8A, 1, 3, 0x80, 1, 0xFF, 0x9D, 1, 0}
 	const communicationError = "Card communication failed while reading Fusion slot metadata"
 	for _, tc := range []struct {
@@ -189,10 +186,8 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 		{command: []string{"setup", "reset-slot"}, action: "setup-reset-slot", slot: "95", trace: "all"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
-			device := newFusionTestDevice(t, func(image *catalog.ImageSpec) {
-				// Slot 82 has independent synthetic container and certificate data.
-				image.Cells["object-0D"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-				image.FusionGeneration = map[uint]catalog.FusionGenerationState{0xff9010: {PrivatePresent: true, PublicPresent: true}}
+			device := newFusionTestDevice(t, sim.Spec{
+				Slots: map[piv.Slot]sim.Slot{0x82: {Key: piv.AlgECCP256, SyntheticCertificate: true}},
 			})
 			// Slot 95 holds a key imported through the full managed CLI path.
 			input := marshalFusionImportKey(t, newFusionImportKey(t, elliptic.P256(), 0))
@@ -205,7 +200,7 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 			if before.FusionContainerState != adapters.SlotStatePresent {
 				t.Fatalf("initial slot state = %+v", before)
 			}
-			assertFusionRetiredCertificate(t, device)
+			retiredCertificate := fusionRetiredCertificate(t, device)
 			unchanged := "95"
 			if tc.slot == "95" {
 				unchanged = "82"
@@ -260,7 +255,7 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 				cli, stdout, _, _ = fusionImportTestCLI(t, device, "", nil)
 				assertFusionImportError(t, executeCLI(cli, "cert", "export", "82", "--json"), stdout, 5, "not-found", "")
 			} else {
-				assertFusionRetiredCertificate(t, device)
+				assertFusionCertificateExport(t, device, "82", retiredCertificate)
 			}
 		})
 	}
@@ -269,9 +264,8 @@ func TestSafeNetRetiredSlotClearCLI(t *testing.T) {
 func TestSafeNetRetiredSlotClearFailureCLI(t *testing.T) {
 	for _, command := range [][]string{{"key", "delete"}, {"setup", "reset-slot"}} {
 		t.Run(strings.Join(command, "-"), func(t *testing.T) {
-			device := newFusionTestDevice(t, func(image *catalog.ImageSpec) {
-				image.Cells["object-0D"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-				image.FusionGeneration = map[uint]catalog.FusionGenerationState{0xff9010: {PrivatePresent: true, PublicPresent: true}}
+			device := newFusionTestDevice(t, sim.Spec{
+				Slots: map[piv.Slot]sim.Slot{0x82: {Key: piv.AlgECCP256, SyntheticCertificate: true}},
 			})
 			if err := device.InjectFault(sim.Fault{Class: sim.CommandPutDataFinal, Occurrence: 3, Point: sim.FaultRejectBefore}); err != nil {
 				t.Fatal(err)
@@ -362,21 +356,22 @@ func showFusionSlot(t *testing.T, device *sim.Device, slot string) app.SlotView 
 	return result
 }
 
-func assertFusionRetiredCertificate(t *testing.T, device *sim.Device) {
+func fusionRetiredCertificate(t *testing.T, device *sim.Device) []byte {
 	t.Helper()
-	fixture, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
-	if !ok {
-		t.Fatal("missing synthetic certificate")
-	}
 	cli, stdout, _, card := fusionImportTestCLI(t, device, "", nil)
 	if err := executeCLI(cli, "cert", "export", "82", "--format", "der", "--json"); err != nil {
 		t.Fatalf("export retired certificate: %v, output %s", err, stdout)
 	}
 	result := decodeFusionCommand[app.ArtifactResult](t, stdout, "cert-export")
-	if result.Kind != "certificate" || result.Format != "der" || result.Data != base64.StdEncoding.EncodeToString(fixture.Data) {
-		t.Fatal("retired certificate export differs from the seeded DER")
+	der, err := base64.StdEncoding.DecodeString(result.Data)
+	if result.Kind != "certificate" || result.Format != "der" || err != nil {
+		t.Fatal("retired certificate export has the wrong format")
+	}
+	if _, err := x509.ParseCertificate(der); err != nil {
+		t.Fatalf("retired certificate export is invalid DER: %v", err)
 	}
 	assertFusionImportTransactions(t, card, 2)
+	return der
 }
 
 func decodeFusionCommand[T any](t *testing.T, stdout *bytes.Buffer, command string) T {

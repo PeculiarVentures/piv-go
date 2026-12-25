@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -28,23 +27,19 @@ var updateAPDUBaseline = flag.Bool("update-simulator-apdu-baseline", false, "rew
 
 func TestSimulatorAPDUBaseline(t *testing.T) {
 	for _, model := range []struct {
-		name, image string
-		mgmAlg      byte
+		name   string
+		mgmAlg byte
 	}{
-		{"safenet-fusion-4.00", "fusion-public@1", piv.AlgAES128},
-		{"yubikey-neo-3.4.9", "neo-crypto@2", piv.Alg3DES},
-		{"yubikey-4-4.2.8", "yubikey4-crypto@2", piv.Alg3DES},
-		{"yubikey-5c-nfc-5.4.3", "yubikey5c-nfc-5-4-3-crypto@3", piv.Alg3DES},
-		{"yubikey-5c-nfc-5.7.3", "yubikey5c-nfc-5-7-3-crypto@1", piv.AlgAES192},
-		{"yubikey-5c-nfc-5.7.4", "yubikey5c-nfc-5-7-4-crypto@2", piv.AlgAES192},
+		{fusionModel, piv.AlgAES128},
+		{neoModel, piv.Alg3DES},
+		{yubiKey4Model, piv.Alg3DES},
+		{yubiKey543Model, piv.Alg3DES},
+		{yubiKey573Model, piv.AlgAES192},
+		{yubiKey574Model, piv.AlgAES192},
 	} {
 		t.Run(model.name, func(t *testing.T) {
-			image := testImage(t, model.image)
-			if image.Cells == nil {
-				image.Cells = make(map[string]catalog.CellSpec)
-			}
-			image.Cells["chuid"] = catalog.CellSpec{ArtifactID: "chuid-synthetic@1"}
-			d, kit := createCardFromSpec(t, store.NewMemory(), "baseline", image)
+			spec := sim.Spec{Model: model.name, Objects: map[uint][]byte{piv.ObjectCHUID: testArtifact(t, "chuid.tlv")}}
+			d, kit := createCardFromSpec(t, store.NewMemory(), "baseline", spec)
 			conn, err := d.Connect()
 			if err != nil {
 				t.Fatal(err)
@@ -56,12 +51,12 @@ func TestSimulatorAPDUBaseline(t *testing.T) {
 			trace.readObject("read CHUID", piv.ObjectCHUID, 16)
 			trace.readWithRejectedCommand()
 
-			fusion := model.mgmAlg == piv.AlgAES128
-			legacy := model.image == "neo-crypto@2" || model.image == "yubikey4-crypto@2"
+			fusion := model.name == fusionModel
+			legacy := model.name == neoModel || model.name == yubiKey4Model
 			if fusion {
 				trace.fusionIdentity()
 			} else {
-				trace.yubiKeyIdentity(legacy, model.image != "neo-crypto@2", model.image == "yubikey5c-nfc-5-7-4-crypto@2")
+				trace.yubiKeyIdentity(legacy, model.name != neoModel, model.name == yubiKey574Model)
 			}
 			trace.certificateLifecycle(kit.MGM(), model.mgmAlg, fusion)
 			trace.generateKey(fusion, legacy)
@@ -173,11 +168,8 @@ func (b *apduBaseline) certificateLifecycle(key []byte, algorithm byte, fusion b
 	b.tx("clear certificate without management authentication", clearFrame)
 	b.authenticateManagement(key, algorithm)
 
-	cert, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
-	if !ok {
-		b.t.Fatal("missing synthetic certificate")
-	}
-	value := append(iso7816.EncodeTLV(0x70, cert.Data), 0x71, 1, 0, 0xfe, 0)
+	cert := testArtifact(b.t, "certificate.der")
+	value := append(iso7816.EncodeTLV(0x70, cert), 0x71, 1, 0, 0xfe, 0)
 	object := iso7816.EncodeTLV(0x53, value)
 	payload := append(fusionImportSelector(tag), object...)
 	parts := slices.Collect(slices.Chunk(payload, 216))

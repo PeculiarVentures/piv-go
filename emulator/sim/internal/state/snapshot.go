@@ -5,15 +5,18 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"unicode/utf8"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 )
 
-const Version = 2
+const Version = 3
+
+// ErrSnapshotTooLarge identifies a snapshot that exceeds the repository size limit.
+var ErrSnapshotTooLarge = fmt.Errorf("%w: encoded simulator snapshot exceeds the size limit", store.ErrCorrupt)
 
 type Identity struct {
 	ReaderID string `json:"readerID"`
@@ -21,23 +24,25 @@ type Identity struct {
 }
 
 type Snapshot struct {
-	Version   int           `json:"stateVersion"`
-	ProfileID string        `json:"profileID"`
-	ImageID   string        `json:"imageID"`
-	Identity  Identity      `json:"identity"`
-	Initial   profile.State `json:"initial"`
-	Current   profile.State `json:"current"`
+	Version  int           `json:"stateVersion"`
+	Model    string        `json:"model"`
+	Identity Identity      `json:"identity"`
+	Initial  profile.State `json:"initial"`
+	Current  profile.State `json:"current"`
 }
 
 func (s Snapshot) Encode() ([]byte, error) {
 	data, err := json.Marshal(s)
-	if err != nil || len(data) > store.MaxStateBytes {
+	if err != nil {
 		return nil, fmt.Errorf("%w: cannot encode simulator snapshot", store.ErrCorrupt)
+	}
+	if len(data) > store.MaxStateBytes {
+		return nil, ErrSnapshotTooLarge
 	}
 	return data, nil
 }
 
-// Decode validates the persisted state against the current built-in profile.
+// Decode validates the persisted state against the current built-in model.
 func Decode(data []byte) (Snapshot, profile.Profile, error) {
 	if len(data) > store.MaxStateBytes || !utf8.Valid(data) {
 		return Snapshot{}, profile.Profile{}, invalid("snapshot encoding")
@@ -51,11 +56,12 @@ func Decode(data []byte) (Snapshot, profile.Profile, error) {
 		return Snapshot{}, profile.Profile{}, invalid("snapshot header")
 	}
 	switch *header.Version {
-	case 1:
-		return Snapshot{}, profile.Profile{}, decodeError{"virtual card uses legacy snapshot format version 1", store.ErrUnsupportedVersion, true}
+	case 1, 2:
+		message := fmt.Sprintf("virtual card uses legacy snapshot format version %d", *header.Version)
+		return Snapshot{}, profile.Profile{}, simdiag.NewSnapshotError(message, store.ErrUnsupportedVersion, true)
 	case Version:
 	default:
-		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot uses an unsupported state version", store.ErrUnsupportedVersion, false}
+		return Snapshot{}, profile.Profile{}, simdiag.NewSnapshotError("virtual card snapshot uses an unsupported state version", store.ErrUnsupportedVersion, false)
 	}
 
 	var s Snapshot
@@ -70,21 +76,18 @@ func Decode(data []byte) (Snapshot, profile.Profile, error) {
 	if s.Identity.Serial == 0 || !hexString(s.Identity.ReaderID, 16) {
 		return Snapshot{}, profile.Profile{}, invalid("identity")
 	}
-	if !profile.ValidVersionedID(s.ImageID) {
-		return Snapshot{}, profile.Profile{}, invalid("image ID")
+	if !profile.ValidModelID(s.Model) {
+		return Snapshot{}, profile.Profile{}, invalid("model ID")
 	}
-	if !profile.ValidVersionedID(s.ProfileID) {
-		return Snapshot{}, profile.Profile{}, invalid("profile ID")
-	}
-	p, ok := profile.Lookup(s.ProfileID)
+	p, ok := profile.Lookup(s.Model)
 	if !ok {
-		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot profile ID is unknown to this build", store.ErrUnsupportedVersion, false}
+		return Snapshot{}, profile.Profile{}, simdiag.NewSnapshotError("virtual card snapshot model ID is unknown to this build", store.ErrUnsupportedVersion, false)
 	}
-	if err := profile.ValidateInitial(p, s.Initial); err != nil {
-		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot initial state is incompatible with its profile", store.ErrCorrupt, false}
+	if err := profile.Validate(p, s.Initial); err != nil {
+		return Snapshot{}, profile.Profile{}, simdiag.NewSnapshotError("virtual card snapshot initial state is incompatible with its model", store.ErrCorrupt, false)
 	}
 	if err := profile.Validate(p, s.Current); err != nil {
-		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot current state is incompatible with its profile", store.ErrCorrupt, false}
+		return Snapshot{}, profile.Profile{}, simdiag.NewSnapshotError("virtual card snapshot current state is incompatible with its model", store.ErrCorrupt, false)
 	}
 	if s.Initial.PIN.Max != s.Current.PIN.Max || s.Initial.PUK.Max != s.Current.PUK.Max || s.Initial.MGM.Max != s.Current.MGM.Max {
 		return Snapshot{}, profile.Profile{}, invalid("retry limits")
@@ -101,23 +104,5 @@ func hexString(s string, size int) bool {
 }
 
 func invalid(field string) error {
-	return decodeError{"invalid virtual card " + field, store.ErrCorrupt, false}
-}
-
-type decodeError struct {
-	message string
-	kind    error
-	legacy  bool
-}
-
-func (e decodeError) Error() string { return e.message }
-func (e decodeError) Unwrap() error { return e.kind }
-
-// Diagnostic returns the fixed message and legacy flag from a decoder error.
-func Diagnostic(err error) (message string, legacy bool) {
-	var decoded decodeError
-	if errors.As(err, &decoded) {
-		return decoded.message, decoded.legacy
-	}
-	return "", false
+	return simdiag.NewSnapshotError("invalid virtual card "+field, store.ErrCorrupt, false)
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestFusionEndClearsScopedManagementAuthorization(t *testing.T) {
-	device, kit := createTestCardFromSpec(t, store.NewMemory(), "management-scope", populatedFusionImage(t))
+	device, kit := createTestCardFromSpec(t, store.NewMemory(), "management-scope", populatedFusionSpec(t))
 	conn, client := selectedCard(t, device)
 	if err := conn.Begin(); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestFusionTransactionBoundaryDiscardsPendingPutData(t *testing.T) {
 		{"nested end", 2, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCardFromSpec(t, store.NewMemory(), "boundary", populatedFusionImage(t))
+			device, kit := createTestCardFromSpec(t, store.NewMemory(), "boundary", populatedFusionSpec(t))
 			conn, client := selectedCard(t, device)
 			old := testReadObject(t, client, piv.ObjectCHUID)
 			want := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x6b}, 320))
@@ -108,7 +108,7 @@ func TestFusionTransactionBoundariesPreserveReadContinuation(t *testing.T) {
 		begin bool
 	}{{"begin", true}, {"end", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, _ := createTestCardFromSpec(t, store.NewMemory(), "continuation", populatedFusionImage(t))
+			device, _ := createTestCardFromSpec(t, store.NewMemory(), "continuation", populatedFusionSpec(t))
 			conn, client := selectedCard(t, device)
 			boundary := conn.Begin
 			if !tc.begin {
@@ -142,7 +142,7 @@ func TestFusionTransactionBoundariesPreserveReadContinuation(t *testing.T) {
 }
 
 func TestFusionAPDUDiscardsPendingReadContinuation(t *testing.T) {
-	device, _ := createCardFromSpec(t, store.NewMemory(), "abandoned-continuation", populatedFusionImage(t))
+	device, _ := createCardFromSpec(t, store.NewMemory(), "abandoned-continuation", populatedFusionSpec(t))
 	conn, client := selectedCard(t, device)
 	const firstSize = 256
 	left := len(testReadObject(t, client, piv.ObjectCertDigitalSig)) - firstSize
@@ -169,7 +169,7 @@ func TestFusionTransactionBoundaryDiscardsPreparedGeneration(t *testing.T) {
 			name = "begin"
 		}
 		t.Run(name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "generation-boundary")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "generation-boundary")
 			conn, client := selectedCard(t, device)
 			if !begin {
 				if err := conn.Begin(); err != nil {
@@ -202,7 +202,7 @@ func TestFusionTransactionBoundaryDiscardsPreparedGeneration(t *testing.T) {
 }
 
 func TestFusionRejectBeforeDiscardsPreparedGeneration(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "generation-reject-before")
+	device, kit := createTestCard(t, store.NewMemory(), fusionModel, "generation-reject-before")
 	conn, client := selectedCard(t, device)
 	fusionImportAuthenticate(t, conn, kit.MGM())
 	revision := device.Info().Revision

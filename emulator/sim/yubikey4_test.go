@@ -19,11 +19,10 @@ import (
 )
 
 const (
-	yubiKey4Image = "yubikey4-public@2"
-	wrongTestPIN  = "864297"
-	nextTestPIN   = "497632"
-	wrongTestPUK  = "86429731"
-	nextTestPUK   = "49763215"
+	wrongTestPIN = "864297"
+	nextTestPIN  = "497632"
+	wrongTestPUK = "86429731"
+	nextTestPUK  = "49763215"
 )
 
 var (
@@ -48,7 +47,7 @@ func TestYubiKey4CredentialRefusal(t *testing.T) {
 		for _, backend := range []string{"memory", "filesystem"} {
 			t.Run(tc.operation+"/"+backend, func(t *testing.T) {
 				repo := consumerRepository(t, backend)
-				device, kit := createTestCard(t, repo, yubiKey4Image, "refusal")
+				device, kit := createTestCard(t, repo, yubiKey4Model, "refusal")
 				_, rt, conn := selectTestCard(t, device)
 				trace := recordYubiKeyAPDUs(rt, conn)
 				before := device.Info()
@@ -75,8 +74,8 @@ func TestYubiKey4CredentialRefusal(t *testing.T) {
 
 				reopened := reopenTestCard(t, repo, "refusal")
 				client, rt, conn := selectTestCard(t, reopened)
-				if info := reopened.Info(); info.ProfileID != "yubikey4-4-2-8@2" || !maps.Equal(info.Counters, wantCounters) {
-					t.Fatalf("reopened profile and counters = %s, %v", info.ProfileID, info.Counters)
+				if info := reopened.Info(); info.Model != yubiKey4Model || !maps.Equal(info.Counters, wantCounters) {
+					t.Fatalf("reopened model and counters = %s, %v", info.Model, info.Counters)
 				}
 				if tc.operation == piv.OperationUnblockPIN {
 					if err := client.VerifyPIN(kit.PIN()); err != nil {
@@ -110,7 +109,7 @@ func TestYubiKey4CredentialRefusal(t *testing.T) {
 func TestYubiKeyCredentialRefusalWithoutProof(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		image       string
+		model       string
 		opaque      bool
 		dropVersion bool
 		faultClass  sim.CommandClass
@@ -118,14 +117,14 @@ func TestYubiKeyCredentialRefusalWithoutProof(t *testing.T) {
 		lastSW      uint16
 		outcome     piv.Outcome
 	}{
-		{name: "NEO", image: "neo-public@2", probe: true, lastSW: 0x9000, outcome: piv.Unknown},
-		{name: "opaque transport", image: yubiKey4Image, opaque: true, lastSW: 0x63c2, outcome: piv.Unknown},
-		{name: "version reply lost", image: yubiKey4Image, dropVersion: true, probe: true, lastSW: 0x9000, outcome: piv.Unknown},
-		{name: "version rejected before transmit", image: yubiKey4Image, faultClass: sim.CommandVendor, probe: true, outcome: piv.Unknown},
-		{name: "write rejected before transmit", image: yubiKey4Image, faultClass: sim.CommandChangeRef, outcome: piv.NotSent},
+		{name: "NEO", model: neoModel, probe: true, lastSW: 0x9000, outcome: piv.Unknown},
+		{name: "opaque transport", model: yubiKey4Model, opaque: true, lastSW: 0x63c2, outcome: piv.Unknown},
+		{name: "version reply lost", model: yubiKey4Model, dropVersion: true, probe: true, lastSW: 0x9000, outcome: piv.Unknown},
+		{name: "version rejected before transmit", model: yubiKey4Model, faultClass: sim.CommandVendor, probe: true, outcome: piv.Unknown},
+		{name: "write rejected before transmit", model: yubiKey4Model, faultClass: sim.CommandChangeRef, outcome: piv.NotSent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), tc.image, "missing-proof")
+			device, kit := createTestCard(t, store.NewMemory(), tc.model, "missing-proof")
 			client, rt, conn := selectTestCard(t, device)
 			var card piv.Card = conn
 			if tc.opaque {
@@ -174,12 +173,12 @@ func TestYubiKeyCredentialRefusalWithoutProof(t *testing.T) {
 }
 
 func TestQualifiedYubiKeyCredentialRejectionsUntilBlocked(t *testing.T) {
-	for _, image := range []string{"neo-public@2", yubiKey4Image} {
-		t.Run(image, func(t *testing.T) { checkQualifiedYubiKeyExhaustion(t, image) })
+	for _, model := range []string{neoModel, yubiKey4Model} {
+		t.Run(model, func(t *testing.T) { checkQualifiedYubiKeyExhaustion(t, model) })
 	}
 }
 
-func checkQualifiedYubiKeyExhaustion(t *testing.T, image string) {
+func checkQualifiedYubiKeyExhaustion(t *testing.T, model string) {
 	t.Helper()
 	for _, presentation := range []struct {
 		name    string
@@ -195,7 +194,7 @@ func checkQualifiedYubiKeyExhaustion(t *testing.T, image string) {
 		{piv.OperationUnblockPIN, []byte{0, 0x2c, 0, 0x80}, "puk", piv.CredentialPUK, piv.CredentialStepResetRetryCounter, admin.UnblockPIN},
 	} {
 		t.Run(presentation.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), image, "blocked")
+			device, kit := createTestCard(t, store.NewMemory(), model, "blocked")
 			_, rt, conn := selectTestCard(t, device)
 			trace := recordYubiKeyAPDUs(rt, conn)
 			wrong, original, next := wrongTestPIN, kit.PIN(), nextTestPIN
@@ -227,7 +226,7 @@ func checkQualifiedYubiKeyExhaustion(t *testing.T, image string) {
 					outcome := piv.Unknown
 					if attempt.sw == 0x63c2 {
 						wantAPDUs = append(wantAPDUs, yubiKeyVersionAPDU)
-						if image == yubiKey4Image {
+						if model == yubiKey4Model {
 							outcome = piv.Refused
 						}
 					}
@@ -251,7 +250,7 @@ func checkQualifiedYubiKeyExhaustion(t *testing.T, image string) {
 }
 
 func TestYubiKey4PassivePUKStatus(t *testing.T) {
-	device, _ := createTestCard(t, store.NewMemory(), yubiKey4Image, "passive-puk")
+	device, _ := createTestCard(t, store.NewMemory(), yubiKey4Model, "passive-puk")
 	_, rt, conn := selectTestCard(t, device)
 	trace := recordYubiKeyAPDUs(rt, conn)
 	before := device.Info()
@@ -272,9 +271,10 @@ func TestYubiKey4PassivePUKStatus(t *testing.T) {
 }
 
 func TestYubiKeyDeviceInfoRoundTrip(t *testing.T) {
-	for _, image := range []string{yubiKey4Image, "neo-public@1"} {
-		t.Run(image, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), image, "device-info")
+	for _, model := range []string{yubiKey4Model, neoModel} {
+		t.Run(model, func(t *testing.T) {
+			spec := sim.Spec{Model: model, Slots: map[piv.Slot]sim.Slot{piv.SlotAuthentication: {Key: piv.AlgECCP256}}}
+			device, kit := createTestCardFromSpec(t, store.NewMemory(), "device-info", spec)
 			client, rt, conn := selectTestCard(t, device)
 			yubiKey, ok := rt.Adapter.(*yubikey.Adapter)
 			if !ok {
@@ -283,16 +283,14 @@ func TestYubiKeyDeviceInfoRoundTrip(t *testing.T) {
 			if err := client.VerifyPIN(kit.PIN()); err != nil {
 				t.Fatal(err)
 			}
-			if image == yubiKey4Image {
-				assertPINSession(t, client, false, 3)
-			} else {
-				assertPINSession(t, client, true, -1)
-			}
+			assertPINSession(t, client, false, 3)
+			sign := privateOperationAPDU(piv.AlgECCP256, piv.SlotAuthentication, true, 0x81, make([]byte, 32))
+			assertAPDUStatus(t, conn, sign, iso7816.SwSuccess)
 			before := device.Info()
 			trace := recordYubiKeyAPDUs(rt, conn)
 			info, err := yubiKey.ReadDeviceInfo(t.Context(), rt.Session)
 			wantVersion := "4.2.8"
-			if image == yubiKey4Image {
+			if model == yubiKey4Model {
 				if err != nil || info.PIVVersion != wantVersion || info.FirmwareVersion != "4.2.8" ||
 					info.FirmwareSource != yubikey.DeviceFirmwareSelect || info.FirmwareError != nil ||
 					!info.HasSerial || info.Serial == 0 || info.Serial != before.Serial ||
@@ -306,6 +304,7 @@ func TestYubiKeyDeviceInfoRoundTrip(t *testing.T) {
 					[]byte{0, 0xa4, 4, 0, 11, 0xa0, 0, 0, 0x03, 0x08, 0, 0, 0x10, 0, 0x01, 0, 0},
 				)
 				assertPINSession(t, client, false, 3)
+				assertAPDUStatus(t, conn, sign, iso7816.SwSecurityNotSatisfied)
 				if err := client.VerifyPIN(kit.PIN()); err != nil {
 					t.Fatalf("fresh PIN verification after restoration: %v", err)
 				}
@@ -315,7 +314,8 @@ func TestYubiKeyDeviceInfoRoundTrip(t *testing.T) {
 					t.Fatalf("NEO device info should stop before selecting Management: %v", err)
 				}
 				trace.check(t, yubiKeyVersionAPDU)
-				assertPINSession(t, client, true, -1)
+				assertPINSession(t, client, false, 3)
+				assertAPDUStatus(t, conn, sign, iso7816.SwSuccess)
 			}
 			if after := device.Info(); after.Revision != before.Revision || !maps.Equal(after.Counters, before.Counters) {
 				t.Fatalf("device info changed revision or counters: %d, %v", after.Revision, after.Counters)

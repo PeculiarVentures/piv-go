@@ -17,7 +17,7 @@ func TestFusionIncompleteP384Generation(t *testing.T) {
 	const id = "fusion-incomplete-p384"
 	target := fusionPrimaryImportTargets[0]
 	repo := store.NewMemory()
-	dev, kit := createTestCard(t, repo, "fusion-public@1", id)
+	dev, kit := createTestCard(t, repo, fusionModel, id)
 	client, runtime, conn := selectTestCard(t, dev)
 	adapter := runtime.Adapter.(*safenet.Adapter)
 	adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(runtime.Session)
@@ -121,7 +121,7 @@ func TestFusionIncompleteP384Generation(t *testing.T) {
 }
 
 func TestFusionP384GenerationRequiresCompleteCurveParameters(t *testing.T) {
-	dev, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-p384-parameters")
+	dev, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-p384-parameters")
 	conn, client := selectedCard(t, dev)
 	fusionImportAuthenticate(t, conn, kit.MGM())
 	fixture := newFusionECFixture(t, piv.AlgECCP384, elliptic.P384())
@@ -151,7 +151,7 @@ func TestFusionGenerationRequiresMatchingECAlgorithm(t *testing.T) {
 		{"P-384 setup for P-256", elliptic.P384(), piv.AlgECCP384, piv.AlgECCP256, iso7816.SwConditionsNotMet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dev, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-mismatched-curve")
+			dev, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-mismatched-curve")
 			conn, client := selectedCard(t, dev)
 			fusionImportAuthenticate(t, conn, kit.MGM())
 			fixture := newFusionECFixture(t, tc.setupAlgorithm, tc.curve)
@@ -181,7 +181,7 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "fusion-rsa-generation"
 			repo := store.NewMemory()
-			dev, kit := createTestCard(t, repo, "fusion-public@1", id)
+			dev, kit := createTestCard(t, repo, fusionModel, id)
 			_, runtime, _ := selectTestCard(t, dev)
 			adapter := runtime.Adapter.(*safenet.Adapter)
 			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(runtime.Session)
@@ -236,7 +236,7 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 func TestFusionRSA1024GenerationPreservesSlots(t *testing.T) {
 	for _, target := range fusionPrimaryImportTargets {
 		t.Run(target.slot.String(), func(t *testing.T) {
-			dev, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-rsa1024")
+			dev, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-rsa1024")
 			client, runtime, conn := selectTestCard(t, dev)
 			adapter := runtime.Adapter.(*safenet.Adapter)
 			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(runtime.Session)

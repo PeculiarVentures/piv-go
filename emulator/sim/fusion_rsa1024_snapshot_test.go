@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"testing"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -25,16 +24,13 @@ func TestFusionSavedRSA1024KeySignsAfterReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := catalog.Builtin().Image("fusion-public@1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	kit, err := FactoryCredentials(image)
+	spec := Spec{Model: "safenet-fusion-4.00"}
+	kit, err := FactoryCredentials(spec.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
 	repo := store.NewMemory()
-	d, err := Create(t.Context(), repo, id, image, kit)
+	d, err := Create(t.Context(), repo, id, spec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

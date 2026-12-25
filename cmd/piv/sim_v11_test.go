@@ -38,8 +38,8 @@ func TestVirtualYubiKey4CredentialRefusal(t *testing.T) {
 		return stdout.Bytes()
 	}
 	var info sim.Info
-	created := run("", 0, "sim", "create", "--store", root, "--id", "yk4", "--image", "yubikey4-public@2", "--factory")
-	if err := json.Unmarshal(created, &info); err != nil || info.ProfileID != "yubikey4-4-2-8@2" || info.Counters["pin"].Left != 3 {
+	created := run("", 0, "sim", "create", "--store", root, "--id", "yk4", "--model", "yubikey-4-4.2.8")
+	if err := json.Unmarshal(created, &info); err != nil || info.Model != "yubikey-4-4.2.8" || info.Counters["pin"].Left != 3 {
 		t.Fatalf("created virtual card = %+v (%v)", info, err)
 	}
 	selected := []string{"--sim-store", root, "--sim-id", "yk4"}

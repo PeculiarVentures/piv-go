@@ -8,7 +8,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -17,14 +16,14 @@ import (
 
 func TestYubiKey5ManagementCredentials(t *testing.T) {
 	for _, tc := range []struct {
-		image     string
+		model     string
 		algorithm byte
 	}{
-		{"yubikey5c-nfc-5-4-3-public@1", piv.Alg3DES},
-		{"yubikey5c-nfc-5-7-3-public@1", piv.AlgAES192},
+		{yubiKey543Model, piv.Alg3DES},
+		{yubiKey573Model, piv.AlgAES192},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
-			device, factory := createCard(t, store.NewMemory(), tc.image)
+		t.Run(tc.model, func(t *testing.T) {
+			device, factory := createCard(t, store.NewMemory(), tc.model)
 			_, client := selectedCard(t, device)
 			adapter := yubikey.NewAdapter()
 			session := adapters.NewSession(client, adapters.WithManagementCredentials(0, factory.MGM()))
@@ -37,11 +36,8 @@ func TestYubiKey5ManagementCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			image, err := catalog.Builtin().Image(tc.image)
-			if err != nil {
-				t.Fatal(err)
-			}
-			kit, err := sim.NewTestCredentials(image)
+			spec := sim.Spec{Model: tc.model}
+			kit, err := sim.NewTestCredentials(spec.Model)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,10 +46,10 @@ func TestYubiKey5ManagementCredentials(t *testing.T) {
 			}
 			repo := store.NewMemory()
 			bad := sim.NewCredentials(kit.PIN(), kit.PUK(), make([]byte, 16))
-			if _, err := sim.Create(t.Context(), repo, "card", image, bad); !errors.Is(err, sim.ErrInvalidCredentials) {
+			if _, err := sim.Create(t.Context(), repo, "card", spec, bad); !errors.Is(err, sim.ErrInvalidCredentials) {
 				t.Fatalf("create with an incorrectly sized management key = %v", err)
 			}
-			device, err = sim.Create(t.Context(), repo, "card", image, kit)
+			device, err = sim.Create(t.Context(), repo, "card", spec, kit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,7 +82,7 @@ func TestYubiKey5ManagementCredentials(t *testing.T) {
 
 func TestYubiKey5ManagementRotation(t *testing.T) {
 	repo := store.NewMemory()
-	device, kit := createCard(t, repo, "yubikey5c-nfc-5-4-3-public@1")
+	device, kit := createCard(t, repo, yubiKey543Model)
 	_, client := selectedCard(t, device)
 	adapter := yubikey.NewAdapter()
 	session := adapters.NewSession(client, adapters.WithManagementCredentials(0, kit.MGM()))
@@ -153,7 +149,7 @@ func TestYubiKey5ManagementRotation(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := device.RestoreImage(); err != nil {
+	if err := device.RestoreInitial(); err != nil {
 		t.Fatal(err)
 	}
 	_, client = selectedCard(t, device)
@@ -163,7 +159,7 @@ func TestYubiKey5ManagementRotation(t *testing.T) {
 }
 
 func TestYubiKey5ManagementChallengeOrdering(t *testing.T) {
-	device, kit := createCard(t, store.NewMemory(), "yubikey5c-nfc-5-4-3-public@1")
+	device, kit := createCard(t, store.NewMemory(), yubiKey543Model)
 	_, client := selectedCard(t, device)
 	nextKey := bytes.Repeat([]byte{0xa7}, 16)
 	setKey := &iso7816.Command{Ins: 0xff, P1: 0xff, P2: 0xff, Le: -1,

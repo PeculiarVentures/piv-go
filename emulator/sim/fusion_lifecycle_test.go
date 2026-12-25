@@ -8,7 +8,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
@@ -19,16 +18,13 @@ import (
 const fusionCardAuthGeneration = 0xff900e
 
 func TestFusionInitializeToken(t *testing.T) {
-	image := testImage(t, "fusion-public@1")
-	image.Cells["slot9e-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-	image.Cells["slot9c-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-	image.FusionGeneration = map[uint]catalog.FusionGenerationState{
-		fusionCardAuthGeneration: {PrivatePresent: true, PublicPresent: true},
-		0xff900c:                 {PrivatePresent: true, PublicPresent: true},
-		0xff9010:                 {PrivatePresent: true, PublicPresent: true},
-	}
+	spec := sim.Spec{Model: fusionModel, Slots: map[piv.Slot]sim.Slot{
+		piv.SlotCardAuth:  {Key: piv.AlgECCP256, SyntheticCertificate: true},
+		piv.SlotSignature: {Key: piv.AlgECCP256, SyntheticCertificate: true},
+		piv.Slot(0x82):    {Key: piv.AlgECCP256},
+	}}
 	repo := store.NewMemory()
-	dev, kit := createTestCardFromSpec(t, repo, "fusion-init", image)
+	dev, kit := createTestCardFromSpec(t, repo, "fusion-init", spec)
 	client, rt, _ := selectTestCard(t, dev)
 	adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(rt.Session)
 	result, err := rt.Adapter.(*safenet.Adapter).InitializeToken(rt.Session, adapters.InitializeTokenParams{
@@ -55,7 +51,7 @@ func TestFusionInitializeToken(t *testing.T) {
 	assertFusionObjectPair(t, client, piv.ObjectCertDigitalSig, 0xfff30a, false)
 	saved := readSavedFusion(t, dev, repo, "fusion-init")
 	if len(saved.Current.FusionGeneration) != 0 || len(saved.Initial.FusionGeneration) != 3 {
-		t.Fatal("initialization did not clear the persisted generation objects independently of the image")
+		t.Fatal("initialization did not clear the persisted generation objects independently of the initial state")
 	}
 }
 
@@ -66,14 +62,12 @@ func TestFusionResetSlotPersistsPartialClear(t *testing.T) {
 			name = "partial"
 		}
 		t.Run(name, func(t *testing.T) {
-			image := testImage(t, "fusion-public@1")
-			image.Cells["slot9e-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-			image.FusionGeneration = map[uint]catalog.FusionGenerationState{
-				fusionCardAuthGeneration: {PrivatePresent: true, PublicPresent: true},
-				0xff900a:                 {PrivatePresent: true, PublicPresent: true},
-			}
+			spec := sim.Spec{Model: fusionModel, Slots: map[piv.Slot]sim.Slot{
+				piv.SlotCardAuth:       {Key: piv.AlgECCP256, SyntheticCertificate: true},
+				piv.SlotAuthentication: {Key: piv.AlgECCP256},
+			}}
 			repo := store.NewMemory()
-			dev, kit := createTestCardFromSpec(t, repo, "fusion-reset", image)
+			dev, kit := createTestCardFromSpec(t, repo, "fusion-reset", spec)
 			client, rt, _ := selectTestCard(t, dev)
 			adapter := rt.Adapter.(*safenet.Adapter)
 			if err := client.PutData(fusionCardAuthGeneration, iso7816.EncodeTLV(0x7f48, nil)); !iso7816.IsStatus(err, 0x6982) {
@@ -103,11 +97,10 @@ func TestFusionResetSlotPersistsPartialClear(t *testing.T) {
 			}
 			assertFusionObjectPair(t, client, piv.ObjectCertCardAuth, 0xfff301, false)
 			saved := readSavedFusion(t, dev, repo, "fusion-reset")
-			want := catalog.FusionGenerationState{PublicPresent: fault}
-			if got := saved.Current.FusionGeneration[fusionCardAuthGeneration].FusionGenerationState; got != want {
-				t.Fatalf("generation object after reset = %+v, want %+v", got, want)
+			if got := saved.Current.FusionGeneration[fusionCardAuthGeneration]; got.PrivatePresent || got.PublicPresent != fault {
+				t.Fatalf("generation object after reset: private=%t, public=%t (want private=false, public=%t)", got.PrivatePresent, got.PublicPresent, fault)
 			}
-			if saved.Current.FusionGeneration[0xff900a].FusionGenerationState != image.FusionGeneration[0xff900a] {
+			if saved.Current.FusionGeneration[0xff900a].FusionGenerationState != saved.Initial.FusionGeneration[0xff900a].FusionGenerationState {
 				t.Fatal("reset changed another slot")
 			}
 			if fault {

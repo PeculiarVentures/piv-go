@@ -17,7 +17,7 @@ It is designed around token tasks rather than raw APDU sequences. The default fl
 - `diag` contains expert diagnostics such as object reads, TLV decoding, and raw APDU sends.
 - `config` stores CLI-layer defaults.
 - `version` prints build information.
-- `sim` creates, inspects, lists, restores, and deletes virtual cards.
+- `sim` lists models and creates, inspects, lists, restores, and deletes virtual cards.
 
 ## Global flags
 
@@ -48,9 +48,10 @@ the local store. Use only synthetic credentials. Snapshots keep them in files
 protected by local filesystem permissions.
 
 ```sh
-piv sim profiles
-piv sim create --store "$LAB" --id fusion-a --image fusion-public@1
-piv sim create --store "$LAB" --id neo-b --image neo-public@2 --factory
+piv sim models
+piv sim models --json
+piv sim create --store "$LAB" --id fusion-a --model safenet-fusion-4.00
+piv sim create --store "$LAB" --id neo-b --model yubikey-neo-3.4.9
 piv sim list --store "$LAB"
 piv --sim-store "$LAB" --sim-id fusion-a devices
 piv --sim-store "$LAB" --sim-id fusion-a pin status
@@ -62,18 +63,47 @@ piv sim restore --store "$LAB" --id fusion-a --confirm-id fusion-a
 piv sim delete --store "$LAB" --id neo-b --confirm-id neo-b
 ```
 
-`create` prompts for synthetic credentials with echo disabled on a terminal.
-When stdin is redirected, supply the PIN, followed by the PUK and hexadecimal
-management key if the selected profile requires them, one value per line.
-`--factory` explicitly loads the profile's test factory credentials. Consult
-`piv sim profiles --json` for the inputs supported by each profile.
+`piv sim models --json` shows the evidence for each model's behavior. Sources
+are classified as `hardware` for physical observations, `derived` for
+behaviors inferred from related measurements or documentation, and
+`synthetic` for behavior supplied by the simulator. Fusion RSA-2048 generation
+succeeds by default in the simulator. The three physical attempts recorded
+in the qualification matrix lost their replies.
 
-This build uses snapshot format version 2. To replace a card saved in the
-previous format, use `piv sim create` with the desired image and a new card ID.
+Creation uses synthetic factory credentials by default. With `--prompt`, a
+terminal prompts for and confirms each synthetic credential with echo
+disabled. When stdin is redirected, use `--prompt` and supply the PIN,
+followed by the PUK and hexadecimal management key if the model requires
+them, one value per line. See `hasPuk` and `managementKeyBytes` in
+`piv sim models --json` for the selected model.
 
-`fusion-public@1` starts with the synthetic label and serial used for SafeNet
-discovery and with empty certificate and CHUID objects. Use the SDK's
-`catalog.ImageSpec` to start a test with objects or specific retry counts.
+Use `--from` to set the initial contents of a card from a local JSON file.
+This specification creates a card with a fixed serial number, a P-256 key
+and synthetic certificate in slot `9c`, a hexadecimal CHUID object, and one
+remaining PIN attempt. Omitted fields use the model's defaults. Keep
+credentials out of the file and use `--prompt` to supply custom values.
+For a certificate-only slot, set `certificate` to hexadecimal DER. The
+available key names are `p256`, `p384`, `rsa1024`, `rsa2048`, `rsa3072`,
+`rsa4096`, `ed25519`, and `x25519`. The model determines which algorithms
+each slot accepts.
+
+```json
+{
+  "model": "yubikey-5c-nfc-5.7.4",
+  "serial": 12345678,
+  "slots": {"9c": {"key": "p256", "syntheticCertificate": true}},
+  "objects": {"5fc102": "5300"},
+  "retries": {"pin": {"left": 1}}
+}
+```
+
+```sh
+piv sim create --store "$LAB" --id signing-lab --from card.json
+```
+
+This build uses snapshot format version 3. Replace cards saved in version 1
+or 2 with `piv sim create`, a new card ID, and the desired model or JSON
+specification.
 
 A virtual PIV command uses only the selected card, including when opening the
 store fails. Physical reader and adapter defaults, inherited trace settings,
@@ -86,33 +116,30 @@ If a save has an unknown outcome, the command reports `partial-failure`
 (exit code 7). Check `piv sim list` and the saved revision in `piv sim inspect`
 before repeating the operation.
 
-To test a qualified YubiKey 4 credential refusal, create a card from
-`yubikey4-public@2` and supply an incorrect synthetic current PIN when prompted.
-Read the remaining attempts after the command and restore the image between
-test runs as needed.
+To test a qualified YubiKey 4 credential refusal, use `yubikey-4-4.2.8` and
+supply an incorrect synthetic current PIN when prompted. Read the remaining
+attempts after the command and restore the initial state between test runs.
 
 ```sh
-piv sim create --store "$LAB" --id yk4 --image yubikey4-public@2 --factory
+piv sim create --store "$LAB" --id yk4 --model yubikey-4-4.2.8
 piv --sim-store "$LAB" --sim-id yk4 pin change
 piv --sim-store "$LAB" --sim-id yk4 pin status
 ```
 
-Use the `yubikey5c-nfc-5-7-4-crypto@2` image for extended key generation,
+Use `yubikey-5c-nfc-5.7.4` for extended key generation,
 slot metadata, native key deletion, and X25519 agreement. Enter the synthetic
 management key when prompted. The SDK regression tests also exercise key
 import in retired slot `95`.
 
 ```sh
-piv sim create --store "$LAB" --id yk574 --image yubikey5c-nfc-5-7-4-crypto@2 --factory
+piv sim create --store "$LAB" --id yk574 --model yubikey-5c-nfc-5.7.4
 piv --sim-store "$LAB" --sim-id yk574 key generate 9a --alg rsa3072
 piv --sim-store "$LAB" --sim-id yk574 key delete 9a
 ```
 
-The public images save the public key and slot metadata for generated keys.
-Use `neo-crypto@2` or `yubikey4-crypto@2` for legacy signing and key
-management with preconfigured test keys and certificates. Generate
-persistent keys in the YubiKey 5 crypto images to exercise the matching
-algorithms. See the [PIV signing matrix](emulator.md#shared-cryptography-and-piv-signing).
+For legacy signing or key management with preconfigured test keys and
+certificates, use `--from` with the `yubikey-neo-3.4.9` or `yubikey-4-4.2.8`
+model and set the required slots. See the [PIV signing matrix](emulator.md#shared-cryptography-and-piv-signing).
 
 ### Work with a physical card
 

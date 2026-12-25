@@ -28,7 +28,7 @@ func TestFusionRetiredDeletionRejectsUnverifiedPreflight(t *testing.T) {
 		{"ambiguous status", metadata, []byte{0x8a, 1, 3}, []byte{0x8a, 1, 4}, "inspect deletion metadata"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-deletion-preflight")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-deletion-preflight")
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
 			transport := &fusionImportReplyOverride{
@@ -66,7 +66,7 @@ func TestFusionPrimaryDeletionRejectsContinuedAbsence(t *testing.T) {
 		{"mirror", fusionImportMirrorTag, iso7816.SwReferencedDataNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-deletion-continued-absence")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-deletion-continued-absence")
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
 			transport := &fusionContinuedAbsence{fusionImportRecorder: recorder, tag: tc.tag, status: tc.status}
@@ -94,7 +94,7 @@ func TestFusionRetiredDeletionStopsOnManagementAuthenticationFailure(t *testing.
 			name = "malformed challenge"
 		}
 		t.Run(name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-deletion-authentication")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-deletion-authentication")
 			conn, _ := selectedCard(t, device)
 			recorder := &fusionImportRecorder{Conn: conn}
 			transport := &fusionImportReplyOverride{fusionImportRecorder: recorder}
@@ -158,7 +158,7 @@ func TestFusionManagedDeletionEvidence(t *testing.T) {
 				{"end failed after confirmation", nil, nil, nil, 0, sim.Fault{Point: sim.FaultEndFails, Occurrence: 1}, "end", piv.Applied},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-deletion-evidence")
+					device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-deletion-evidence")
 					conn, _ := selectedCard(t, device)
 					importFusionAdapterFixture(t, conn, kit, target, fixture)
 					recorder := &fusionImportRecorder{Conn: conn}
@@ -217,7 +217,7 @@ func TestFusionRetiredDeletionClearsOrphanAfterInterruptedImport(t *testing.T) {
 	}
 	fixture := newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, _ := selectedCard(t, device)
 	session, _ := fusionManagedImportSession(device, conn, kit)
 	adapter := safenet.NewAdapter()

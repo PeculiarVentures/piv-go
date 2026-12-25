@@ -1,121 +1,117 @@
 # Offline PIV emulator
 
-The emulator exposes virtual cards to the same `piv.Client` and vendor adapters
-used with physical cards. Applications can use the library without PC/SC or
-cgo. The [virtual CLI mode](CLI.md#work-with-a-virtual-card) exercises the same
-commands with a saved virtual card. Module APIs under `emulator/catalog`,
-`emulator/store`, `emulator/sim`, and `emulator/replay` are experimental.
+Virtual cards work with the same `piv.Client` and vendor adapters as physical
+cards. The `emulator/sim`, `emulator/simtest`, and `emulator/store` packages
+work without PC/SC or cgo. [Virtual CLI mode](CLI.md#work-with-a-virtual-card)
 
 ## Create a test card
 
-Use the `emulator/catalog`, `emulator/sim`, and `emulator/store` packages from
-this module. The test owns its repository and controls the lifetime of each
-device and connection.
+`simtest.New` creates a card with factory test credentials. `simtest.Connect`
+opens a connection and selects PIV. At cleanup the test closes the connection
+and reports simulator problems, including unmodeled commands and unused faults.
 
 ```go
-image, err := catalog.Builtin().Image("fusion-public@1")
-if err != nil {
-    t.Fatal(err)
-}
-credentials, err := sim.NewTestCredentials(image)
-if err != nil {
-    t.Fatal(err)
-}
-repo := store.NewMemory()
-device, err := sim.Create(t.Context(), repo, "test-card", image, credentials)
-if err != nil {
-    t.Fatal(err)
-}
-t.Cleanup(func() {
-    if err := device.Close(); err != nil {
-        t.Error(err)
-    }
+card := simtest.New(t, sim.Spec{
+    Model:  "yubikey-5c-nfc-5.7.4",
+    Serial: 12345678,
+    Slots: map[piv.Slot]sim.Slot{
+        piv.SlotAuthentication: {Key: piv.AlgECCP256},
+        piv.SlotSignature:      {Key: piv.AlgECCP256, SyntheticCertificate: true},
+        piv.SlotKeyManagement:  {Certificate: der},
+    },
+    Objects: map[uint][]byte{piv.ObjectCHUID: chuid},
+    Retries: sim.Retries{PIN: &sim.Retry{Left: 1}},
 })
-connection, err := device.Connect()
-if err != nil {
-    t.Fatal(err)
-}
-client := piv.NewClient(connection)
-if err := client.Select(); err != nil {
-    t.Fatal(err)
-}
-if err := client.VerifyPIN(credentials.PIN()); err != nil {
-    t.Fatal(err)
-}
-if err := device.Problems(); err != nil {
-    t.Fatal(err)
+_, client := simtest.Connect(t, card)
+```
+
+Pass `card.Info().ReaderName` to `adapters.WithReaderName` to resolve its
+vendor adapter. Use `sim.Create` directly to supply a repository or credentials.
+Pass nil credentials to use the factory test values, use `sim.FactoryCredentials`
+to access those values, or use `sim.NewTestCredentials` for a random test kit.
+Both helpers take the model ID.
+
+A minimal specification sets `Model`. User slots and CHUID then start empty,
+the simulator chooses a nonzero serial, and retry counters start at their model
+limits. Fusion starts with a synthetic label. To seed a slot, select a key
+algorithm, supply certificate DER, or set both a key algorithm and
+`SyntheticCertificate` to generate a matching pair. Object values contain the
+complete response payload, including the outer `53` TLV for PIV data objects.
+An empty value seeds an absent object and can suppress Fusion's built-in label.
+On Fusion, a mirror and its standard object ID can address the same storage.
+
+A JSON specification uses the same fields.
+
+```json
+{
+  "model": "yubikey-5c-nfc-5.7.4",
+  "serial": 12345678,
+  "slots": {"9c": {"key": "p256", "syntheticCertificate": true}},
+  "objects": {"5fc102": "5300"},
+  "retries": {"pin": {"left": 1}}
 }
 ```
 
-Pass `device.Info().ReaderName` to `adapters.WithReaderName` to resolve the
-ordinary vendor adapter. Change the returned `ImageSpec` to seed an independent
-instance with different data objects or retry counts. `catalog.ProfileInfo`
-enumerates supported cells and their formats. Artifacts can initialize multiple
-cells or devices independently. A profile can also map two wire addresses to
-one cell so that writes through either address change the same object.
+Use `piv sim create --from card.json` with the store and card ID. Slot references,
+object IDs, object responses, and supplied certificate DER use hexadecimal.
+The key names are `p256`, `p384`, `rsa1024`, `rsa2048`, `rsa3072`, `rsa4096`,
+`ed25519`, and `x25519`. The model determines which algorithms and slots are
+supported. Seed X25519 as a key-only slot. Matching synthetic certificates
+use RSA, ECDSA, or Ed25519 keys. A retry entry's omitted or zero `max` uses the model default. A
+`left` of zero starts with that credential blocked. Supply custom synthetic
+credentials through `sim.NewCredentials` in Go or `--prompt` in the CLI.
 
 ## Save or restore a card
 
 On macOS and Linux, `store.OpenDir` opens a private filesystem repository.
-`sim.Open` reopens a previously created ID and resolves its profile from the
-catalog compiled into the current build. A version 2 snapshot stores the
-profile ID, image ID, card identity, initial state and current state. A profile
-fix applies on the next open, provided the saved state remains compatible.
-The image ID is metadata, so a custom image can reopen without a catalog entry
-of its own.
+`sim.Open` reopens a previously created card ID with the model compiled into
+the current build. A version 3 snapshot stores the model ID, card identity,
+initial state and current state. A model fix applies on the next open when
+the saved state remains compatible.
 
-Opening a card requires a known snapshot version and profile, valid state for
-that profile, and an exact match with the bytes the simulator would write.
-The file store's checksum also detects accidental changes to the saved contents.
-Version 1 snapshots from older releases cannot be opened or migrated. Recreate
-those cards with `piv sim create` and a new ID, or `sim.Create` in Go tests.
+Opening a card requires a known snapshot version and model, valid state for
+that model, and an exact match with the bytes the simulator would write.
+The file store's checksum also detects accidental changes to the saved
+contents. Versions 1 and 2 require recreating the card. Use `piv sim create`
+with a new ID or `sim.Create` in Go tests.
 
-Close devices when finished so other processes can open their IDs. A device
-allows one active connection in this release. Closing a connection preserves
-the device session. `Reinsert` clears the session, and `RestoreImage` replaces
-the saved state with the original image and clears the session. `RestoreImage`
-requires all connections to be closed.
+Close devices when finished so other processes can open their IDs. Each
+device allows one active connection. Closing a connection preserves the
+device session. `Reinsert` clears the session. With all connections closed,
+`RestoreInitial` restores the saved initial state and clears the session.
 
 The file store publishes complete revisions atomically and supports recovery
 after process termination. A directory sync failure after publication reports
 degraded durability. An unknown publication result requires reopening and
-checking the state before retrying an operation. The store is intended for
-synthetic test credentials on private local filesystems. Its files are not
-encrypted and it makes no guarantee about sudden power loss.
+checking the state before retrying an operation. The private file store keeps
+synthetic credentials and PKCS#8 private keys in plaintext.
 
-## Profile coverage
+## Models and evidence
 
-| Image | Selection and reads | Credential and object changes |
-| --- | --- | --- |
-| `fusion-public@1` | Empty SafeNet Fusion card with synthetic label and serial, SafeNet admin metadata and shared certificate and CHUID views | PIN and PUK changes, PIN unblock, AES-128 management authentication and rotation, initialization, primary slot key generation, component-wise key import, signing, certificate management, slot resets and full token reset |
-| `split-public@1`, `split-mirror-only@1` | Synthetic SafeNet profile with independent standard and mirror views, including a mirror-only image | PIN verification, PIN and PUK changes, PIN unblock, AES-128 management authentication, and writes and clears of bound public cells |
-| `neo-public@2` | YubiKey NEO firmware `3.4.9`, PIV applet `1.0.4`. PIV and OTP selection, serial fallback, slots, CHUID and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
-| `yubikey4-public@2` | Ordinary YubiKey 4, firmware and PIV applet `4.2.8`. PIV, OTP and Management selection, serial fallback, slots, CHUID, and passive PIN/PUK status | PIN verification, PIN and PUK changes, and PIN unblock with the PUK |
-| `yubikey5c-nfc-5-4-3-public@1` | YubiKey 5C NFC 5.4.3. PIV serial and native PIN, PUK, management key and slot metadata | PIN and PUK changes and unblock, management authentication and rotation, public object writes, key generation in user slots |
-| `yubikey5c-nfc-5-7-3-public@1` | Non-FIPS YubiKey 5C NFC 5.7.3. Same read paths as 5.4.3 with a distinct firmware and default management algorithm | Same credential and public object workflows, plus additional generation algorithms and native deletion |
-| `neo-crypto@1` | NEO 3.4.9 with generated test keys and certificates in three primary slots | RSA and ECDSA signing with the slot's default PIN policy |
-| `yubikey4-crypto@1` | YubiKey 4.2.8 with generated test keys and certificates in four primary slots | RSA and ECDSA signing with the slot's default PIN policy |
-| `yubikey5c-nfc-5-4-3-crypto@1` | Original 5.4.3 P-256 signing image | 5.4.3 credential and public object workflows, plus P-256 signing |
-| `yubikey5c-nfc-5-4-3-crypto@2` | 5.4.3 signing image with empty user slots | 5.4.3 key generation and certificate storage, plus RSA and ECDSA signing |
-| `neo-crypto@2` | NEO 3.4.9 with synthetic slot fixtures and PIN authorization that survives SELECT | RSA and ECDSA signing, P-256 ECDH and import, key generation and certificate writes in the four primary slots |
-| `yubikey4-crypto@2` | YubiKey 4.2.8 with synthetic slot fixtures | RSA and ECDSA signing, P-256/P-384 ECDH, P-256 import, key generation and certificate writes in primary and retired slots |
-| `yubikey5c-nfc-5-4-3-crypto@3` | 5.4.3 crypto image with empty slots | 5.4.3 signing and slot workflows, plus P-256/P-384 ECDH and P-256 import |
-| `yubikey5c-nfc-5-7-3-crypto@1` | Non-FIPS 5.7.3 signing image with empty user slots | 5.7.3 key generation, deletion and certificate storage, plus RSA, ECDSA and Ed25519 signing |
-| `yubikey5c-nfc-5-7-4-crypto@1` | Ordinary non-FIPS 5.7.4 with empty user slots, native metadata, and two Management configuration pages | Extended key generation and native deletion, plus the shared YubiKey 5 signing model |
-| `yubikey5c-nfc-5-7-4-crypto@2` | Ordinary non-FIPS 5.7.4 with hardware-checked generated and imported key metadata | 5.7.4 key lifecycle, plus X25519 agreement and import of P-256, Ed25519, X25519, RSA-3072, and RSA-4096 |
+| Model | Modeled coverage |
+| --- | --- |
+| `safenet-fusion-4.00` | Admin applet v4.00, shared certificate and mirror views, AES-128 management authentication, primary slot generation, primary and retired slot import and signing, and Fusion reset |
+| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing, P-256 agreement and import |
+| `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import |
+| `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import, and public object and credential workflows |
+| `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, and X25519 generation |
+| `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, X25519 agreement, and import of P-256, Ed25519, X25519, RSA-3072 and RSA-4096 |
 
-For credential-only comparisons with NEO and YubiKey 4, use the public
-`@2` images. For signing and key management, use the updated crypto images.
+`piv sim models --json`, `sim.Models`, and `sim.LookupModel` list the
+behavior sources and their scope. `hardware` marks direct measurements.
+`derived` marks documented behavior and extrapolations from measurements.
+`synthetic` marks behavior supplied by the simulator, such as a successful
+RSA-2048 generation on Fusion by default. Three physical attempts lost
+their replies and produced no confirmed working key.
+[SafeNet hardware qualification matrix](safenet-fusion.md#hardware-qualification-matrix)
 
 ### SafeNet eToken Fusion
 
-Create a new `fusion-public@1` card to start with empty certificate slots and
-no CHUID. The card has a synthetic label and serial for discovery. Initial
-retry counts are five for PIN and PUK and sixteen for the management key.
-Tests can supply certificates and CHUID through `ImageSpec.Cells` and seed
-normal or blocked credentials through `ImageSpec.Retries`.
+Initial retry limits are five for PIN and PUK and sixteen for the
+management key. Supply certificates with `Spec.Slots`, provision CHUID
+with `Spec.Objects`, and configure initial retry counters with `Spec.Retries`.
 
-The updated Fusion profile reports the `v4.00` admin version, a representative
+The Fusion model reports the `v4.00` admin version, a representative
 four-byte DF39 status, the 70 mirror identifiers in DF34 and the 27 admin
 object identifiers in DF35. It also exposes PIV Discovery (`7E`) and the
 admin object descriptors used by `InitializeToken`. New Fusion sessions
@@ -129,16 +125,13 @@ state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
 including `63C0` when blocked. Empty PUK VERIFY reports `6A88`. Empty
 `FFF323` reports `6A82`. These reads leave the saved counters intact.
 
-Create a new card to start with the empty Fusion image. Use `RestoreImage` to
-return a saved instance to its own starting state.
-
 Through the SafeNet SDK, Fusion supports `InitializeToken` with CHUID
 provisioning and container cleanup, `ResetSlot` for all four primary and
 20 retired slots, and [full token reset](#fusion-token-reset).
 After management authentication, clearing an observed generation container's
 `7F48` or `7F49` object and clearing a PIV certificate or mirror update
-separate parts of the virtual state. `ImageSpec.FusionGeneration` can seed
-two boolean presence markers per vendor object ID for tests. Each successful
+separate parts of the virtual state. Seed an occupied container with a key in
+`Spec.Slots`. Each successful
 write persists independently. Reopen the card to inspect the effects of
 an interrupted operation. Use the SDK for initialization and reset in
 virtual mode.
@@ -173,7 +166,7 @@ Authenticated component-wise `PUT DATA` imports P-256, P-384, RSA-2048,
 and RSA-3072 into an empty Fusion key object. New cards model all four
 primary slots and all twenty retired slots (`82`–`95`). The December 2026
 hardware run covered the 23 writable slots reserved for testing. The
-separate algorithm comparison used `9D`. The compiled Fusion profile supplies
+separate algorithm comparison used `9D`. The compiled Fusion model supplies
 the mirror mappings when a card is created or opened.
 
 For an imported RSA-3072 key, a valid extended GENERAL AUTHENTICATE with
@@ -183,7 +176,7 @@ short frames with `Lc=216` and `Lc=178`. The first returns `9000`, and the
 second returns `6188` with 256 response bytes. GET RESPONSE returns the final 136 bytes and `9000`. The SDK
 reassembles the response into a verifiable signature.
 
-On a fresh Fusion image, a retired slot's standard certificate object and
+In the Fusion model, a retired slot's standard certificate object and
 mirror share storage. Installing or renewing a certificate changes both
 views. Certificate-only removal replaces the shared certificate with a
 recovered public-key template. The key remains usable after reopening.
@@ -195,7 +188,7 @@ Each upload targets one slot. The simulator discards staged components on
 rejection, interruption, transaction boundaries, or disconnect. Once the
 last valid component arrives, the snapshot holds the key and its imported
 origin. Metadata reports `9D=AA` while the imported public component is
-present. Generated and synthetic presence states report `9D=55`. PIN verification
+present. Generated keys report `9D=55`. PIN verification
 authorizes the simulator's ECDSA signing and RSA private operations with the
 reconstructed key.
 
@@ -209,7 +202,7 @@ its final fragment. [SafeNet import observations](safenet-fusion.md#vendor-key-i
 
 ### Fusion token reset
 
-To exercise the card protocol, select PIV on a disposable `fusion-public@1`
+To exercise the card protocol, select PIV on a disposable `safenet-fusion-4.00`
 device and call `safenet.Adapter.ResetToken` with the current AES-128
 management key in the session and the current PUK in `ResetTokenParams`.
 The SDK clears all 24 key containers and public objects, restores the
@@ -218,8 +211,8 @@ restored management key. Reopen the card to check the saved result.
 Use `Device.Events()` to inspect selectors and status words. Leave raw
 APDU logging disabled during reset because the SDK sends credentials
 in command payloads.
-The CLI's `piv sim restore` reloads the original image, including its
-initial credentials and any seeded objects. It does not run this protocol.
+The CLI's `piv sim restore` restores the saved initial credentials and seeded
+objects through the repository.
 
 During discovery the adapter selects the admin applet on channel 1 and
 reselects PIV on channel 0. The simulator retains an existing management
@@ -235,41 +228,40 @@ reset can also leave a partially cleared slot. Check the saved state and
 retry counters before deciding how to proceed.
 See the [reset evidence and simulator assumptions](safenet-fusion.md#simulator-reset-behavior).
 
-### YubiKey 5C NFC profiles
+### YubiKey 5C NFC models
 
 Passive USB CCID readings of the 5.4.3 sample qualified SELECT PIV,
 GET VERSION (`FD`), direct GET SERIAL (`F8`), and GET METADATA (`F7`).
 The PIN and PUK records report their own limit and remaining attempts.
 The management record reports 3DES by default. Empty slot metadata and
 OCC metadata return `6A88`. OTP SELECT and STATUS return six-byte
-responses with the firmware prefix. Public objects and the serial in the
-images are synthetic.
+responses with the firmware prefix. Synthetic serials and object contents provide test fixtures.
 
-The profiles fill the trailing OTP status bytes and the Management SELECT
+The models fill the trailing OTP status bytes and the Management SELECT
 text with synthetic values. On 5.4.3 and 5.7.3 the single READ CONFIG page
 contains the firmware version, form factor, synthetic serial, and PIV-only
 capability masks. The 5.4.3 sample reported additional fields and USB masks
 of `033F`. The adapter uses READ CONFIG for the FIPS identity preflight on
 relevant 5.7.3 and 5.7.4 operations.
 
-New instances of the YubiKey 5 profiles require 6–8 bytes for stored PINs
+The YubiKey 5 models require 6–8 bytes for stored PINs
 and PUKs. PINs on all three versions and PUKs on 5.7.3 and 5.7.4 use ASCII
 bytes. The 5.4.3 PUK can also use bytes `80`–`FE`, with `FF` reserved for
 APDU padding in the emulator. Invalid replacements return `6985` on CHANGE REFERENCE
 DATA. The model applies the same status when RESET RETRY COUNTER rejects
 the proposed PIN. [Yubico PIN and PUK rules](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html) · [CHANGE REFERENCE DATA](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/change-ref.html)
 
-Use `ImageSpec.Retries` to configure 1–255 attempts per credential. GET
+Use `Spec.Retries` to configure 1–255 attempts per credential. GET
 METADATA returns the full limit and remaining count. The `63Cx` status
-saturates at `63CF` for 15 or more attempts remaining. Each saved instance
-keeps its resolved credential rules and limits. Create a new instance to
-pick up the catalog's current rules. [Yubico PIV command behavior](https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html)
+saturates at `63CF` for 15 or more attempts remaining. The snapshot preserves
+the card's configured retry limits and applies the model's credential rules
+on reopen. [Yubico PIV command behavior](https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html)
 
-The YubiKey 5 profiles model 3DES, AES-128, AES-192, and AES-256 management
-authentication and rotation. The 5.4.3 profile defaults to 3DES and the
-5.7.3 and 5.7.4 profiles default to AES-192. Use the management key from
-the instance's synthetic credential kit. Management rotation models the no-touch form
-(`P2=FF`). Slot policy values are stored as metadata.
+The YubiKey 5 models support 3DES, AES-128, AES-192, and AES-256 management
+authentication and rotation. The 5.4.3 model defaults to 3DES and the
+5.7.3 and 5.7.4 models default to AES-192. Use the management key from
+the instance's synthetic credential kit. Management rotation models the
+no-touch form (`P2=FF`). Slot policy values are stored as metadata.
 [Yubico firmware guide](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-5.7.html#piv-enhancements) · [SET MANAGEMENT KEY](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/set-mgmt-key.html)
 
 | Firmware | Generation algorithms | Native deletion |
@@ -282,7 +274,7 @@ The 5.7.3 model follows YubiKey Manager's 5.7.0 version check for these
 algorithms and native deletion. The Technical Manual's command sections list
 5.7.4. Exact 5.7.3 behavior awaits physical qualification. [YubiKey Manager 5.9.2](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py) · [Yubico PIV manual](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#advanced-key-management-functions)
 
-The public images store generated public metadata and slot state for the four
+The models store generated public metadata and slot state for the four
 primary and twenty retired user slots. The native delete command clears the
 key metadata and preserves the certificate and any separate public object
 for the SDK to clean up. The simulator uses its own object and transport
@@ -290,7 +282,7 @@ limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/
 
 ### Hardware-qualified YubiKey 5.7.4
 
-The 5.7.4 images represent an ordinary non-FIPS YubiKey 5C NFC that
+The 5.7.4 model represents an ordinary non-FIPS YubiKey 5C NFC that
 reported 5.7.4 from PIV, OTP, and Management over USB.
 The read trace covered native PIN and PUK counters, AES-192 management
 metadata, the direct PIV serial, and `6A88` for OCC and the empty slot `95`.
@@ -301,10 +293,6 @@ synthetic serial and includes the fields used by the SDK for non-FIPS
 preflight. The modeled pages are 36 and 11 bytes including the status word.
 The captured 62- and 44-byte pages include additional fields whose values
 were omitted from the sanitized trace.
-
-Use `yubikey5c-nfc-5-7-4-crypto@2` for offline regression testing of the
-full crypto run in retired slot `95`. New instances start with empty slots.
-Version 2 snapshots created from the `@1` image resolve the `@1` profile.
 
 The hardware run verified RSA-3072 and RSA-4096 signatures with SHA-256
 using PKCS#1 v1.5 and PSS with a 32-byte salt, Ed25519 signatures on empty
@@ -331,26 +319,17 @@ to the 5.7.4 capture. [Preview signing qualification](signing-qualification.md#p
 
 ### Shared cryptography and PIV signing
 
-The shared emulator core generates keys and signs with RSA-1024, RSA-2048,
-RSA-3072, RSA-4096, ECDSA P-256, P-384, P-521, and Ed25519. P-521 is
-available through the core. The YubiKey PIV profiles use these algorithms.
-
-| Image | RSA | ECDSA | Ed25519 |
+| Model | RSA key sizes | ECDSA curves | Ed25519 |
 | --- | --- | --- | --- |
-| `neo-crypto@1` | 1024 (`9D`), 2048 (`9C`) | P-256 (`9A`) | — |
-| `yubikey4-crypto@1` | 1024 (`9E`), 2048 (`9C`) | P-256 (`9A`), P-384 (`9D`) | — |
-| `yubikey5c-nfc-5-4-3-crypto@2` | 1024, 2048 | P-256, P-384 | — |
-| `yubikey5c-nfc-5-7-3-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
-| `yubikey5c-nfc-5-7-4-crypto@1` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
-| `yubikey5c-nfc-5-7-4-crypto@2` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
+| `yubikey-neo-3.4.9` | 1024, 2048 | P-256 | — |
+| `yubikey-4-4.2.8` | 1024, 2048 | P-256, P-384 | — |
+| `yubikey-5c-nfc-5.4.3` | 1024, 2048 | P-256, P-384 | — |
+| `yubikey-5c-nfc-5.7.3` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
+| `yubikey-5c-nfc-5.7.4` | 1024, 2048, 3072, 4096 | P-256, P-384 | Yes |
 
-The two legacy images generate new synthetic keys and matching certificates
-for each card instance. Use the listed slots to sign immediately through
-the SDK or CLI. Reopening and restoring the image preserve the same initial
-keys and certificates. Slot metadata and key generation follow the legacy
-public emulator paths. This keeps YubiKey 4.2.8's SDK RSA-generation guard
-in effect. The YubiKey 5 crypto images use the existing generation and
-certificate-write paths. X25519 generation is available on 5.7.3 and 5.7.4.
+Use `Spec.Slots` to supply synthetic key and certificate pairs for signing
+tests. Reopening and restoring the card preserve the initial pairs. YubiKey
+4.2.8 also exercises the SDK's RSA-generation guard.
 
 The SDK sends the complete host-encoded RSA representative for PKCS#1 v1.5
 and PSS. The emulator accepts short command chains and supported extended
@@ -374,26 +353,24 @@ and file permissions.
 ### Hardware-qualified YubiKey crypto
 
 The 16 December 2026 comparison used NEO 3.4.9, YubiKey 4.2.8, and
-YubiKey 5C NFC 5.4.3 over USB. Create new instances from `neo-crypto@2`,
-`yubikey4-crypto@2`, or `yubikey5c-nfc-5-4-3-crypto@3` for the behaviors
-below.
+YubiKey 5C NFC 5.4.3 over USB.
 
 - NEO retains PIN Once authorization across repeat SELECT PIV and a PIV →
-  OTP → PIV round trip. Reinsertion and image restore start a fresh session.
+  OTP → PIV round trip. Reinsertion and restore start a fresh session.
 - GENERAL AUTHENTICATE with a peer public point in tag `85` returns the
   P-256 shared secret on all three models and P-384 on 4.2.8 and 5.4.3.
 - P-256 import uses the existing management authentication. The two legacy
-  images also support generation and certificate writes, reads and clears.
+  models also support generation and certificate writes, reads and clears.
   NEO uses four primary slots. YubiKey 4 includes retired slots. The SDK's
   RSA-generation guard for YubiKey 4.2.8 still applies. Native key delete
-  returns `6D00` on all three profiles.
+  returns `6D00` on all three models.
   [Yubico key import reference](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/import-asym.html)
 
   The legacy certificate comparison uses authenticated PIV PUT DATA. The
   adapter can store a public-key template in the certificate object on these
-  profiles. Its higher-level certificate install path still requires independent
+  models. Its higher-level certificate install path still requires independent
   public-key evidence before replacing that template.
-- In the qualified P-256 profiles, a request with tag `81` and omitted
+- In the qualified P-256 models, a request with tag `81` and omitted
   `82`, or with an empty `81`, returns `9000`. An empty `7C` returns
   `6A80`. NEO also accepts a 33-byte digest. The traces qualify these
   status words. The model emits an ordinary DER signature, treating an empty
@@ -406,10 +383,10 @@ below.
 
 ### Hardware-qualified YubiKey profiles
 
-The USB CCID comparisons on 15 December 2026 used the same catalog CHUID and
+The USB CCID comparisons on 15 December 2026 used the same synthetic CHUID and
 certificate on both physical cards and their paired emulators. Both cards
 returned the PIN counter on empty VERIFY immediately after a successful PIN
-verification or change. The `@2` profiles return the same counter, so the
+verification or change. The models return the same counter, so the
 SDK reports `Verified=false`. The empty probe does not establish signing
 authorization. PUK counters remain unknown to the SDK on both models.
 
@@ -420,7 +397,7 @@ unblock with the new PUK.
 
 Both cards returned `6D00` on PIV GET SERIAL and OCC GET METADATA. For the
 serial, the adapter selects OTP, reads a four-byte number, and reselects PIV.
-The profile uses the instance's synthetic serial and a synthetic OTP status
+The model uses the instance's synthetic serial and a synthetic OTP status
 with the observed response length and firmware prefix. The PIV SELECT response
 includes the two AID components observed in the physical FCI. See the
 [Yubico OTP status format](https://docs.yubico.com/yesdk/users-manual/application-otp/otp-commands.html).
@@ -435,7 +412,7 @@ words were:
 
 ### YubiKey 4 credential refusals
 
-The YubiKey 4 profiles exercise the adapter's qualified refusal path
+The YubiKey 4 model exercises the adapter's qualified refusal path
 on the basic channel. A credential mutation with the wrong current PIN or PUK
 and three attempts remaining returns `63C2`. The adapter checks the direct
 `04 02 08` version response in the same transaction and can report `piv.Refused`. The
@@ -444,8 +421,8 @@ attempt. Inspect retry counters before making another attempt. The passive
 PUK probe reports unknown even though a simulator instance tracks the PUK
 counter internally. See the [hardware qualification](releases/v0.9.0.md#qualification).
 
-Both YubiKey 4 profiles exercise the qualified `ReadDeviceInfo` round trip
-through the Management applet. In `@2`, READ CONFIG carries the same synthetic
+The YubiKey 4 model exercises the qualified `ReadDeviceInfo` round trip
+through the Management applet. READ CONFIG carries the same synthetic
 serial as OTP and the one-byte `3F` USB masks observed on the physical card.
 The firmware version comes from the Management SELECT banner and the PIV
 applet version comes from PIV GET VERSION. The sample contains no form-factor
@@ -454,13 +431,13 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 
 ### Modeled APDUs
 
-| Exchange | Fusion and split SafeNet | `neo-public@2` | `yubikey4-public@2` |
+| Exchange | SafeNet Fusion | YubiKey NEO | YubiKey 4 |
 | --- | --- | --- | --- |
-| SELECT (`A4`) | PIV; admin on channel 1; vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
+| SELECT (`A4`) | PIV, admin on channel 1, and vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
 | GET DATA (`CB`) | Bound public objects and mirrors, CHUID, label and admin metadata | Bound public objects and CHUID | Bound public objects and CHUID |
-| Vendor identity | SafeNet serial (`82 CA 01 04`) | PIV version (`FD`); OTP serial fallback (`00 01 10 00`) | PIV version (`FD`), OTP serial fallback, and Management READ CONFIG (`1D`) |
+| Vendor identity | SafeNet serial (`82 CA 01 04`) | PIV version (`FD`) and OTP serial fallback (`00 01 10 00`) | PIV version (`FD`), OTP serial fallback, and Management READ CONFIG (`1D`) |
 | Metadata | SafeNet admin selectors `FF8180`, `FF8181`, and `FF840B` | PIV and OCC metadata (`F7`) report unsupported | PIV and OCC metadata (`F7`) report unsupported |
-| VERIFY (`20`) | Card PIN and passive counter | Card PIN and passive counter; passive PUK reports unavailable | Card PIN and passive counter; passive PUK gives `6A80` |
+| VERIFY (`20`) | Card PIN and passive counter | Card PIN and passive counter. Passive PUK reports unavailable | Card PIN and passive counter. Passive PUK gives `6A80` |
 | CHANGE REFERENCE (`24`) | PIN and PUK | PIN and PUK | PIN and PUK |
 | RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
 | GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-2048, P-256, and P-384 keys in the four primary slots. RSA-1024 returns `6A80` after management authentication | | |
@@ -468,44 +445,27 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup, component-wise key import, independent `7F48` private and `7F49` public clears and an AES-128 management key update at `FF840B` | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
-Use `piv sim restore` to restore a virtual card's initial objects and
-credentials. PIV RESET (`FB`) and the YubiKey adapter's all-`FF` blocking
-presentations require a physical card. See [Work with a virtual card](CLI.md#work-with-a-virtual-card).
-
-The built-in profiles record the source of each modeled behavior. Status and
-counter details outside the documented device observations are assumptions for
-the named profile. This includes paired retired certificate views on Fusion.
+Use the saved initial state to reset virtual YubiKeys. [Work with a virtual card](CLI.md#work-with-a-virtual-card)
 
 Fusion accepts an authorized empty CCC clear at `5FC107` with `9000`.
-Reading the empty CCC returns `6A80` on both Fusion and the split profile.
+Reading the empty CCC returns `6A80` on Fusion.
 Fusion also reports `6A82`
 for the nine two-byte selectors in `piv.KnownObjects()`, so
 `diag object list` shows them as absent. An unrecognized selector still
 returns a simulator error. See the [Fusion reset traces](safenet-fusion.md#simulator-reset-behavior).
 
-In the public images, VERIFY with a valid PIN and successful CHANGE PIN
-establish session authorization. A rejected PIN presentation clears it on
-`63Cx` or `6983`. Empty VERIFY leaves authorization and retry counts
-intact. A successful RESET RETRY preserves the previous authorization,
-and a rejected RESET RETRY clears it when the command spends a PUK attempt.
-A `6A80` format rejection preserves authorization and retry counts.
-A data-carrying VERIFY rejected with `6700` clears authorization without
-spending an attempt.
-
-In the signing images, successful CHANGE PIN and RESET RETRY clear
-the `Once` authorization. A rejected VERIFY with PIN data also clears it.
-Empty VERIFY leaves `Once` authorization intact and consumes the `Always`
-authorization for the next command.
+A successful VERIFY establishes session authorization. A rejected PIN
+presentation clears it. On YubiKey, a successful CHANGE PIN or RESET
+RETRY clears authorization under PIN Once. The empty VERIFY probe
+preserves PIN Once authorization and consumes any pending PIN Always
+authorization.
 
 Chained PUT DATA accepts both the standard final APDU with no `Le` and the
 form emitted by the PIV client with `Le`. [NIST SP 800-73-5 Part 2, §§3.2–3.3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf#page=23).
 
-Supported exchanges model specific observed or synthetic scenarios. Missing
-coverage produces a simulator error rather than a generic device response.
-Use the strict `emulator/replay` transport for exact, ordered APDU regression
-fixtures and call `Verify` to catch an unfinished exchange or a mismatch even
-if the application handled its original error. Interactive simulation is
-useful when testing separate initial states, retries, and connection faults.
+An unmodeled exchange returns a simulator error. Tests can use
+`simtest.New` to check for these errors and for unused planned faults during
+cleanup.
 
 `sim.FaultReplyStatus` returns the supplied `Fault.SW` as a card reply once
 a modeled handler and validation complete. It discards the handler's changes
