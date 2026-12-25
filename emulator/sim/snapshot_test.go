@@ -65,7 +65,7 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkSnapshotOpen(t, tc.want, tc.reason, func(data []byte) []byte {
+			checkSnapshotOpen(t, tc.want, tc.reason, tc.want == store.ErrUnsupportedVersion, func(data []byte) []byte {
 				snapshot, _, err := state.Decode(data)
 				if err != nil {
 					t.Fatal(err)
@@ -82,7 +82,7 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 }
 
 func TestSnapshotOpenRejectsLegacyVersion(t *testing.T) {
-	checkSnapshotOpen(t, store.ErrUnsupportedVersion, "state version", func(data []byte) []byte {
+	checkSnapshotOpen(t, store.ErrUnsupportedVersion, "legacy snapshot format version 1", false, func(data []byte) []byte {
 		return replaceSnapshotBytes(t, data,
 			`"stateVersion":2,"profileID":"neo-lab@1"`,
 			`"stateVersion":1,"profile":{"Driver":"yubikey@1"},"catalogDigest":"private-marker"`)
@@ -108,7 +108,7 @@ func TestSnapshotOpenRejectsNoncanonicalEncoding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkSnapshotOpen(t, store.ErrCorrupt, "snapshot encoding", func(data []byte) []byte {
+			checkSnapshotOpen(t, store.ErrCorrupt, "snapshot encoding", false, func(data []byte) []byte {
 				return replaceSnapshotBytes(t, data, tc.original, tc.replacement)
 			})
 		})
@@ -116,7 +116,7 @@ func TestSnapshotOpenRejectsNoncanonicalEncoding(t *testing.T) {
 }
 
 func TestSnapshotOpenRejectsMalformedJSON(t *testing.T) {
-	checkSnapshotOpen(t, store.ErrCorrupt, "snapshot header", func(data []byte) []byte {
+	checkSnapshotOpen(t, store.ErrCorrupt, "snapshot header", false, func(data []byte) []byte {
 		return data[:len(data)-1]
 	})
 }
@@ -129,7 +129,7 @@ func replaceSnapshotBytes(t *testing.T, data []byte, original, replacement strin
 	return bytes.Replace(data, []byte(original), []byte(replacement), 1)
 }
 
-func checkSnapshotOpen(t *testing.T, want error, reason string, edit func([]byte) []byte) {
+func checkSnapshotOpen(t *testing.T, want error, reason string, wantCompatibleBuild bool, edit func([]byte) []byte) {
 	t.Helper()
 	repo := store.NewMemory()
 	d, _ := createCard(t, repo, "neo-public@1")
@@ -161,7 +161,8 @@ func checkSnapshotOpen(t *testing.T, want error, reason string, edit func([]byte
 	if !errors.Is(err, want) || got != nil {
 		t.Fatalf("open error: %v, want %v", err, want)
 	}
-	if message := err.Error(); !strings.Contains(message, reason) || !strings.Contains(message, "Recreate the virtual card") {
+	if message := err.Error(); !strings.Contains(message, reason) || !strings.Contains(message, "piv sim create") ||
+		strings.Contains(message, "compatible or newer piv build") != wantCompatibleBuild {
 		t.Fatal("open error omitted the reason or recreation guidance")
 	}
 	if strings.Contains(err.Error(), "private-marker") {

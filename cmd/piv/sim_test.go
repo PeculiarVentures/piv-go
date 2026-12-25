@@ -114,9 +114,14 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 				if tc.name == "unreadable" && strings.Contains(stdout.String()+stderr.String(), unreadable) {
 					t.Fatal("repository error exposed the snapshot path")
 				}
-				recreate := tc.name == "legacy" || tc.name == "selected-legacy" || tc.name == "corrupt"
-				if strings.Contains(stdout.String()+stderr.String(), "private-snapshot-marker") {
+				legacy := tc.name == "legacy" || tc.name == "selected-legacy"
+				recreate := legacy || tc.name == "corrupt"
+				output := stdout.String() + stderr.String()
+				if strings.Contains(output, "private-snapshot-marker") {
 					t.Fatal("repository error exposed snapshot contents")
+				}
+				if legacy && (!strings.Contains(output, "legacy snapshot format version 1") || strings.Contains(output, "compatible or newer piv build")) {
+					t.Fatal("legacy snapshot diagnostic omitted its version or recommended a build change")
 				}
 				if jsonOutput {
 					var result struct{ Error app.CLIError }
@@ -136,6 +141,116 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 	}
 	if calls := physical.calls.Load(); calls != 0 {
 		t.Fatalf("store errors reached the physical backend %d times", calls)
+	}
+}
+
+func TestVirtualCardSnapshotDiagnostics(t *testing.T) {
+	const privateMarker = "private-snapshot-marker"
+	root := filepath.Join(t.TempDir(), "lab")
+	dir, err := store.OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	image, err := catalog.Builtin().Image("neo-public@1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := sim.FactoryCredentials(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := sim.Create(t.Context(), dir, "seed", image, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := dir.Open(t.Context(), "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, saved, loadErr := lease.Load()
+	if err := errors.Join(loadErr, lease.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	encodedMarker := base64.StdEncoding.EncodeToString([]byte(privateMarker))
+	badState := func(field string) []byte {
+		t.Helper()
+		i := bytes.Index(saved, []byte(`"`+field+`":`))
+		original := []byte(`"slot9a-cert":{"Present":false,"Data":null,"Malformed":false}`)
+		if i < 0 || !bytes.Contains(saved[i:], original) {
+			t.Fatal("fixture is missing the expected cell")
+		}
+		changed := []byte(`"slot9a-cert":{"Present":false,"Data":"` + encodedMarker + `","Malformed":false}`)
+		return append(bytes.Clone(saved[:i]), bytes.Replace(saved[i:], original, changed, 1)...)
+	}
+	unknownProfile := bytes.Replace(saved, []byte(`"profileID":"neo-lab@1"`), []byte(`"profileID":"`+privateMarker+`@1"`), 1)
+	if bytes.Equal(unknownProfile, saved) {
+		t.Fatal("fixture is missing the expected profile ID")
+	}
+	if err := os.WriteFile(filepath.Join(root, "store-version.json"), []byte(`{"version":99}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	physical := &forbiddenPhysicalFactory{}
+	targets := app.NewTargetResolver(physical, nil, nil, nil)
+	for _, tc := range []struct {
+		id, reason, code string
+		payload          []byte
+		exit             int
+		compatibleBuild  bool
+	}{
+		{"future", "unsupported state version", "unsupported-capability", []byte(`{"stateVersion":99,"marker":"` + privateMarker + `"}`), 4, true},
+		{"unknown-profile", "profile ID is unknown to this build", "unsupported-capability", unknownProfile, 4, true},
+		{"store-version", "snapshot has an unsupported version", "unsupported-capability", nil, 4, true},
+		{"initial-state", "initial state is incompatible with its profile", "io-error", badState("initial"), 8, false},
+		{"current-state", "current state is incompatible with its profile", "io-error", badState("current"), 8, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if tc.payload != nil {
+				lease, _, err := dir.Create(t.Context(), tc.id, tc.payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, jsonOutput := range []bool{true, false} {
+				cli, stdout, stderr := newTestCLI(t, targets, bytes.NewReader(nil))
+				args := []string{"sim", "inspect", "--store", root, "--id", tc.id}
+				if jsonOutput {
+					args = append(args, "--json")
+				}
+				var exitErr *app.ExitError
+				if err := executeCLI(cli, args...); !errors.As(err, &exitErr) || exitErr.Code != tc.exit {
+					t.Fatalf("exit = %v, want %d", err, tc.exit)
+				}
+				output := stdout.String() + stderr.String()
+				if strings.Contains(output, root) || strings.Contains(output, privateMarker) || strings.Contains(output, encodedMarker) {
+					t.Fatal("snapshot diagnostic exposed a private path or snapshot contents")
+				}
+				message, hint := stderr.String(), stderr.String()
+				if jsonOutput {
+					var result struct{ Error app.CLIError }
+					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Error.Code != tc.code || stderr.Len() != 0 {
+						t.Fatalf("unexpected JSON error output, code %q, decode error %v", result.Error.Code, err)
+					}
+					message, hint = result.Error.Message, result.Error.Hint
+				} else if stdout.Len() != 0 || !strings.HasPrefix(message, "Error: ") {
+					t.Fatal("unexpected text error output")
+				}
+				if !strings.Contains(message, tc.reason) || !strings.Contains(hint, "piv sim create") ||
+					strings.Contains(hint, "compatible or newer piv build") != tc.compatibleBuild {
+					t.Fatal("snapshot diagnostic omitted the specific reason or applicable recovery guidance")
+				}
+			}
+		})
+	}
+	if calls := physical.calls.Load(); calls != 0 {
+		t.Fatalf("snapshot errors reached the physical backend %d times", calls)
 	}
 }
 

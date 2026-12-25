@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"unicode/utf8"
 
@@ -49,8 +50,12 @@ func Decode(data []byte) (Snapshot, profile.Profile, error) {
 	if json.Unmarshal(data, &header) != nil || header.Version == nil {
 		return Snapshot{}, profile.Profile{}, invalid("snapshot header")
 	}
-	if *header.Version != Version {
-		return Snapshot{}, profile.Profile{}, fmt.Errorf("%w: simulator state version", store.ErrUnsupportedVersion)
+	switch *header.Version {
+	case 1:
+		return Snapshot{}, profile.Profile{}, decodeError{"virtual card uses legacy snapshot format version 1", store.ErrUnsupportedVersion, true}
+	case Version:
+	default:
+		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot uses an unsupported state version", store.ErrUnsupportedVersion, false}
 	}
 
 	var s Snapshot
@@ -73,13 +78,13 @@ func Decode(data []byte) (Snapshot, profile.Profile, error) {
 	}
 	p, ok := profile.Lookup(s.ProfileID)
 	if !ok {
-		return Snapshot{}, profile.Profile{}, fmt.Errorf("%w: simulator profile ID is unknown", store.ErrUnsupportedVersion)
+		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot profile ID is unknown to this build", store.ErrUnsupportedVersion, false}
 	}
 	if err := profile.ValidateInitial(p, s.Initial); err != nil {
-		return Snapshot{}, profile.Profile{}, invalid("initial state for this profile")
+		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot initial state is incompatible with its profile", store.ErrCorrupt, false}
 	}
 	if err := profile.Validate(p, s.Current); err != nil {
-		return Snapshot{}, profile.Profile{}, invalid("current state for this profile")
+		return Snapshot{}, profile.Profile{}, decodeError{"virtual card snapshot current state is incompatible with its profile", store.ErrCorrupt, false}
 	}
 	if s.Initial.PIN.Max != s.Current.PIN.Max || s.Initial.PUK.Max != s.Current.PUK.Max || s.Initial.MGM.Max != s.Current.MGM.Max {
 		return Snapshot{}, profile.Profile{}, invalid("retry limits")
@@ -96,5 +101,23 @@ func hexString(s string, size int) bool {
 }
 
 func invalid(field string) error {
-	return fmt.Errorf("%w: invalid simulator %s", store.ErrCorrupt, field)
+	return decodeError{"invalid virtual card " + field, store.ErrCorrupt, false}
+}
+
+type decodeError struct {
+	message string
+	kind    error
+	legacy  bool
+}
+
+func (e decodeError) Error() string { return e.message }
+func (e decodeError) Unwrap() error { return e.kind }
+
+// Diagnostic returns the fixed message and legacy flag from a decoder error.
+func Diagnostic(err error) (message string, legacy bool) {
+	var decoded decodeError
+	if errors.As(err, &decoded) {
+		return decoded.message, decoded.legacy
+	}
+	return "", false
 }

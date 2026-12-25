@@ -169,10 +169,34 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 }
 
 func snapshotOpenError(err error) error {
-	if errors.Is(err, store.ErrCorrupt) || errors.Is(err, store.ErrUnsupportedVersion) {
-		return fmt.Errorf("%w. Recreate the virtual card with piv sim create", err)
+	if _, hint := SnapshotDiagnostic(err); hint != "" {
+		// Open passes simulator errors or repository errors sanitized by repositoryError.
+		return fmt.Errorf("%w. %s", err, hint)
 	}
 	return err
+}
+
+// SnapshotDiagnostic returns a safe message and recovery hint for snapshot errors.
+// It returns empty strings for other failures.
+func SnapshotDiagnostic(err error) (message, hint string) {
+	const recreate = "Recreate the virtual card with piv sim create and a new card ID"
+	message, legacy := state.Diagnostic(err)
+	switch {
+	case errors.Is(err, store.ErrCorrupt):
+		if message == "" {
+			message = "virtual card snapshot is corrupt or invalid"
+		}
+		return message, recreate
+	case errors.Is(err, store.ErrUnsupportedVersion):
+		if message == "" {
+			message = "virtual card snapshot has an unsupported version"
+		}
+		if legacy {
+			return message, recreate
+		}
+		return message, "Try a compatible or newer piv build, or recreate the virtual card with piv sim create and a new card ID"
+	}
+	return "", ""
 }
 
 func newDevice(lease store.Lease, p profile.Profile, s state.Snapshot, revision uint64) *Device {
