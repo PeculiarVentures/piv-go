@@ -148,9 +148,12 @@ explicit primary-slot reset clears the incomplete container. The test
 reopens the reset card, generates P-384 with the six parameters, and
 verifies signatures from the recovered and neighboring slots.
 
-An authenticated RSA-1024 GENERATE returns `6A80` and preserves the existing
-key and public objects. The refusal was measured in `9A` and is derived for
-`9C`, `9D`, and `9E`. RSA-2048 generation is a synthetic success by default.
+An authenticated RSA-1024 GENERATE on an empty `9A` returned `6A80` and left
+the slot empty in the hardware run. The simulator assumes the same refusal
+in `9C`, `9D`, and `9E` and preservation of existing keys and public objects
+when refusing the command in an occupied slot.
+
+RSA-2048 generation is a synthetic success by default.
 The regression test uses `FaultDropAfterCommit` on `CommandGenerateKey` to
 reproduce a lost response in `9A`. The reopened `9A` container reports
 `8A=05`, `80=07`, and `9D=55` with both public views absent, as observed on
