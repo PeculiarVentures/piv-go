@@ -98,6 +98,9 @@ profile. An older build may report a snapshot from a newer profile as corrupt.
 
 ### SafeNet eToken Fusion
 
+The [Fusion PIV APDU reference](safenet-fusion-apdu.md) describes the
+physical exchanges and the SDK rules behind this profile.
+
 Create a new `fusion-public@1` card to start with empty certificate slots and
 no CHUID. The card has a synthetic label and serial for discovery. Initial
 retry counts are five for PIN and PUK and sixteen for the management key.

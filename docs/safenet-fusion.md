@@ -1,5 +1,8 @@
 # SafeNet eToken Fusion
 
+See the [Fusion PIV APDU reference](safenet-fusion-apdu.md) for command
+formats, slot addresses and status interpretation.
+
 ## CHUID on the tested device
 
 One SafeNet eToken Fusion was tested using `GET DATA` against the standard
