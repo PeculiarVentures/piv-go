@@ -187,7 +187,7 @@ key deletion or a slot reset to recover a certificate.
 | Physical Fusion, 2026-12-14, applet version unrecorded | `9C`, P-256 | In each completed workflow, installation used a chained write to `5FC10A`. Certificate removal wrote `FFF30A`. All write frames returned `9000`. |
 | Physical Fusion, 2026-12-23, admin `v4.00` | `9D`, P-256, P-384, RSA-2048 and RSA-3072 | Vendor import exposed public templates through `FFF30B`. These captures do not establish alias behavior for retired certificates. |
 | Physical Fusion, 2026-12-24, admin `v4.00` | `83`, RSA-3072 | Managed installation and renewal through `5FC10E`, then certificate-only removal with public-key template recovery through `FFF327`. A fresh signature verified after recovery. [Hardware matrix](#hardware-qualification-matrix) |
-| `fusion-public@1`, simulated admin `v4.00` | Every slot `82`–`95` with P-256, P-384, RSA-2048 and RSA-3072 | Each pair shares one cell. Changes through either address appear in both views after reopening. |
+| Fusion simulator, admin `v4.00` | Every slot `82`–`95` with P-256, P-384, RSA-2048 and RSA-3072 | Each pair shares one cell. Changes through either address appear in both views after reopening. |
 
 The [simulator matrix](../emulator/sim/fusion_retired_certificate_test.go)
 covered 80 slot and algorithm combinations. After each change the test
@@ -274,7 +274,7 @@ skipped because the initial read exposed no public key in `9A`.
 ### Simulator reset behavior
 
 Before [#73](https://github.com/PeculiarVentures/piv-go/issues/73), an
-empty `fusion-public@1` image failed at the first key clear. With the
+empty virtual Fusion card failed at the first key clear. With the
 initial PIV selection counted as frame 1, management authentication
 succeeded at frames 2 and 3. The adapter selected the admin applet on
 channel 1 at frames 4 and 6. During discovery, `determineTokenStructure`
@@ -456,7 +456,7 @@ management authentication and checks both public objects for absence. The
 vendor capture showed two authentications. After reopening the simulator,
 public-key readback and signature verification passed for all four algorithms.
 
-An independent SDK check on `fusion-public@1` exercised all 96 combinations
+An independent SDK check on a virtual Fusion card exercised all 96 combinations
 of 24 slots and four algorithms. Each run populated all 24 slots with
 distinct synthetic keys for one algorithm. Every occupied slot refused a
 second import without any writes. After reopening each simulated card, all

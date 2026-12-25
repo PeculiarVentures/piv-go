@@ -179,6 +179,7 @@ func TestVirtualCardCreateRejectsInvalidSpec(t *testing.T) {
 		name, payload string
 		flags         []string
 		exit          int
+		diagnostic    string
 	}{
 		{name: "neither source", exit: 1},
 		{name: "both sources", payload: valid, flags: []string{"--model", model}, exit: 1},
@@ -186,11 +187,14 @@ func TestVirtualCardCreateRejectsInvalidSpec(t *testing.T) {
 		{name: "missing file", flags: []string{"--from", filepath.Join(root, marker)}, exit: 8},
 		{name: "credentials", payload: `{"model":"` + model + `","credentials":{"pin":"` + marker + `"}}`, exit: 1},
 		{name: "private key", payload: `{"model":"` + model + `","slots":{"9c":{"privateKey":"` + marker + `"}}}`, exit: 1},
+		{name: "empty slot", payload: `{"model":"` + model + `","slots":{"9a":{}}}`, exit: 1, diagnostic: "must specify a key or certificate"},
+		{name: "missing retries left", payload: `{"model":"` + model + `","retries":{"pin":{"max":5}}}`, exit: 1, diagnostic: "pin retry counter requires left"},
+		{name: "Fusion RSA-1024", payload: `{"model":"safenet-fusion-4.00","slots":{"9a":{"key":"rsa1024"}}}`, exit: 1, diagnostic: "does not support seeding RSA-1024"},
 		{name: "duplicate model", payload: `{"model":"` + model + `","model":"` + marker + `"}`, exit: 1},
 		{name: "duplicate object ID", payload: `{"model":"` + model + `","objects":{"5FC102":"5300","5fc102":"5300"}}`, exit: 1},
 		{name: "extra JSON", payload: valid + ` {"model":"` + marker + `"}`, exit: 1},
 		{name: "large file", payload: valid + strings.Repeat(" ", store.MaxStateBytes), exit: 1},
-		{name: "large snapshot", payload: string(largeSpecJSON), exit: 1},
+		{name: "large snapshot", payload: string(largeSpecJSON), exit: 1, diagnostic: "exceeds the snapshot size limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := []string{"sim", "create", "--store", cards, "--id", "invalid", "--json"}
@@ -212,8 +216,8 @@ func TestVirtualCardCreateRejectsInvalidSpec(t *testing.T) {
 			if tc.name == "unknown model" && (!strings.Contains(stdout.String(), "available models") || !strings.Contains(stdout.String(), model)) {
 				t.Fatal("unknown model error did not list available models")
 			}
-			if tc.name == "large snapshot" && !strings.Contains(stdout.String(), "exceeds the snapshot size limit") {
-				t.Fatalf("oversized snapshot diagnostic = %s", stdout)
+			if tc.diagnostic != "" && !strings.Contains(stdout.String(), tc.diagnostic) {
+				t.Fatalf("specification diagnostic = %s, want %q", stdout, tc.diagnostic)
 			}
 		})
 	}

@@ -42,6 +42,10 @@ type Slot struct {
 	SyntheticCertificate bool
 }
 
+func (s Slot) empty() bool {
+	return s.Key == 0 && len(s.Certificate) == 0 && !s.SyntheticCertificate
+}
+
 // Retries configures the initial counters. Nil entries use model defaults.
 type Retries struct {
 	PIN *Retry
@@ -150,6 +154,9 @@ func setInitialCell(p profile.Profile, state *profile.State, seeded map[string]b
 }
 
 func seedSlot(p profile.Profile, state *profile.State, seeded map[string]bool, slot piv.Slot, contents Slot, issuer **ecdsa.PrivateKey) error {
+	if contents.empty() {
+		return errors.New("specify a key or certificate")
+	}
 	certID, err := piv.ObjectIDForSlot(slot)
 	if err != nil {
 		return err
@@ -224,6 +231,9 @@ func seedKey(p profile.Profile, state *profile.State, slot piv.Slot, algorithm b
 }
 
 func seedFusionKey(p profile.Profile, state *profile.State, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
+	if algorithm == piv.AlgRSA1024 {
+		return nil, errors.New("model does not support seeding RSA-1024")
+	}
 	tag := profile.FusionKeyTag(byte(slot))
 	keyType := profile.FusionCryptoAlgorithm(algorithm)
 	imported := piv.IsRetiredSlot(slot) || keyType == ""

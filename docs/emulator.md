@@ -35,8 +35,11 @@ A minimal specification sets `Model`. User slots and CHUID then start empty,
 the simulator chooses a nonzero serial, and retry counters start at their model
 limits. Fusion starts with a synthetic label. To seed a slot, select a key
 algorithm, supply certificate DER, or set both a key algorithm and
-`SyntheticCertificate` to generate a matching pair. Object values contain the
-complete response payload, including the outer `53` TLV for PIV data objects.
+`SyntheticCertificate` to generate a matching pair. Omit empty slots. On
+Fusion and YubiKey NEO, use a matching synthetic certificate for seeded
+signing keys used by `piv key sign`. With a key-only seed, the CLI cannot
+read the public key on those models. Object values contain the complete
+response payload, including the outer `53` TLV for PIV data objects.
 An empty value seeds an absent object and can suppress Fusion's built-in label.
 On Fusion, a mirror and its standard object ID can address the same storage.
 
@@ -56,10 +59,13 @@ Use `piv sim create --from card.json` with the store and card ID. Slot reference
 object IDs, object responses, and supplied certificate DER use hexadecimal.
 The key names are `p256`, `p384`, `rsa1024`, `rsa2048`, `rsa3072`, `rsa4096`,
 `ed25519`, and `x25519`. The model determines which algorithms and slots are
-supported. Seed X25519 as a key-only slot. Matching synthetic certificates
-use RSA, ECDSA, or Ed25519 keys. A retry entry's omitted or zero `max` uses the model default. A
-`left` of zero starts with that credential blocked. Supply custom synthetic
-credentials through `sim.NewCredentials` in Go or `--prompt` in the CLI.
+supported. Fusion rejects `rsa1024` key seeds. Seed X25519 as a key-only
+slot. Matching synthetic certificates use RSA, ECDSA, or Ed25519 keys.
+A JSON retry entry requires `left`. An omitted or zero `max` uses the
+model default. Setting `left` to zero starts with that credential blocked.
+Omit the whole entry to use the model's initial counter. Supply custom
+synthetic credentials through `sim.NewCredentials` in Go or `--prompt` in
+the CLI.
 
 ## Save or restore a card
 
@@ -85,6 +91,22 @@ after process termination. A directory sync failure after publication reports
 degraded durability. An unknown publication result requires reopening and
 checking the state before retrying an operation. The private file store keeps
 synthetic credentials and PKCS#8 private keys in plaintext.
+
+## Migrate from v0.10.0
+
+- Replace `piv sim profiles` with `piv sim models`. Choose a model ID from
+  that list. For example, use `piv sim create --model safenet-fusion-4.00`
+  in place of `piv sim create --image fusion-public@1 --factory`. Factory
+  test credentials are now the default. Use `--from` for custom initial
+  contents and `--prompt` for custom synthetic credentials.
+- Replace `emulator/catalog` lookups with `sim.Models` or `sim.LookupModel`.
+  Express the image's initial contents as a `sim.Spec` and pass it to
+  `sim.Create` or `simtest.New`.
+- For tests using `emulator/replay`, use `simtest` for modeled card behavior.
+  For exact scripted exchanges, keep the script in a test double that
+  implements `piv.Card`.
+- Recreate saved v1 and v2 cards with the chosen model or JSON specification
+  and a new card ID. New cards use snapshot format v3.
 
 ## Models and evidence
 

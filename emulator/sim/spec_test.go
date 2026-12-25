@@ -106,10 +106,15 @@ func TestSpecJSONRejectsUnexpectedInput(t *testing.T) {
 		{"null", `{"model":"yubikey-neo-3.4.9","serial":null}`},
 		{"invalid algorithm", `{"model":"yubikey-neo-3.4.9","slots":{"9a":{"key":"private-marker"}}}`},
 		{"bad slot reference", `{"model":"yubikey-neo-3.4.9","slots":{"0x9a":{}}}`},
-		{"duplicate slot alias", `{"model":"yubikey-neo-3.4.9","slots":{"9a":{},"9A":{}}}`},
+		{"duplicate slot alias", `{"model":"yubikey-neo-3.4.9","slots":{"9a":{"key":"p256"},"9A":{"key":"p256"}}}`},
+		{"empty slot", `{"model":"yubikey-neo-3.4.9","slots":{"9a":{}}}`},
+		{"false synthetic certificate without key", `{"model":"yubikey-neo-3.4.9","slots":{"9a":{"syntheticCertificate":false}}}`},
 		{"duplicate object alias", `{"model":"yubikey-neo-3.4.9","objects":{"5fc102":"5300","5FC102":"5300"}}`},
 		{"bad object hex", `{"model":"yubikey-neo-3.4.9","objects":{"5fc102":"xx"}}`},
 		{"duplicate retry", `{"model":"yubikey-neo-3.4.9","retries":{"pin":{"left":1,"left":0}}}`},
+		{"missing PIN retries left", `{"model":"safenet-fusion-4.00","retries":{"pin":{"max":5}}}`},
+		{"missing PUK retries left", `{"model":"safenet-fusion-4.00","retries":{"puk":{}}}`},
+		{"missing management retries left", `{"model":"safenet-fusion-4.00","retries":{"mgm":{"max":16}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var spec sim.Spec
@@ -129,6 +134,15 @@ func TestCreateRejectsIncompatibleSpecs(t *testing.T) {
 		{"legacy model ID", sim.Spec{Model: "neo-public@1"}},
 		{"unsupported slot algorithm", sim.Spec{Model: neoModel, Slots: map[piv.Slot]sim.Slot{
 			piv.SlotAuthentication: {Key: piv.AlgEd25519},
+		}}},
+		{"empty slot", sim.Spec{Model: neoModel, Slots: map[piv.Slot]sim.Slot{
+			piv.SlotAuthentication: {},
+		}}},
+		{"Fusion RSA-1024 key", sim.Spec{Model: fusionModel, Slots: map[piv.Slot]sim.Slot{
+			piv.SlotAuthentication: {Key: piv.AlgRSA1024},
+		}}},
+		{"Fusion RSA-1024 key and synthetic certificate", sim.Spec{Model: fusionModel, Slots: map[piv.Slot]sim.Slot{
+			piv.SlotSignature: {Key: piv.AlgRSA1024, SyntheticCertificate: true},
 		}}},
 		{"unsupported slot", sim.Spec{Model: neoModel, Slots: map[piv.Slot]sim.Slot{
 			piv.Slot(0x96): {Key: piv.AlgECCP256},

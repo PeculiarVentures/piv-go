@@ -48,6 +48,9 @@ func (s Spec) MarshalJSON() ([]byte, error) {
 		wire.Slots = make(map[string]slotJSON, len(s.Slots))
 	}
 	for reference, slot := range s.Slots {
+		if slot.empty() {
+			return nil, fmt.Errorf("sim: slot %02x must specify a key or certificate", byte(reference))
+		}
 		var name string
 		if slot.Key != 0 {
 			for candidate, id := range specAlgorithms {
@@ -152,10 +155,14 @@ func decodeSlots(data []byte, spec *Spec) error {
 			}
 			return nil
 		})
-		if err == nil {
-			spec.Slots[piv.Slot(ref)] = slot
+		if err != nil {
+			return err
 		}
-		return err
+		if slot.empty() {
+			return fmt.Errorf("sim: slot %02x must specify a key or certificate", ref)
+		}
+		spec.Slots[piv.Slot(ref)] = slot
+		return nil
 	})
 }
 
@@ -190,16 +197,25 @@ func decodeRetries(data []byte, retries *Retries) error {
 		default:
 			return errors.New("sim: unknown retry counter")
 		}
-		return readSpecJSON(raw, "retry counter", func(field string, value json.RawMessage) error {
+		var hasLeft bool
+		err := readSpecJSON(raw, "retry counter", func(field string, value json.RawMessage) error {
 			switch field {
 			case "max":
 				return decodeSpecValue(value, "retry max", &retry.Max)
 			case "left":
+				hasLeft = true
 				return decodeSpecValue(value, "retry left", &retry.Left)
 			default:
 				return errors.New("sim: unknown retry setting")
 			}
 		})
+		if err != nil {
+			return err
+		}
+		if !hasLeft {
+			return fmt.Errorf("sim: %s retry counter requires left", name)
+		}
+		return nil
 	})
 }
 

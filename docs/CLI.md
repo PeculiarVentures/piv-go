@@ -80,8 +80,9 @@ them, one value per line. See `hasPuk` and `managementKeyBytes` in
 Use `--from` to set the initial contents of a card from a local JSON file.
 This specification creates a card with a fixed serial number, a P-256 key
 and synthetic certificate in slot `9c`, a hexadecimal CHUID object, and one
-remaining PIN attempt. Omitted fields use the model's defaults. Keep
-credentials out of the file and use `--prompt` to supply custom values.
+remaining PIN attempt. Omit a retry entry to use the model's initial counter.
+Each included retry entry requires `left`. Keep credentials out of the file
+and use `--prompt` to supply custom values.
 For a certificate-only slot, set `certificate` to hexadecimal DER. The
 available key names are `p256`, `p384`, `rsa1024`, `rsa2048`, `rsa3072`,
 `rsa4096`, `ed25519`, and `x25519`. The model determines which algorithms
@@ -103,7 +104,7 @@ piv sim create --store "$LAB" --id signing-lab --from card.json
 
 This build uses snapshot format version 3. Replace cards saved in version 1
 or 2 with `piv sim create`, a new card ID, and the desired model or JSON
-specification.
+specification. [Migration from v0.10.0](emulator.md#migrate-from-v0100)
 
 A virtual PIV command uses only the selected card, including when opening the
 store fails. Physical reader and adapter defaults, inherited trace settings,
