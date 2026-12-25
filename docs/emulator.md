@@ -57,7 +57,19 @@ one cell so that writes through either address change the same object.
 ## Save or restore a card
 
 On macOS and Linux, `store.OpenDir` opens a private filesystem repository.
-`sim.Open` restores a previously created ID without consulting the catalog.
+`sim.Open` reopens a previously created ID and resolves its profile from the
+catalog compiled into the current build. A version 2 snapshot stores the
+profile ID, image ID, card identity, initial state and current state. A profile
+fix applies on the next open, provided the saved state remains compatible.
+The image ID is metadata, so a custom image can reopen without a catalog entry
+of its own.
+
+Opening a card requires a known snapshot version and profile, valid state for
+that profile, and an exact match with the bytes the simulator would write.
+The file store's checksum also detects accidental changes to the saved contents.
+Version 1 snapshots from older releases cannot be opened or migrated. Recreate
+those cards with `piv sim create` and a new ID, or `sim.Create` in Go tests.
+
 Close devices when finished so other processes can open their IDs. A device
 allows one active connection in this release. Closing a connection preserves
 the device session. `Reinsert` clears the session, and `RestoreImage` replaces
@@ -93,8 +105,7 @@ encrypted and it makes no guarantee about sudden power loss.
 | `yubikey5c-nfc-5-7-4-crypto@2` | Ordinary non-FIPS 5.7.4 with hardware-checked generated and imported key metadata | 5.7.4 key lifecycle, plus X25519 agreement and import of P-256, Ed25519, X25519, RSA-3072, and RSA-4096 |
 
 For credential-only comparisons with NEO and YubiKey 4, use the public
-`@2` images. For signing and key management, use the updated crypto images. Open snapshots with a build that supports their
-profile. An older build may report a snapshot from a newer profile as corrupt.
+`@2` images. For signing and key management, use the updated crypto images.
 
 ### SafeNet eToken Fusion
 
@@ -118,9 +129,8 @@ state and uses synthetic bytes in opaque fields. Empty PIN VERIFY with short
 including `63C0` when blocked. Empty PUK VERIFY reports `6A88`. Empty
 `FFF323` reports `6A82`. These reads leave the saved counters intact.
 
-Previously saved Fusion instances retain their embedded profile and initial
-state. Create a new card to use the updated profile and the empty image. Use
-`RestoreImage` to return a saved instance to its own starting state.
+Create a new card to start with the empty Fusion image. Use `RestoreImage` to
+return a saved instance to its own starting state.
 
 Through the SafeNet SDK, Fusion supports `InitializeToken` with CHUID
 provisioning and container cleanup, `ResetSlot` for all four primary and
@@ -163,9 +173,8 @@ Authenticated component-wise `PUT DATA` imports P-256, P-384, RSA-2048,
 and RSA-3072 into an empty Fusion key object. New cards model all four
 primary slots and all twenty retired slots (`82`–`95`). The December 2026
 hardware run covered the 23 writable slots reserved for testing. The
-separate algorithm comparison used `9D`. Existing snapshots retain their
-embedded mirror mappings. Create a fresh card for retired slots whose aliases
-differ in an older snapshot.
+separate algorithm comparison used `9D`. The compiled Fusion profile supplies
+the mirror mappings when a card is created or opened.
 
 For an imported RSA-3072 key, a valid extended GENERAL AUTHENTICATE with
 `Lc=394` leaves the simulated connection unusable and returns a transport
@@ -186,9 +195,9 @@ Each upload targets one slot. The simulator discards staged components on
 rejection, interruption, transaction boundaries, or disconnect. Once the
 last valid component arrives, the snapshot holds the key and its imported
 origin. Metadata reports `9D=AA` while the imported public component is
-present. Generated and synthetic presence states from older snapshots
-retain their `9D=55` behavior. PIN verification authorizes the simulator's
-ECDSA signing and RSA private operations with the reconstructed key.
+present. Generated and synthetic presence states report `9D=55`. PIN verification
+authorizes the simulator's ECDSA signing and RSA private operations with the
+reconstructed key.
 
 The public mirror is a separate write and accepts the captured vendor RSA
 template bytes as well as canonical templates. A mirror write or clear
@@ -295,7 +304,7 @@ were omitted from the sanitized trace.
 
 Use `yubikey5c-nfc-5-7-4-crypto@2` for offline regression testing of the
 full crypto run in retired slot `95`. New instances start with empty slots.
-Snapshots created with `@1` continue to open with the `@1` profile.
+Version 2 snapshots created from the `@1` image resolve the `@1` profile.
 
 The hardware run verified RSA-3072 and RSA-4096 signatures with SHA-256
 using PKCS#1 v1.5 and PSS with a 32-byte salt, Ed25519 signatures on empty
@@ -360,15 +369,14 @@ belongs to that chain and expires when it completes or is abandoned.
 
 Both repositories persist synthetic private keys as PKCS#8. File snapshots
 store these keys without encryption under the store's private directory
-and file permissions. Existing public snapshots and the original
-`yubikey5c-nfc-5-4-3-crypto@1` image keep their recorded profiles.
+and file permissions.
 
 ### Hardware-qualified YubiKey crypto
 
 The 16 December 2026 comparison used NEO 3.4.9, YubiKey 4.2.8, and
 YubiKey 5C NFC 5.4.3 over USB. Create new instances from `neo-crypto@2`,
 `yubikey4-crypto@2`, or `yubikey5c-nfc-5-4-3-crypto@3` for the behaviors
-below. Existing instances keep their stored profile.
+below.
 
 - NEO retains PIN Once authorization across repeat SELECT PIV and a PIV →
   OTP → PIV round trip. Reinsertion and image restore start a fresh session.

@@ -4,67 +4,74 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 )
+
+func TestSnapshotPersistsOnlyCardData(t *testing.T) {
+	repo := store.NewMemory()
+	d, _ := createCard(t, repo, "neo-public@1")
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := repo.Open(t.Context(), "card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	_, data, err := lease.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		t.Fatal("saved snapshot is not a JSON object")
+	}
+	want := []string{"stateVersion", "profileID", "imageID", "identity", "initial", "current"}
+	if len(fields) != len(want) || string(fields["stateVersion"]) != "2" {
+		t.Fatal("saved snapshot has an unexpected format")
+	}
+	for _, key := range want {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("saved snapshot is missing %s", key)
+		}
+	}
+}
 
 func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(map[string]any)
+		change func(*state.Snapshot)
 		want   error
+		reason string
 	}{
-		{"state version", func(s map[string]any) { s["stateVersion"] = 2 }, store.ErrUnsupportedVersion},
-		{"driver version", func(s map[string]any) {
-			s["profile"].(map[string]any)["Driver"] = "yubikey@9"
-		}, store.ErrUnsupportedVersion},
-		{"duplicate address", func(s map[string]any) {
-			p := s["profile"].(map[string]any)
-			bindings := p["Bindings"].([]any)
-			p["Bindings"] = append(bindings, bindings[0])
-		}, store.ErrCorrupt},
-		{"incompatible retry limits", func(s map[string]any) {
-			s["current"].(map[string]any)["PIN"].(map[string]any)["Max"] = 4
-		}, store.ErrCorrupt},
-		{"null cell", func(s map[string]any) {
-			s["current"].(map[string]any)["Cells"].(map[string]any)["slot9c-cert"] = nil
-		}, store.ErrCorrupt},
-		{"omitted cell field", func(s map[string]any) {
-			cell := s["current"].(map[string]any)["Cells"].(map[string]any)["slot9c-cert"].(map[string]any)
-			delete(cell, "Malformed")
-		}, store.ErrCorrupt},
-		{"short version tuple", func(s map[string]any) {
-			s["profile"].(map[string]any)["PIVVersion"] = []int{1, 0}
-		}, store.ErrCorrupt},
-		{"long version tuple", func(s map[string]any) {
-			s["profile"].(map[string]any)["Firmware"] = []int{3, 4, 9, 1}
-		}, store.ErrCorrupt},
-		{"invalid image ID", func(s map[string]any) {
-			s["imageID"] = "unversioned-id"
-		}, store.ErrCorrupt},
-		{"control in reader name", func(s map[string]any) {
-			s["profile"].(map[string]any)["ReaderName"] = "YubiKey NEO \x1b[0m"
-		}, store.ErrCorrupt},
-		{"format control in reader name", func(s map[string]any) {
-			s["profile"].(map[string]any)["ReaderName"] = "YubiKey NEO \u202e"
-		}, store.ErrCorrupt},
-		{"catalog-independent", func(s map[string]any) {
-			s["profile"].(map[string]any)["ID"] = "unknown-to-catalog@1"
-			s["imageID"] = "unknown-image@1"
-			s["catalogDigest"] = "informational"
-		}, nil},
+		{"future version", func(s *state.Snapshot) { s.Version = 3 }, store.ErrUnsupportedVersion, "state version"},
+		{"unknown profile", func(s *state.Snapshot) { s.ProfileID = "private-marker@1" }, store.ErrUnsupportedVersion, "profile ID is unknown"},
+		{"incompatible profile", func(s *state.Snapshot) { s.ProfileID = "fusion-lab@1" }, store.ErrCorrupt, "initial state"},
+		{"invalid image ID", func(s *state.Snapshot) { s.ImageID = "private-marker" }, store.ErrCorrupt, "image ID"},
+		{"invalid reader identity", func(s *state.Snapshot) { s.Identity.ReaderID = "private-marker" }, store.ErrCorrupt, "identity"},
+		{"zero serial", func(s *state.Snapshot) { s.Identity.Serial = 0 }, store.ErrCorrupt, "identity"},
+		{"incompatible retry limits", func(s *state.Snapshot) { s.Current.PIN.Max++ }, store.ErrCorrupt, "retry limits"},
+		{"missing initial cell", func(s *state.Snapshot) { delete(s.Initial.Cells, "slot9c-cert") }, store.ErrCorrupt, "initial state"},
+		{"invalid current cell", func(s *state.Snapshot) {
+			cell := s.Current.Cells["slot9c-cert"]
+			cell.Data = []byte("private-marker")
+			s.Current.Cells["slot9c-cert"] = cell
+		}, store.ErrCorrupt, "current state"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkSnapshotOpen(t, tc.want, func(data []byte) []byte {
-				var document map[string]any
-				if err := json.Unmarshal(data, &document); err != nil {
+			checkSnapshotOpen(t, tc.want, tc.reason, func(data []byte) []byte {
+				snapshot, _, err := state.Decode(data)
+				if err != nil {
 					t.Fatal(err)
 				}
-				tc.change(document)
-				data, err := json.MarshalIndent(document, "", "  ")
+				tc.change(&snapshot)
+				data, err = snapshot.Encode()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -74,28 +81,55 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 	}
 }
 
-func TestSnapshotOpenRejectsDuplicateMembers(t *testing.T) {
+func TestSnapshotOpenRejectsLegacyVersion(t *testing.T) {
+	checkSnapshotOpen(t, store.ErrUnsupportedVersion, "state version", func(data []byte) []byte {
+		return replaceSnapshotBytes(t, data,
+			`"stateVersion":2,"profileID":"neo-lab@1"`,
+			`"stateVersion":1,"profile":{"Driver":"yubikey@1"},"catalogDigest":"private-marker"`)
+	})
+}
+
+func TestSnapshotOpenRejectsNoncanonicalEncoding(t *testing.T) {
 	for _, tc := range []struct {
 		name, original, replacement string
 	}{
-		{"state version", `"stateVersion":1`, `"stateVersion":99,"stateVersion":1`},
-		{"driver version", `"Driver":"yubikey@1"`, `"Driver":"yubikey@99","Driver":"yubikey@1"`},
-		{"case-insensitive driver alias", `"Driver":"yubikey@1"`, `"driver":"yubikey@1","Driver":"yubikey@1"`},
-		{"nested cell rule", `"slot9c-cert":{`, `"slot9c-cert":null,"slot9c-cert":{`},
+		{"whitespace", `,"profileID":`, `, "profileID":`},
+		{"member order", `"stateVersion":2,"profileID":"neo-lab@1"`, `"profileID":"neo-lab@1","stateVersion":2`},
+		{"alternate string escape", `"neo-lab@1"`, `"\u006eeo-lab@1"`},
+		{"embedded profile", `"profileID":"neo-lab@1"`, `"profileID":"neo-lab@1","profile":{"ReaderName":"private-marker"}`},
+		{"catalog digest", `"profileID":"neo-lab@1"`, `"profileID":"neo-lab@1","catalogDigest":"private-marker"`},
+		{"omitted profile ID", `,"profileID":"neo-lab@1"`, ``},
+		{"duplicate state version", `"stateVersion":2`, `"stateVersion":99,"stateVersion":2`},
+		{"duplicate profile ID", `"profileID":"neo-lab@1"`, `"profileID":"private-marker@1","profileID":"neo-lab@1"`},
+		{"case-insensitive profile ID alias", `"profileID":"neo-lab@1"`, `"profileid":"private-marker@1","profileID":"neo-lab@1"`},
+		{"duplicate nested cell", `"slot9c-cert":{`, `"slot9c-cert":null,"slot9c-cert":{`},
+		{"null cell", `"slot9a-cert":{"Present":false,"Data":null,"Malformed":false}`, `"slot9a-cert":null`},
+		{"omitted nested cell field", `,"Malformed":false`, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkSnapshotOpen(t, store.ErrCorrupt, func(data []byte) []byte {
-				if !bytes.Contains(data, []byte(tc.original)) {
-					t.Fatal("fixture is missing expected JSON")
-				}
-				return bytes.Replace(data, []byte(tc.original), []byte(tc.replacement), 1)
+			checkSnapshotOpen(t, store.ErrCorrupt, "snapshot encoding", func(data []byte) []byte {
+				return replaceSnapshotBytes(t, data, tc.original, tc.replacement)
 			})
 		})
 	}
 }
 
-func checkSnapshotOpen(t *testing.T, want error, edit func([]byte) []byte) {
+func TestSnapshotOpenRejectsMalformedJSON(t *testing.T) {
+	checkSnapshotOpen(t, store.ErrCorrupt, "snapshot header", func(data []byte) []byte {
+		return data[:len(data)-1]
+	})
+}
+
+func replaceSnapshotBytes(t *testing.T, data []byte, original, replacement string) []byte {
+	t.Helper()
+	if !bytes.Contains(data, []byte(original)) {
+		t.Fatal("fixture is missing expected JSON")
+	}
+	return bytes.Replace(data, []byte(original), []byte(replacement), 1)
+}
+
+func checkSnapshotOpen(t *testing.T, want error, reason string, edit func([]byte) []byte) {
 	t.Helper()
 	repo := store.NewMemory()
 	d, _ := createCard(t, repo, "neo-public@1")
@@ -111,7 +145,8 @@ func checkSnapshotOpen(t *testing.T, want error, edit func([]byte) []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRevision, _, err := lease.Commit(revision, edit(data))
+	edited := edit(data)
+	wantRevision, _, err := lease.Commit(revision, edited)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,25 +158,22 @@ func checkSnapshotOpen(t *testing.T, want error, edit func([]byte) []byte) {
 	if got != nil {
 		defer got.Close()
 	}
-	if !errors.Is(err, want) || (got == nil) != (want != nil) {
+	if !errors.Is(err, want) || got != nil {
 		t.Fatalf("open error: %v, want %v", err, want)
 	}
-	if got != nil {
-		if info := got.Info(); info.ProfileID != "unknown-to-catalog@1" || info.ImageID != "unknown-image@1" {
-			t.Fatalf("open changed saved profile: %+v", info)
-		}
-		selectedCard(t, got)
-		if err := got.Close(); err != nil {
-			t.Fatal(err)
-		}
+	if message := err.Error(); !strings.Contains(message, reason) || !strings.Contains(message, "Recreate the virtual card") {
+		t.Fatal("open error omitted the reason or recreation guidance")
+	}
+	if strings.Contains(err.Error(), "private-marker") {
+		t.Fatal("open error exposed snapshot contents")
 	}
 	reopened, err := repo.Open(t.Context(), "card")
 	if err != nil {
 		t.Fatalf("open did not release lease: %v", err)
 	}
 	defer reopened.Close()
-	if revision, _, err := reopened.Load(); revision != wantRevision || err != nil {
-		t.Fatalf("open changed stored revision: %d, %v", revision, err)
+	if revision, saved, err := reopened.Load(); revision != wantRevision || !bytes.Equal(saved, edited) || err != nil {
+		t.Fatalf("open changed stored revision or contents: revision %d, error %v", revision, err)
 	}
 }
 

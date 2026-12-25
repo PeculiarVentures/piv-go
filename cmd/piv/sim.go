@@ -126,11 +126,11 @@ func simulatedStoreError(err error) *app.CLIError {
 	case errors.Is(err, store.ErrConflict):
 		return app.RefusedError("virtual card revision conflicts with the operation", "inspect the saved revision before retrying", err)
 	case errors.Is(err, store.ErrCorrupt):
-		return app.IOError("virtual card snapshot is corrupt or invalid", "preserve the snapshot and check the instance or create another virtual card", err)
+		return app.IOError("virtual card snapshot is corrupt or invalid", "recreate the virtual card with piv sim create and a new card ID", err)
 	case errors.Is(err, store.ErrUnsafeStorage):
 		return app.IOError("virtual card store is not a safe private directory", "check the store path, ownership, and permissions", err)
 	case errors.Is(err, store.ErrUnsupportedVersion):
-		return app.UnsupportedError("virtual card snapshot version is unsupported", "use a compatible version of piv or create another virtual card", err)
+		return app.UnsupportedError("virtual card snapshot has an unsupported version or profile", "recreate the virtual card with piv sim create and a new card ID", err)
 	case errors.Is(err, store.ErrUnsupportedPlatform):
 		return app.UnsupportedError("the virtual card file store is unavailable on this platform", "use the file store on macOS or Linux", err)
 	case errors.Is(err, store.ErrClosed):

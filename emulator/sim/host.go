@@ -97,7 +97,7 @@ func (d *Device) status() (Status, error) {
 	}
 	return Status{
 		ReaderName: d.readerName, ReaderID: d.snapshot.Identity.ReaderID,
-		ATR: slices.Clone(d.snapshot.Profile.ATR),
+		ATR: slices.Clone(d.profile.ATR),
 	}, nil
 }
 

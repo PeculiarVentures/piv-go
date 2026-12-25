@@ -43,6 +43,13 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "corrupt.json"), []byte("{invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	legacy, _, err := dir.Create(t.Context(), "legacy", []byte(`{"stateVersion":1,"profile":{"ReaderName":"private-snapshot-marker"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
 	unreadable := filepath.Join(root, "unreadable.json")
 	image, err := catalog.Builtin().Image("neo-public@1")
 	if err != nil {
@@ -73,11 +80,13 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 		{"missing", []string{"sim", "inspect", "--store", root, "--id", "missing"}, "not-found", 5},
 		{"held", []string{"sim", "inspect", "--store", root, "--id", "held"}, "operation-refused", 6},
 		{"corrupt", []string{"sim", "inspect", "--store", root, "--id", "corrupt"}, "io-error", 8},
+		{"legacy", []string{"sim", "inspect", "--store", root, "--id", "legacy"}, "unsupported-capability", 4},
 		{"unreadable", []string{"sim", "inspect", "--store", root, "--id", "unreadable"}, "io-error", 8},
 		{"store-path", []string{"sim", "list", "--store", filepath.Join(root, "corrupt.json", "lab")}, "io-error", 8},
 		{"invalid-id", []string{"sim", "inspect", "--store", root, "--id", "../invalid"}, "usage-error", 1},
 		{"missing-flag", []string{"sim", "inspect", "--store", root}, "usage-error", 1},
 		{"selected-held", []string{"devices", "--sim-store", root, "--sim-id", "held"}, "operation-refused", 6},
+		{"selected-legacy", []string{"devices", "--sim-store", root, "--sim-id", "legacy"}, "unsupported-capability", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "unreadable" {
@@ -105,13 +114,22 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 				if tc.name == "unreadable" && strings.Contains(stdout.String()+stderr.String(), unreadable) {
 					t.Fatal("repository error exposed the snapshot path")
 				}
+				recreate := tc.name == "legacy" || tc.name == "selected-legacy" || tc.name == "corrupt"
+				if strings.Contains(stdout.String()+stderr.String(), "private-snapshot-marker") {
+					t.Fatal("repository error exposed snapshot contents")
+				}
 				if jsonOutput {
 					var result struct{ Error app.CLIError }
 					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Error.Code != tc.code {
 						t.Fatalf("JSON error = %s, %v, want %s", stdout, err, tc.code)
 					}
+					if recreate && !strings.Contains(result.Error.Hint, "piv sim create") {
+						t.Fatal("JSON error omitted the recreation hint")
+					}
 				} else if stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") {
 					t.Fatalf("human output = %q, %q", stdout, stderr)
+				} else if recreate && !strings.Contains(stderr.String(), "piv sim create") {
+					t.Fatal("text error omitted the recreation hint")
 				}
 			}
 		})

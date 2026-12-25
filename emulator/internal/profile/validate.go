@@ -73,22 +73,18 @@ func Resolve(spec Spec) (Profile, State, error) {
 	if err := validateCells(p, s, false); err != nil {
 		return Profile{}, State{}, err
 	}
-	if err := validateImageSize(p, s); err != nil {
+	if err := validateImageSize(s); err != nil {
 		return Profile{}, State{}, err
 	}
 	return p, s, nil
 }
 
-func validateImageSize(p Profile, s State) error {
+func validateImageSize(s State) error {
 	// Account for both encoded copies of the cells and allow space for the
 	// snapshot envelope, maximum-length credentials, and generated identity.
 	const envelopeAllowance = 512
-	encodedProfile, err := json.Marshal(p)
-	if err != nil {
-		return errors.New("cannot encode image profile")
-	}
 	encodedState, err := json.Marshal(s)
-	if err != nil || len(encodedProfile)+2*len(encodedState)+envelopeAllowance > MaxSnapshotBytes {
+	if err != nil || 2*len(encodedState)+envelopeAllowance > MaxSnapshotBytes {
 		return errors.New("encoded image exceeds snapshot size limit")
 	}
 	return nil
@@ -171,7 +167,7 @@ func initializeCounters(p Profile, r RetrySpec, state *State) error {
 	return nil
 }
 
-// Validate checks a resolved profile and snapshot without consulting the catalog.
+// Validate checks current state against a resolved built-in profile.
 func Validate(p Profile, s State) error {
 	return validateState(p, s, false)
 }
@@ -182,9 +178,6 @@ func ValidateInitial(p Profile, s State) error {
 }
 
 func validateState(p Profile, s State, initial bool) error {
-	if err := validateDefinition(p); err != nil {
-		return err
-	}
 	// Legacy signing-only images cannot mutate their fixture keys or certificates.
 	// In lifecycle-enabled images this relationship applies only to the initial state.
 	checkFixtures := initial || !p.UsesLegacyYubiKeyCrypto()
