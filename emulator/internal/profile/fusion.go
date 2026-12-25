@@ -72,7 +72,7 @@ func (p Profile) FusionSupportsImport(tag uint) bool {
 	return false
 }
 
-// FusionCryptoAlgorithm identifies the algorithms supported by GENERATE.
+// FusionCryptoAlgorithm identifies the key algorithms used by GENERATE and stored keys.
 func FusionCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
 	switch algorithm {
 	case piv.AlgRSA1024:

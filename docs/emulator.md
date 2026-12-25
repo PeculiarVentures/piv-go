@@ -133,8 +133,8 @@ write persists independently. Reopen the card to inspect the effects of
 an interrupted operation. Use the SDK for initialization and reset in
 virtual mode.
 
-The generic profile generates and signs with RSA-1024, RSA-2048, P-256,
-and P-384 in all four primary slots. The SafeNet adapter authenticates the
+Fusion generates and signs with RSA-2048, P-256, and P-384 in all four
+primary slots. The SafeNet adapter authenticates the
 management key and loads six domain parameters before EC generation. The
 hardware run verified P-256 and P-384 generation in `9A`, `9D`, and `9E`.
 A generated key survives certificate replacement or removal and reopens
@@ -148,13 +148,16 @@ explicit primary-slot reset clears the incomplete container. The test
 reopens the reset card, generates P-384 with the six parameters, and
 verifies signatures from the recovered and neighboring slots.
 
-The generic RSA generation paths are synthetic successes. The hardware
-regression tests inject faults on `CommandGenerateKey`. The RSA-1024
-test uses `FaultRefuseGenerateKey` to return the measured `6A80` in `9A`.
-The RSA-2048 test uses `FaultDropAfterCommit` to reproduce a lost response
-in `9A`. The reopened `9A` container reports `8A=05`, `80=07`, and
-`9D=55` with both public views absent. These reproduce the observations
-from one card and reader setup. [Hardware qualification matrix](safenet-fusion.md#hardware-qualification-matrix)
+An authenticated RSA-1024 GENERATE on an empty `9A` returned `6A80` and left
+the slot empty in the hardware run. The simulator assumes the same refusal
+in `9C`, `9D`, and `9E` and preservation of existing keys and public objects
+when refusing the command in an occupied slot.
+
+RSA-2048 generation is a synthetic success by default.
+The regression test uses `FaultDropAfterCommit` on `CommandGenerateKey` to
+reproduce a lost response in `9A`. The reopened `9A` container reports
+`8A=05`, `80=07`, and `9D=55` with both public views absent, as observed on
+one card and reader setup. [Hardware qualification matrix](safenet-fusion.md#hardware-qualification-matrix)
 
 Authenticated component-wise `PUT DATA` imports P-256, P-384, RSA-2048,
 and RSA-3072 into an empty Fusion key object. New cards model all four
@@ -452,7 +455,7 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | VERIFY (`20`) | Card PIN and passive counter | Card PIN and passive counter; passive PUK reports unavailable | Card PIN and passive counter; passive PUK gives `6A80` |
 | CHANGE REFERENCE (`24`) | PIN and PUK | PIN and PUK | PIN and PUK |
 | RESET RETRY COUNTER (`2C`) | PIN unblock with test PUK | PIN unblock with test PUK | PIN unblock with test PUK |
-| GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-1024, RSA-2048, P-256, and P-384 keys in the four primary slots | | |
+| GENERATE ASYMMETRIC KEY PAIR (`47`) | Fusion generates RSA-2048, P-256, and P-384 keys in the four primary slots. RSA-1024 returns `6A80` after management authentication | | |
 | GENERAL AUTHENTICATE (`87`) | AES-128 management-key challenge and response. Fusion also supports RSA and ECDSA signing with generated and imported keys after PIN verification | | |
 | PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup, component-wise key import, independent `7F48` private and `7F49` public clears and an AES-128 management key update at `FF840B` | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
@@ -495,6 +498,16 @@ Use the strict `emulator/replay` transport for exact, ordered APDU regression
 fixtures and call `Verify` to catch an unfinished exchange or a mismatch even
 if the application handled its original error. Interactive simulation is
 useful when testing separate initial states, retries, and connection faults.
+
+`sim.FaultReplyStatus` returns the supplied `Fault.SW` as a card reply once
+a modeled handler and validation complete. It discards the handler's changes
+and response data. Use terminal ISO 7816 warnings or errors (`62xx`–`6Fxx`,
+excluding `6Cxx`). Target `CommandPutDataFinal` for a chained write. Chain
+acknowledgments, GET RESPONSE, and length corrections follow the usual framing
+rules. Only validated application replies count toward the fault occurrence.
+Check `Device.Problems()` for unmodeled commands and unused faults.
+Events include the four wire header bytes when available and a typed reason
+for `ErrUnmodeled` exchanges, without command data or underlying error text.
 
 Hardware attestation, Secure Messaging, and virtual system PC/SC readers
 are outside this release's scope.

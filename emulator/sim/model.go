@@ -56,13 +56,17 @@ func newCardSession(p profile.Profile) cardSession {
 
 func responseStatus(sw uint16) modelResponse { return modelResponse{SW: sw} }
 
+// acceptCommand abandons preparations when a transmitted command interrupts their sequence.
+func (s *cardSession) acceptCommand(p profile.Profile, cmd apdu.Command) {
+	if slot := s.fusionECReady.slot; slot != 0 && !fusionGenerationFollowup(p, slot, cmd) {
+		s.fusionECReady = fusionECSetup{}
+	}
+	if s.fusionImport != nil && !fusionKeyWriteCommand(cmd) {
+		s.fusionImport = nil
+	}
+}
+
 func dispatch(p profile.Profile, state *profile.State, session *cardSession, challenge *[]byte, serial uint32, cmd apdu.Command, pinFresh, joined bool) (modelResponse, error) {
-	if slot := session.fusionECReady.slot; slot != 0 && !fusionGenerationFollowup(p, slot, cmd) {
-		session.fusionECReady = fusionECSetup{}
-	}
-	if session.fusionImport != nil && !fusionKeyWriteCommand(cmd) {
-		session.fusionImport = nil
-	}
 	if !cmd.Proprietary && cmd.INS == 0xa4 && cmd.P1 == 0x04 && cmd.P2 == 0x00 {
 		return selectApplet(p, session, challenge, cmd), nil
 	}

@@ -71,6 +71,11 @@ func fusionGenerateKey(p profile.Profile, state *profile.State, session *cardSes
 		return resp, nil
 	}
 	algorithm := algorithmField[0]
+	// A well-formed RSA-1024 GENERATE returned 6A80 in 9A. The other
+	// primary slots inherit the refusal. Existing RSA-1024 keys remain usable.
+	if algorithm == piv.AlgRSA1024 {
+		return resp, nil
+	}
 	keyType := profile.FusionCryptoAlgorithm(algorithm)
 	if keyType == "" {
 		return resp, nil
@@ -163,7 +168,7 @@ func fusionSign(state *profile.State, session *cardSession, cmd apdu.Command) (m
 	}
 	key, err := object.RestorePrivateKey()
 	if err != nil {
-		return modelResponse{}, ErrUnmodeled
+		return modelResponse{}, err
 	}
 	var signature []byte
 	if isRSAAlgorithm(cmd.P1) {

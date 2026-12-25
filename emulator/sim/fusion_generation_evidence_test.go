@@ -174,8 +174,9 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 		status    uint16
 		committed bool
 	}{
-		{"RSA-1024 refusal", fusionPrimaryImportTargets[0], piv.AlgRSA1024, sim.FaultRefuseGenerateKey, 0x6a80, false},
+		{"RSA-1024 refusal", fusionPrimaryImportTargets[0], piv.AlgRSA1024, "", 0x6a80, false},
 		{"RSA-2048 lost response", fusionPrimaryImportTargets[0], piv.AlgRSA2048, sim.FaultDropAfterCommit, 0, true},
+		{"RSA-2048 injected status", fusionPrimaryImportTargets[0], piv.AlgRSA2048, sim.FaultReplyStatus, 0x6a80, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "fusion-rsa-generation"
@@ -184,8 +185,10 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 			_, runtime, _ := selectTestCard(t, dev)
 			adapter := runtime.Adapter.(*safenet.Adapter)
 			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(runtime.Session)
-			if err := dev.InjectFault(sim.Fault{Class: sim.CommandGenerateKey, Point: tc.fault, Occurrence: 1}); err != nil {
-				t.Fatal(err)
+			if tc.fault != "" {
+				if err := dev.InjectFault(sim.Fault{Class: sim.CommandGenerateKey, Point: tc.fault, Occurrence: 1, SW: tc.status}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			key, err := adapter.GenerateKey(runtime.Session, tc.target.slot, tc.algorithm, 0, 0)
 			var mutation *adapters.SlotMutationError
@@ -196,7 +199,7 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 				if _, ok := iso7816.StatusWordFromError(err); ok || !errors.Is(err, sim.ErrTransport) {
 					t.Fatalf("lost response produced an unexpected error: %v", err)
 				}
-			} else if status, ok := piv.CommandResponseStatus(err); !ok || status != tc.status {
+			} else if status, ok := piv.CommandResponseStatus(err); !ok || status != tc.status || errors.Is(err, iso7816.ErrNotTransmitted) {
 				t.Fatalf("refusal status = %04X, %v, want %04X", status, err, tc.status)
 			}
 			events := dev.Events()
@@ -230,14 +233,61 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 	}
 }
 
-func TestFusionGenerationRefusalFaultScope(t *testing.T) {
-	repo := store.NewMemory()
-	fusion, _ := createTestCard(t, repo, "fusion-public@1", "fusion")
-	split, _ := createTestCard(t, repo, "split-public@1", "split")
-	if err := fusion.InjectFault(sim.Fault{Class: sim.CommandSign, Point: sim.FaultRefuseGenerateKey, Occurrence: 1}); !errors.Is(err, sim.ErrInvalidFault) {
-		t.Fatalf("non-GENERATE fault accepted: %v", err)
-	}
-	if err := split.InjectFault(sim.Fault{Class: sim.CommandGenerateKey, Point: sim.FaultRefuseGenerateKey, Occurrence: 1}); !errors.Is(err, sim.ErrInvalidFault) {
-		t.Fatalf("fault accepted outside the Fusion crypto profile: %v", err)
+func TestFusionRSA1024GenerationPreservesSlots(t *testing.T) {
+	for _, target := range fusionPrimaryImportTargets {
+		t.Run(target.slot.String(), func(t *testing.T) {
+			dev, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-rsa1024")
+			client, runtime, conn := selectTestCard(t, dev)
+			adapter := runtime.Adapter.(*safenet.Adapter)
+			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(runtime.Session)
+			cmd := iso7816.Command{Ins: 0x47, P2: byte(target.slot), Data: []byte{0xac, 3, 0x80, 1, piv.AlgRSA1024}, Le: 256}
+			fusionImportExchange(t, conn, cmd.Bytes(), iso7816.SwSecurityNotSatisfied, 0)
+			if err := runtime.Session.AuthenticateManagementKey(adapter); err != nil {
+				t.Fatal(err)
+			}
+			cmd.P1 = 1
+			fusionImportExchange(t, conn, cmd.Bytes(), iso7816.SwIncorrectP1P2, 0)
+			cmd.P1 = 0
+			standard, err := piv.ObjectIDForSlot(target.slot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRefused := func() {
+				t.Helper()
+				before := dev.Info().Revision
+				fusionImportExchange(t, conn, cmd.Bytes(), iso7816.SwWrongData, 0)
+				events := dev.Events()
+				event := events[len(events)-1]
+				if dev.Info().Revision != before || event.Kind != "apdu" || event.Class != sim.CommandGenerateKey ||
+					event.Fault != "" || event.RevisionBefore != before || event.RevisionAfter != before || len(event.CounterChanges) != 0 {
+					t.Fatalf("RSA-1024 refusal changed the card or misreported the reply: %+v", event)
+				}
+			}
+			assertRefused()
+			selectFusionAdmin(t, conn)
+			fusionImportMetadata(t, conn, target.generation, 0x03, 0xff, 0)
+			assertFusionObjectPair(t, client, standard, target.mirror, false)
+
+			key, err := adapter.GenerateKey(runtime.Session, target.slot, piv.AlgECCP256, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := runtime.Session.AuthenticateManagementKey(adapter); err != nil {
+				t.Fatal(err)
+			}
+			assertRefused()
+			fusionImportMetadata(t, conn, target.generation, 0x05, piv.AlgECCP256, 0x55)
+			assertFusionObjectPair(t, client, standard, target.mirror, true)
+			stored, err := adapter.ReadPublicKey(runtime.Session, target.slot)
+			if err != nil || !piv.PublicKeysEqual(stored, key) {
+				t.Fatalf("public key changed after RSA-1024 refusal: %v", err)
+			}
+			if err := client.VerifyPIN(kit.PIN()); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkFusionSignature(client, piv.AlgECCP256, target.slot, key); err != nil {
+				t.Fatalf("existing key could not sign after RSA-1024 refusal: %v", err)
+			}
+		})
 	}
 }

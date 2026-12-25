@@ -20,7 +20,7 @@ func TestYubiKeyRSA2048ChainPINAlways(t *testing.T) {
 	const split = 216
 	first := &iso7816.Command{Cla: 0x10, Ins: 0x87, P1: piv.AlgRSA2048, P2: byte(slot), Data: data[:split], Le: -1}
 	final := &iso7816.Command{Ins: 0x87, P1: piv.AlgRSA2048, P2: byte(slot), Data: data[split:], Le: 256}
-	startChain := func(t *testing.T) (*sim.Device, *sim.Conn, *piv.Client) {
+	prepareChain := func(t *testing.T) (*sim.Device, *sim.Conn, *piv.Client) {
 		t.Helper()
 		device, kit := createCard(t, store.NewMemory(), yubiKey543SigningImage)
 		conn, client := selectedCard(t, device)
@@ -33,12 +33,12 @@ func TestYubiKeyRSA2048ChainPINAlways(t *testing.T) {
 		if err := client.VerifyPIN(kit.PIN()); err != nil {
 			t.Fatal(err)
 		}
-		assertAPDUStatus(t, conn, first, 0x9000)
 		return device, conn, client
 	}
 
 	t.Run("retry rejected continuation", func(t *testing.T) {
-		device, conn, client := startChain(t)
+		device, conn, client := prepareChain(t)
+		assertAPDUStatus(t, conn, first, 0x9000)
 		if err := device.InjectFault(sim.Fault{Class: sim.CommandSign, Point: sim.FaultRejectBefore, Occurrence: 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -54,15 +54,33 @@ func TestYubiKeyRSA2048ChainPINAlways(t *testing.T) {
 			t.Fatal("retried chain did not return the expected RSA signature")
 		}
 	})
+	t.Run("status on final frame consumes fresh PIN", func(t *testing.T) {
+		device, conn, client := prepareChain(t)
+		if err := device.InjectFault(sim.Fault{Class: sim.CommandSign, Point: sim.FaultReplyStatus, Occurrence: 1, SW: 0x6581}); err != nil {
+			t.Fatal(err)
+		}
+		assertAPDUStatus(t, conn, first, 0x9000)
+		if reply, err := conn.Transmit(final.Bytes()); err != nil || !bytes.Equal(reply, []byte{0x65, 0x81}) {
+			t.Fatalf("faulted final frame returned %X, %v", reply, err)
+		}
+		if _, err := client.Authenticate(piv.AlgRSA2048, slot, representative); !iso7816.IsStatus(err, 0x6982) {
+			t.Fatalf("new chain after a faulted signature without a new VERIFY: %v", err)
+		}
+		if err := device.Problems(); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("metadata abandons chain", func(t *testing.T) {
-		_, conn, client := startChain(t)
+		_, conn, client := prepareChain(t)
+		assertAPDUStatus(t, conn, first, 0x9000)
 		assertAPDUStatus(t, conn, &iso7816.Command{Ins: 0xf7, P2: byte(piv.PINTypeCard), Le: -1}, 0x9000)
 		if _, err := client.Authenticate(piv.AlgRSA2048, slot, representative); !iso7816.IsStatus(err, 0x6982) {
 			t.Fatalf("new chain after metadata without a new VERIFY: %v", err)
 		}
 	})
 	t.Run("different slot cannot continue chain", func(t *testing.T) {
-		_, conn, _ := startChain(t)
+		_, conn, _ := prepareChain(t)
+		assertAPDUStatus(t, conn, first, 0x9000)
 		wrongSlot := *final
 		wrongSlot.P2 = byte(piv.SlotKeyManagement)
 		if response, err := conn.Transmit(wrongSlot.Bytes()); response != nil || !errors.Is(err, sim.ErrUnmodeled) {

@@ -31,7 +31,7 @@ func TestFusionCryptoLifecycle(t *testing.T) {
 		slot      piv.Slot
 		mirror    uint
 	}{
-		{"RSA-1024", piv.AlgRSA1024, piv.SlotAuthentication, 0xfff305},
+		{"RSA-2048 in 9A", piv.AlgRSA2048, piv.SlotAuthentication, 0xfff305},
 		{"RSA-2048", piv.AlgRSA2048, piv.SlotKeyManagement, 0xfff30b},
 		{"P-256", piv.AlgECCP256, piv.SlotSignature, 0xfff30a},
 		{"P-384", piv.AlgECCP384, piv.SlotCardAuth, 0xfff301},

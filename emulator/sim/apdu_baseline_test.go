@@ -239,6 +239,8 @@ func (b *apduBaseline) generateKey(fusion, legacy bool) {
 	b.t.Helper()
 	cmd := iso7816.Command{Ins: 0x47, P2: byte(piv.SlotAuthentication), Data: []byte{0xac, 3, 0x80, 1, piv.AlgECCP256}, Le: 256}
 	if fusion {
+		cmd.Data[4] = piv.AlgRSA1024
+		b.tx("Fusion RSA-1024 generation refused", cmd.Bytes())
 		cmd.Data[4] = piv.AlgECCP384
 		b.tx("Fusion P-384 generation without curve parameters", cmd.Bytes())
 		b.tx("Fusion incomplete key metadata", []byte{0x81, 0xcb, 0x3f, 0xff, 5, 0x4d, 3, 0xff, 0x90, 0x0a, 0})

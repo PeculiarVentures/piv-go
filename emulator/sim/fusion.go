@@ -149,7 +149,7 @@ func fusionMetadata(p profile.Profile, state *profile.State, session *cardSessio
 	case "mgm":
 		retry = state.MGM
 	default:
-		return modelResponse{}, ErrUnmodeled
+		return modelResponse{}, fmt.Errorf("invalid Fusion credential metadata binding")
 	}
 	data := []byte{0x9a, 0x01, byte(retry.Max), 0x9b, 0x01, byte(retry.Left)}
 	if p.FusionQualifiedReads {

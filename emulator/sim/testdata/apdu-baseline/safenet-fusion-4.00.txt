@@ -133,6 +133,10 @@ read cleared Fusion certificate mirror
   > 00CB3FFF055C03FFF30A00
   < 6A80
   @ apdu get-data sw=6A80 revision=5->5 selector=FFF30A
+Fusion RSA-1024 generation refused
+  > 0047009A05AC0380010600
+  < 6A80
+  @ apdu generate-key sw=6A80 revision=5->5 selector=9A
 Fusion P-384 generation without curve parameters
   > 0047009A05AC0380011400
   < 6A80

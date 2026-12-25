@@ -83,7 +83,7 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 	}
 	key, err := slot.RestorePrivateKey()
 	if err != nil {
-		return modelResponse{}, ErrUnmodeled
+		return modelResponse{}, err
 	}
 	var output []byte
 	switch {
@@ -98,7 +98,7 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 		return resp, nil
 	}
 	if err != nil {
-		return modelResponse{}, ErrUnmodeled
+		return modelResponse{}, err
 	}
 	resp.SW = swOK
 	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))
