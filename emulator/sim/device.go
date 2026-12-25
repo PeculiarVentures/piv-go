@@ -260,9 +260,6 @@ func (d *Device) InjectFault(fault Fault) error {
 	if d.stopped != nil {
 		return d.stopped
 	}
-	if fault.Point == FaultRefuseGenerateKey && !d.snapshot.Profile.FusionCrypto {
-		return ErrInvalidFault
-	}
 	d.faults = append(d.faults, pendingFault{fault: fault, remaining: fault.Occurrence})
 	return nil
 }

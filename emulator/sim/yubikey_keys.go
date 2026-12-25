@@ -20,7 +20,7 @@ func yubiKeySlotMetadata(slot profile.Slot, reference piv.Slot) (modelResponse, 
 	}
 	template, rest, err := iso7816.ParseTLV(slot.PublicKey)
 	if err != nil || len(rest) != 0 || template.Tag != 0x7f49 {
-		return modelResponse{}, ErrUnmodeled
+		return modelResponse{}, fmt.Errorf("invalid stored YubiKey public key template")
 	}
 	origin := byte(1) // Generated on the card.
 	if slot.Imported {

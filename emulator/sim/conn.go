@@ -83,7 +83,7 @@ func (c *Conn) End() error {
 		c.discardFusionImport()
 		d.session.fusionTransaction = fusionTransaction{}
 	}
-	d.markMatches("")
+	d.markMatches("", false)
 	if fault := d.takeFault("", FaultEndFails); fault.Point != "" {
 		c.damage()
 		d.events.append(Event{
@@ -174,13 +174,19 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 
 	p := d.snapshot.Profile
 	cmd, err := apdu.Parse(raw)
-	if err != nil || !cmd.SupportedClass() || cmd.Extended && !p.Extended {
-		d.session.pinFresh = false
+	if len(raw) >= 4 {
+		e.Header = &APDUHeader{CLA: cmd.CLA, INS: cmd.INS, P1: cmd.P1, P2: cmd.P2}
+	}
+	if err != nil {
 		e.Class = CommandVendor
-		return nil, c.unmodeled(&e)
+		return nil, c.unmodeled(&e, ReasonMalformedAPDU)
+	}
+	if !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+		e.Class = CommandVendor
+		return nil, c.unmodeled(&e, ReasonUnsupportedAPDU)
 	}
 	e.Class = commandClass(p, cmd)
-	d.markMatches(e.Class)
+	d.markMatches(e.Class, false)
 	if f := d.takeFault(e.Class, FaultRejectBefore); f.Point != "" {
 		e.Fault = f.Point
 		c.discardFusionImport()
@@ -205,7 +211,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	}
 	cmd, reply, joined, err := c.framing.Prepare(cmd, canChain, p.MaxCommand, continuationLimit)
 	if err != nil {
-		return nil, c.unmodeled(&e)
+		return nil, c.unmodeled(&e, ReasonFraming)
 	}
 	if cmd.Chain {
 		if !joined {
@@ -228,23 +234,21 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		return reply, nil
 	}
 
-	if fault := d.takeFault(e.Class, FaultRefuseGenerateKey); fault.Point != "" {
-		c.discardFusionImport()
-		e.Selector = piv.Slot(cmd.P2).String()
-		e.Fault, e.SW = fault.Point, swWrongData
-		return engine.Response(nil, e.SW), nil
-	}
-
 	before := d.snapshot.Current
 	// Counters are values. Model handlers replace credential byte slices
 	// and copy the cell map before replacing an object, so reads can share
 	// the persisted state without changing it or copying its payloads.
 	next := before
-	session := d.session
+	boundary := d.session
+	boundary.acceptCommand(p, cmd)
+	session := boundary
 	challenge := slices.Clone(c.challenge)
 	out, err := dispatch(p, &next, &session, &challenge, d.snapshot.Identity.Serial, cmd, pinFresh, joined)
-	if err != nil {
-		return nil, c.unmodeled(&e)
+	if errors.Is(err, ErrUnmodeled) {
+		return nil, c.unmodeled(&e, ReasonUnmodeled)
+	}
+	if err != nil || out.SW == 0 {
+		return nil, c.unmodeled(&e, ReasonDispatch)
 	}
 	e.Selector = out.Selector
 	if out.SW == swOK && p.FusionCrypto && e.Class == CommandSign &&
@@ -259,13 +263,29 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	if variableRSA2048 {
 		firstResponseLimit = chunks[c.rsa2048Chunk]
 	}
-	reply, applied, err := c.framing.Reply(cmd, out.Data, out.SW, p.Le, firstResponseLimit, p.SaturateResponseHint)
+	// Stage the outgoing continuation independently of the framing already
+	// consumed by the incoming command.
+	responseFraming := c.framing
+	reply, applied, err := responseFraming.Reply(cmd, out.Data, out.SW, p.Le, firstResponseLimit, p.SaturateResponseHint)
 	if err != nil {
-		return nil, c.unmodeled(&e)
+		return nil, c.unmodeled(&e, ReasonFraming)
 	}
 	if applied {
+		changed := !reflect.DeepEqual(before, next)
+		if changed {
+			if err := profile.Validate(p, next); err != nil {
+				return nil, c.unmodeled(&e, ReasonStateValidation)
+			}
+		}
+		d.markMatches(e.Class, true)
+		if fault := d.takeFault(e.Class, FaultReplyStatus); fault.Point != "" {
+			d.session = boundary
+			e.Fault, e.SW = fault.Point, fault.SW
+			return engine.Response(nil, e.SW), nil
+		}
+		c.framing = responseFraming
 		var fault Fault
-		if !reflect.DeepEqual(before, next) {
+		if changed {
 			publication, fault, err = c.commitCommand(&e, next)
 			if err != nil {
 				return nil, err
@@ -292,9 +312,6 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 
 func (c *Conn) commitCommand(e *Event, next profile.State) (store.Publication, Fault, error) {
 	d := c.dev
-	if err := profile.Validate(d.snapshot.Profile, next); err != nil {
-		return store.Publication{}, Fault{}, c.unmodeled(e)
-	}
 	f := d.takeFault(e.Class, FaultAbortBeforeCommit, FaultDropAfterCommit, FaultCommitUnknown)
 	if f.Point == FaultAbortBeforeCommit {
 		e.Fault = f.Point
@@ -322,9 +339,10 @@ func (c *Conn) commitCommand(e *Event, next profile.State) (store.Publication, F
 	return publication, f, nil
 }
 
-func (c *Conn) unmodeled(e *Event) error {
-	e.Kind = "unmodeled"
+func (c *Conn) unmodeled(e *Event, reason EventReason) error {
+	e.Kind, e.Reason = "unmodeled", reason
 	c.dev.unmodeled++
+	c.dev.session.pinFresh = false
 	c.damage()
 	return ErrUnmodeled
 }
