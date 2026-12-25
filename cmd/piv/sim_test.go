@@ -128,12 +128,12 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Error.Code != tc.code {
 						t.Fatalf("JSON error = %s, %v, want %s", stdout, err, tc.code)
 					}
-					if recreate && !strings.Contains(result.Error.Hint, "piv sim create") {
+					if recreate && !strings.Contains(result.Error.Hint, "recreate the virtual card with piv sim create") {
 						t.Fatal("JSON error omitted the recreation hint")
 					}
 				} else if stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") {
 					t.Fatalf("human output = %q, %q", stdout, stderr)
-				} else if recreate && !strings.Contains(stderr.String(), "piv sim create") {
+				} else if recreate && !strings.Contains(stderr.String(), "recreate the virtual card with piv sim create") {
 					t.Fatal("text error omitted the recreation hint")
 				}
 			}
@@ -242,8 +242,8 @@ func TestVirtualCardSnapshotDiagnostics(t *testing.T) {
 				} else if stdout.Len() != 0 || !strings.HasPrefix(message, "Error: ") {
 					t.Fatal("unexpected text error output")
 				}
-				if !strings.Contains(message, tc.reason) || !strings.Contains(hint, "piv sim create") ||
-					strings.Contains(hint, "compatible or newer piv build") != tc.compatibleBuild {
+				if !strings.Contains(message, tc.reason) || !strings.Contains(hint, "recreate the virtual card with piv sim create") ||
+					strings.Contains(hint, "try a compatible or newer piv build") != tc.compatibleBuild {
 					t.Fatal("snapshot diagnostic omitted the specific reason or applicable recovery guidance")
 				}
 			}

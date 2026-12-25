@@ -171,7 +171,7 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 func snapshotOpenError(err error) error {
 	if _, hint := SnapshotDiagnostic(err); hint != "" {
 		// Open passes simulator errors or repository errors sanitized by repositoryError.
-		return fmt.Errorf("%w. %s", err, hint)
+		return fmt.Errorf("%w (%s)", err, hint)
 	}
 	return err
 }
@@ -179,7 +179,7 @@ func snapshotOpenError(err error) error {
 // SnapshotDiagnostic returns a safe message and recovery hint for snapshot errors.
 // It returns empty strings for other failures.
 func SnapshotDiagnostic(err error) (message, hint string) {
-	const recreate = "Recreate the virtual card with piv sim create and a new card ID"
+	const recreate = "recreate the virtual card with piv sim create and a new card ID"
 	message, legacy := state.Diagnostic(err)
 	switch {
 	case errors.Is(err, store.ErrCorrupt):
@@ -194,7 +194,7 @@ func SnapshotDiagnostic(err error) (message, hint string) {
 		if legacy {
 			return message, recreate
 		}
-		return message, "Try a compatible or newer piv build, or recreate the virtual card with piv sim create and a new card ID"
+		return message, "try a compatible or newer piv build, or recreate the virtual card with piv sim create and a new card ID"
 	}
 	return "", ""
 }
