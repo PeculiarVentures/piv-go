@@ -145,7 +145,7 @@ func readSavedFusion(t *testing.T, dev *sim.Device, repo store.Repository, id st
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := state.Decode(raw)
+	saved, _, err := state.Decode(raw)
 	if err != nil {
 		t.Fatal(err)
 	}

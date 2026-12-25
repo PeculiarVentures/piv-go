@@ -276,7 +276,7 @@ func TestFusionImportClearsAreIndependent(t *testing.T) {
 	}
 }
 
-func TestFusionImportPreservesGeneratedSlotAndLegacySnapshot(t *testing.T) {
+func TestFusionImportPreservesGeneratedSlotInSnapshot(t *testing.T) {
 	const id = "fusion-import-existing"
 	fixture := newFusionRSAFixture(t, 0x07, 2048)
 	repo := store.NewMemory()
@@ -310,9 +310,9 @@ func TestFusionImportPreservesGeneratedSlotAndLegacySnapshot(t *testing.T) {
 	if err := errors.Join(loadErr, closeErr); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-import snapshots had no origin property for generated keys.
+	// Generated keys omit the imported-origin marker.
 	if bytes.Contains(snapshot, []byte(`"Imported"`)) {
-		t.Fatal("generated key snapshot no longer uses the legacy encoding")
+		t.Fatal("generated key snapshot contains the imported-origin marker")
 	}
 	device = reopenTestCard(t, repo, id)
 	conn, client = selectedCard(t, device)

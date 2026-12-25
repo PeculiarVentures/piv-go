@@ -4,10 +4,8 @@ package sim
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -85,6 +83,7 @@ type Device struct {
 	gate        chan struct{}
 	lease       store.Lease
 	id          string
+	profile     profile.Profile
 	snapshot    state.Snapshot
 	revision    uint64
 	readerName  string
@@ -112,15 +111,6 @@ func Create(ctx context.Context, repo store.Repository, id string, image catalog
 	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	// Digest resolved public data before introducing synthetic credentials.
-	public, err := json.Marshal(struct {
-		Profile profile.Profile
-		Image   profile.State
-	}{p, initial})
-	if err != nil {
-		return nil, fmt.Errorf("%w: cannot encode simulator image", store.ErrCorrupt)
-	}
-	digest := sha256.Sum256(public)
 	if err := fillCredentials(p, &initial, creds); err != nil {
 		return nil, err
 	}
@@ -131,8 +121,7 @@ func Create(ctx context.Context, repo store.Repository, id string, image catalog
 		return nil, err
 	}
 	s := state.Snapshot{
-		Version: state.Version, Profile: p, ImageID: image.ID,
-		CatalogDigest: hex.EncodeToString(digest[:]), Identity: newIdentity(),
+		Version: state.Version, ProfileID: p.ID, ImageID: image.ID, Identity: newIdentity(),
 		Initial: initial, Current: initial.Clone(),
 	}
 	data, err := s.Encode()
@@ -143,20 +132,20 @@ func Create(ctx context.Context, repo store.Repository, id string, image catalog
 	if err != nil {
 		return nil, repositoryError("create card", err)
 	}
-	d := newDevice(lease, s, 1)
+	d := newDevice(lease, p, s, 1)
 	d.notePublication(publication, Event{RevisionAfter: 1})
 	return d, nil
 }
 
-// Open acquires an existing card and validates its self-contained snapshot.
+// Open acquires an existing card and validates its snapshot against the built-in profile.
 func Open(ctx context.Context, repo store.Repository, id string, opts ...Option) (*Device, error) {
 	lease, err := repo.Open(ctx, id)
 	if err != nil {
-		return nil, repositoryError("open card", err)
+		return nil, snapshotOpenError(repositoryError("open card", err))
 	}
 	d, err := loadDevice(lease, opts)
 	if err != nil {
-		return nil, errors.Join(err, repositoryError("close lease", lease.Close()))
+		return nil, errors.Join(snapshotOpenError(err), repositoryError("close lease", lease.Close()))
 	}
 	return d, nil
 }
@@ -169,22 +158,53 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 	if revision == 0 {
 		return nil, fmt.Errorf("%w: invalid revision", store.ErrCorrupt)
 	}
-	s, err := state.Decode(data)
+	s, p, err := state.Decode(data)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOptions(s.Profile, opts); err != nil {
+	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	return newDevice(lease, s, revision), nil
+	return newDevice(lease, p, s, revision), nil
 }
 
-func newDevice(lease store.Lease, s state.Snapshot, revision uint64) *Device {
+func snapshotOpenError(err error) error {
+	if _, hint := SnapshotDiagnostic(err); hint != "" {
+		// Open passes simulator errors or repository errors sanitized by repositoryError.
+		return fmt.Errorf("%w (%s)", err, hint)
+	}
+	return err
+}
+
+// SnapshotDiagnostic returns a safe message and recovery hint for snapshot errors.
+// It returns empty strings for other failures.
+func SnapshotDiagnostic(err error) (message, hint string) {
+	const recreate = "recreate the virtual card with piv sim create and a new card ID"
+	message, legacy := state.Diagnostic(err)
+	switch {
+	case errors.Is(err, store.ErrCorrupt):
+		if message == "" {
+			message = "virtual card snapshot is corrupt or invalid"
+		}
+		return message, recreate
+	case errors.Is(err, store.ErrUnsupportedVersion):
+		if message == "" {
+			message = "virtual card snapshot has an unsupported version"
+		}
+		if legacy {
+			return message, recreate
+		}
+		return message, "try a compatible or newer piv build, or recreate the virtual card with piv sim create and a new card ID"
+	}
+	return "", ""
+}
+
+func newDevice(lease store.Lease, p profile.Profile, s state.Snapshot, revision uint64) *Device {
 	id := lease.ID()
 	return &Device{
-		gate: make(chan struct{}, 1), lease: lease, id: id, snapshot: s, revision: revision,
-		readerName: fmt.Sprintf("%s [%s:%s]", s.Profile.ReaderName, id, s.Identity.ReaderID),
-		session:    newCardSession(s.Profile),
+		gate: make(chan struct{}, 1), lease: lease, id: id, profile: p, snapshot: s, revision: revision,
+		readerName: fmt.Sprintf("%s [%s:%s]", p.ReaderName, id, s.Identity.ReaderID),
+		session:    newCardSession(p),
 		events:     eventLog{entries: make([]Event, 256)},
 	}
 }
@@ -217,7 +237,7 @@ func (d *Device) Connect() (*Conn, error) {
 	d.connections++
 	conn := &Conn{dev: d, number: d.connections}
 	d.active = conn
-	if d.session != newCardSession(d.snapshot.Profile) {
+	if d.session != newCardSession(d.profile) {
 		d.events.append(Event{Kind: "session-carried", Connection: conn.number, RevisionBefore: d.revision, RevisionAfter: d.revision})
 	}
 	return conn, nil
@@ -229,9 +249,9 @@ func (d *Device) Info() Info {
 	defer d.unlock()
 	s := d.snapshot
 	return Info{
-		ID: d.id, ProfileID: s.Profile.ID, ImageID: s.ImageID, AdapterKey: s.Profile.AdapterKey,
+		ID: d.id, ProfileID: d.profile.ID, ImageID: s.ImageID, AdapterKey: d.profile.AdapterKey,
 		ReaderName: d.readerName, ReaderID: s.Identity.ReaderID, Serial: s.Identity.Serial,
-		ATR: slices.Clone(s.Profile.ATR), Revision: d.revision, Counters: counters(s.Current),
+		ATR: slices.Clone(d.profile.ATR), Revision: d.revision, Counters: counters(s.Current),
 		DurabilityDegraded: d.durabilityDegraded, DroppedEvents: d.events.dropped(),
 	}
 }
@@ -280,7 +300,7 @@ func (d *Device) resetSession() {
 	if d.active != nil {
 		d.active.retire(ErrRemoved)
 	}
-	d.session = newCardSession(d.snapshot.Profile)
+	d.session = newCardSession(d.profile)
 }
 
 // RestoreImage publishes the initial image and resets the session. The device

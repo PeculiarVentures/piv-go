@@ -44,9 +44,9 @@ func FusionKeyTag(slot byte) uint {
 	return FusionGenerationTag(slot)
 }
 
-// FusionSupportsImport checks that the embedded profile has the key and mirror
-// binding for the target. Older snapshots may alias a retired mirror to a
-// different slot's public object.
+// FusionSupportsImport reports whether a target supports component import.
+// A retired slot's public object and mirror must allow management writes to
+// the same cell.
 func (p Profile) FusionSupportsImport(tag uint) bool {
 	if !p.FusionCrypto || !FusionResettableGenerationTag(tag) {
 		return false

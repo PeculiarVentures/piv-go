@@ -2,6 +2,7 @@ package sim_test
 
 import (
 	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -62,6 +63,7 @@ func TestPublicImageAbsentVersusEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	image.ID = "edited-fusion@1"
 	image.Cells["chuid"] = catalog.CellSpec{Format: catalog.FormatPIV53, Data: []byte{0x53, 0x00}}
 	image.Cells["slot9c-cert"] = catalog.CellSpec{Format: catalog.FormatAbsent}
 	kit, err := sim.FactoryCredentials(image)
@@ -86,10 +88,17 @@ func TestPublicImageAbsentVersusEmpty(t *testing.T) {
 	if err := client.PutData(0xfff302, []byte{0x53, 0x00}); err != nil {
 		t.Fatal(err)
 	}
+	savedInfo := dev.Info()
+	if savedInfo.ImageID != image.ID || savedInfo.ProfileID != image.ProfileID || savedInfo.Revision != 2 {
+		t.Fatal("unexpected custom image metadata or saved revision")
+	}
 	if err := dev.Close(); err != nil {
 		t.Fatal(err)
 	}
 	reopened := reopenTestCard(t, repo, "edited-card")
+	if !reflect.DeepEqual(reopened.Info(), savedInfo) {
+		t.Fatal("reopening changed public card information")
+	}
 	client, _, conn := selectTestCard(t, reopened)
 	for _, tag := range []uint{piv.ObjectCHUID, 0xfff302, piv.ObjectCertDigitalSig, 0xfff30a} {
 		_, err := client.GetData(tag)
@@ -102,6 +111,10 @@ func TestPublicImageAbsentVersusEmpty(t *testing.T) {
 	}
 	if err := reopened.RestoreImage(); err != nil {
 		t.Fatal(err)
+	}
+	savedInfo.Revision++
+	if !reflect.DeepEqual(reopened.Info(), savedInfo) {
+		t.Fatal("restoring the image changed public card information other than the revision")
 	}
 	client, _, _ = selectTestCard(t, reopened)
 	if !bytes.Equal(testReadObject(t, client, piv.ObjectCHUID), []byte{0x53, 0x00}) {

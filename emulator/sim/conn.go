@@ -61,7 +61,7 @@ func (c *Conn) BeginContext(ctx context.Context) error {
 	}
 	if c.transactions == 0 {
 		c.discardFusionImport()
-		d.session.fusionTransaction = fusionTransaction{active: d.snapshot.Profile.FusionLifecycle}
+		d.session.fusionTransaction = fusionTransaction{active: d.profile.FusionLifecycle}
 	}
 	c.transactions++
 	return nil
@@ -125,7 +125,7 @@ func (c *Conn) damage() {
 }
 
 func (c *Conn) discardFusionImport() {
-	if c.dev.snapshot.Profile.FusionCrypto {
+	if c.dev.profile.FusionCrypto {
 		c.dev.session.fusionImport = nil
 		c.dev.session.fusionECReady = fusionECSetup{}
 		c.framing.DiscardCommand(0xdb)
@@ -172,7 +172,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		d.notePublication(publication, e)
 	}()
 
-	p := d.snapshot.Profile
+	p := d.profile
 	cmd, err := apdu.Parse(raw)
 	if len(raw) >= 4 {
 		e.Header = &APDUHeader{CLA: cmd.CLA, INS: cmd.INS, P1: cmd.P1, P2: cmd.P2}

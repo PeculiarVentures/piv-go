@@ -9,10 +9,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"errors"
 	"math/big"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -224,24 +224,24 @@ func TestYubiKeySigningSnapshotRejectsMismatchedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var snapshot map[string]any
-	if err := json.Unmarshal(data, &snapshot); err != nil {
+	snapshot, _, err := state.Decode(data)
+	if err != nil {
 		t.Fatal(err)
 	}
-	current := snapshot["current"].(map[string]any)
-	savedSlot := current["Slots"].(map[string]any)[strconv.Itoa(int(slot))].(map[string]any)
-	if _, ok := savedSlot["PrivateKeyPKCS8"]; !ok {
+	savedSlot := snapshot.Current.Slots[byte(slot)]
+	if len(savedSlot.PrivateKeyPKCS8) == 0 {
 		t.Fatal("snapshot does not contain generated test key material")
 	}
 	unrelated, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedSlot["PrivateKeyPKCS8"], err = x509.MarshalPKCS8PrivateKey(unrelated)
+	savedSlot.PrivateKeyPKCS8, err = x509.MarshalPKCS8PrivateKey(unrelated)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err = json.Marshal(snapshot)
+	snapshot.Current.Slots[byte(slot)] = savedSlot
+	data, err = snapshot.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestYubiKeySigningSnapshotRejectsMismatchedKey(t *testing.T) {
 	if opened != nil {
 		defer opened.Close()
 	}
-	if !errors.Is(err, store.ErrCorrupt) {
+	if !errors.Is(err, store.ErrCorrupt) || !strings.Contains(err.Error(), "current state") {
 		t.Fatalf("open with mismatched key and public metadata: %v", err)
 	}
 }

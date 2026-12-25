@@ -103,7 +103,7 @@ type AbsenceRule struct {
 	Source      Source
 }
 
-// Profile is the resolved definition saved with each card.
+// Profile is the resolved built-in definition used by a virtual card.
 type Profile struct {
 	ID                   string
 	Driver               string
