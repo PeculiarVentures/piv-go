@@ -1,4 +1,4 @@
-package sim
+package yubikey
 
 import (
 	"errors"
@@ -7,19 +7,33 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func yubiKeySigningCommand(p profile.Profile, cmd apdu.Command) bool {
+func isSigningCommand(p model, cmd apdu.Command) bool {
 	return cmd.INS == 0x87 && !cmd.Proprietary && cmd.P2 != byte(piv.SlotManagement) &&
-		slices.Contains(p.SigningAlgorithms, cmd.P1)
+		slices.Contains(p.signingAlgorithms, cmd.P1)
 }
 
-func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.Command, pinVerified, pinFresh bool) (modelResponse, error) {
-	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
+func runPrivateOperation(p model, x *driver.Exchange) (driver.Reply, error) {
+	cmd := x.Command
+	reply, err := authenticateSlot(p, x.State, cmd, x.Session.PIN, x.PINFresh)
+	chunks := p.rsa2048FirstResponseChunks
+	if len(chunks) != 0 && reply.SW == driver.SWOK && cmd.P1 == piv.AlgRSA2048 && cmd.Channel == 0 && isSigningCommand(p, cmd) {
+		// Round-robin through the first-fragment sizes from the hardware traces.
+		index, _ := x.ConnectionState.(int)
+		reply.FirstResponseLimit = chunks[index]
+		x.ConnectionState = (index + 1) % len(chunks)
+	}
+	return reply, err
+}
+
+func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerified, pinFresh bool) (driver.Reply, error) {
+	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
 	slot, ok := state.Slots[cmd.P2]
-	if !ok || !p.RetainsPrivateKey(cmd.P1) {
+	if !ok || !p.retainsPrivateKey(cmd.P1) {
 		return resp, nil
 	}
 	if slot.PrivateKey != "present" {
@@ -32,12 +46,12 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 
 	// The dynamic authentication template contains a response placeholder
 	// and either a signing challenge or an ECDH peer public key.
-	resp.SW = swWrongData
+	resp.SW = driver.SWWrongData
 	inner, ok := profile.FixedTLV(cmd.Data, 0x7c)
 	if !ok {
 		return resp, nil
 	}
-	qualifiedP256 := p.YubiKeyQualifiedCrypto && cmd.P1 == piv.AlgECCP256
+	qualifiedP256 := p.qualifiedCrypto && cmd.P1 == piv.AlgECCP256
 	hasPlaceholder := len(inner) >= 2 && inner[0] == 0x82 && inner[1] == 0
 	if hasPlaceholder {
 		inner = inner[2:]
@@ -55,7 +69,7 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 		maxDigest = 48
 	}
 	inputTag := byte(0x81)
-	if cmd.P1 == piv.AlgX25519 || p.YubiKeyQualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
+	if cmd.P1 == piv.AlgX25519 || p.qualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
 		inputTag = 0x85
 	}
 	input, ok := profile.FixedTLV(inner, inputTag)
@@ -78,18 +92,18 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 		slot.PINPolicy == piv.PinPolicyOnce && pinVerified ||
 		slot.PINPolicy == piv.PinPolicyAlways && pinFresh
 	if !pinAllowed || slot.TouchPolicy != piv.TouchPolicyNever {
-		resp.SW = swSecurityStatus
+		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
-	key, err := slot.RestorePrivateKey()
+	key, err := restorePrivateKey(slot)
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
 	var output []byte
 	switch {
 	case inputTag == 0x85:
 		output, err = key.AgreeECDH(input)
-	case isRSAAlgorithm(cmd.P1):
+	case driver.IsRSAAlgorithm(cmd.P1):
 		output, err = key.ApplyRSARepresentative(input)
 	default:
 		output, err = key.Sign(input, nil)
@@ -98,18 +112,9 @@ func yubiKeyAuthenticateSlot(p profile.Profile, state *profile.State, cmd apdu.C
 		return resp, nil
 	}
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
-	resp.SW = swOK
+	resp.SW = driver.SWOK
 	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))
 	return resp, nil
-}
-
-func isRSAAlgorithm(algorithm byte) bool {
-	switch algorithm {
-	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096:
-		return true
-	default:
-		return false
-	}
 }

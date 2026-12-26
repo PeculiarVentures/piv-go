@@ -10,6 +10,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -138,7 +139,7 @@ func readSavedFusion(t *testing.T, dev *sim.Device, repo store.Repository, id st
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, _, err := state.Decode(raw)
+	saved, _, _, err := state.Decode(raw, vendors.Lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
