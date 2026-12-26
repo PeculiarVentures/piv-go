@@ -25,7 +25,6 @@ var (
 	ErrClosed             = store.ErrClosed
 	ErrRemoved            = errors.New("sim: card was removed")
 	ErrUnusable           = errors.New("sim: connection is unusable")
-	ErrUnmodeled          = driver.ErrUnmodeled
 	ErrTransport          = errors.New("sim: transport exchange failed")
 	ErrNoTransaction      = errors.New("sim: no transaction to end")
 	ErrModelMismatch      = errors.New("sim: unexpected card model")
@@ -33,6 +32,9 @@ var (
 	ErrUnusedFaults       = errors.New("sim: planned faults were not used")
 	ErrDurabilityDegraded = errors.New("sim: snapshot durability degraded")
 )
+
+// ErrUnmodeled indicates that the simulator does not model an APDU exchange.
+var ErrUnmodeled = errors.New("sim: command is not modeled")
 
 // ErrRepositoryIO identifies repository failures without a more specific
 // public classification. The underlying diagnostics are kept private.

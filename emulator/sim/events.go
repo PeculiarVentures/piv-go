@@ -6,31 +6,30 @@ import (
 	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
-	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 )
 
 // CommandClass identifies an APDU without including its data.
 type CommandClass string
 
 const (
-	CommandSelect           CommandClass = driver.CommandSelect
-	CommandGetData          CommandClass = driver.CommandGetData
-	CommandPutData          CommandClass = driver.CommandPutData
-	CommandPutDataFinal     CommandClass = driver.CommandPutDataFinal
-	CommandMetadata         CommandClass = driver.CommandMetadata
-	CommandVerify           CommandClass = driver.CommandVerify
-	CommandChangeRef        CommandClass = driver.CommandChangeRef
-	CommandResetRetry       CommandClass = driver.CommandResetRetry
-	CommandGAChallenge      CommandClass = driver.CommandGAChallenge
-	CommandGAResponse       CommandClass = driver.CommandGAResponse
-	CommandSign             CommandClass = driver.CommandSign
-	CommandKeyAgreement     CommandClass = driver.CommandKeyAgreement
-	CommandGenerateKey      CommandClass = driver.CommandGenerateKey
-	CommandImportKey        CommandClass = driver.CommandImportKey
-	CommandDeleteKey        CommandClass = driver.CommandDeleteKey
-	CommandSetManagementKey CommandClass = driver.CommandSetManagementKey
-	CommandGetResponse      CommandClass = driver.CommandGetResponse
-	CommandVendor           CommandClass = driver.CommandVendor
+	CommandSelect           CommandClass = "select"
+	CommandGetData          CommandClass = "get-data"
+	CommandPutData          CommandClass = "put-data"
+	CommandPutDataFinal     CommandClass = "put-data-final"
+	CommandMetadata         CommandClass = "metadata"
+	CommandVerify           CommandClass = "verify"
+	CommandChangeRef        CommandClass = "change-ref"
+	CommandResetRetry       CommandClass = "reset-retry"
+	CommandGAChallenge      CommandClass = "ga-challenge"
+	CommandGAResponse       CommandClass = "ga-response"
+	CommandSign             CommandClass = "sign"
+	CommandKeyAgreement     CommandClass = "key-agreement"
+	CommandGenerateKey      CommandClass = "generate-key"
+	CommandImportKey        CommandClass = "import-key"
+	CommandDeleteKey        CommandClass = "delete-key"
+	CommandSetManagementKey CommandClass = "set-management-key"
+	CommandGetResponse      CommandClass = "get-response"
+	CommandVendor           CommandClass = "vendor"
 )
 
 // FaultPoint controls when a planned fault interrupts an operation.

@@ -35,11 +35,11 @@ A minimal specification sets `Model`. User slots and CHUID then start empty,
 the simulator chooses a nonzero serial, and retry counters start at their model
 limits. Fusion starts with a synthetic label. To seed a slot, select a key
 algorithm, supply certificate DER, or set both a key algorithm and
-`SyntheticCertificate` to generate a matching pair. Omit empty slots. On
-Fusion and YubiKey NEO, use a matching synthetic certificate for seeded
-signing keys used by `piv key sign`. With a key-only seed, the CLI cannot
-read the public key on those models. Object values contain the complete
-response payload, including the outer `53` TLV for PIV data objects.
+`SyntheticCertificate` to generate a matching pair. Omit empty slots. For
+CLI signing with a seeded key on Fusion, YubiKey NEO, or YubiKey 4, set
+`SyntheticCertificate` so `piv key sign` can read the public key from the slot
+certificate. Object values contain the complete response payload, including
+the outer `53` TLV for PIV data objects.
 An empty value seeds an absent object and can suppress Fusion's built-in label.
 On Fusion, a mirror and its standard object ID can address the same storage.
 
