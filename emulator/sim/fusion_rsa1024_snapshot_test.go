@@ -16,6 +16,7 @@ import (
 func TestFusionSavedRSA1024KeySignsAfterReopen(t *testing.T) {
 	const id = "fusion-saved-rsa1024"
 	const slot = piv.SlotAuthentication
+	const generationTag = 0xff900a // Slot 9A in a Fusion snapshot.
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -38,11 +39,13 @@ func TestFusionSavedRSA1024KeySignsAfterReopen(t *testing.T) {
 
 	// Reproduce the saved container written by the older GENERATE handler.
 	next := d.snapshot.Current
-	setFusionGenerationObject(&next, profile.FusionGenerationTag(byte(slot)), profile.FusionGenerationObject{
-		FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
-		Algorithm:             piv.AlgRSA1024,
-		PrivateKeyPKCS8:       der,
-	})
+	next.FusionGeneration = map[uint]profile.FusionGenerationObject{
+		generationTag: {
+			FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
+			Algorithm:             piv.AlgRSA1024,
+			PrivateKeyPKCS8:       der,
+		},
+	}
 	if _, err := d.commit(next); err != nil {
 		t.Fatalf("save RSA-1024 snapshot: %v", err)
 	}

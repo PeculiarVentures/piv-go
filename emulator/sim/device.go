@@ -8,10 +8,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -22,7 +25,7 @@ var (
 	ErrClosed             = store.ErrClosed
 	ErrRemoved            = errors.New("sim: card was removed")
 	ErrUnusable           = errors.New("sim: connection is unusable")
-	ErrUnmodeled          = errors.New("sim: command is not modeled")
+	ErrUnmodeled          = driver.ErrUnmodeled
 	ErrTransport          = errors.New("sim: transport exchange failed")
 	ErrNoTransaction      = errors.New("sim: no transaction to end")
 	ErrModelMismatch      = errors.New("sim: unexpected card model")
@@ -81,10 +84,11 @@ type Device struct {
 	lease       store.Lease
 	id          string
 	profile     profile.Profile
+	driver      driver.Driver
 	snapshot    state.Snapshot
 	revision    uint64
 	readerName  string
-	session     cardSession
+	session     driver.Session
 	active      *Conn
 	connections uint64
 	stopped     error
@@ -102,14 +106,14 @@ func (*Device) GoString() string { return "sim.Device" }
 // Create validates and publishes a new virtual card. Nil creds uses the model’s
 // factory test credentials.
 func Create(ctx context.Context, repo store.Repository, id string, spec Spec, creds *Credentials, opts ...Option) (*Device, error) {
-	p, err := resolveModel(spec.Model)
+	p, impl, err := resolveModel(spec.Model)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	initial, err := initialState(ctx, p, spec, creds)
+	initial, err := initialState(ctx, p, impl, spec, creds)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +132,7 @@ func Create(ctx context.Context, repo store.Repository, id string, spec Spec, cr
 	if err != nil {
 		return nil, repositoryError("create card", err)
 	}
-	d := newDevice(lease, p, s, 1)
+	d := newDevice(lease, p, impl, s, 1)
 	d.notePublication(publication, Event{RevisionAfter: 1})
 	return d, nil
 }
@@ -154,14 +158,14 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 	if revision == 0 {
 		return nil, fmt.Errorf("%w: invalid revision", store.ErrCorrupt)
 	}
-	s, p, err := state.Decode(data)
+	s, p, impl, err := state.Decode(data, vendors.Lookup)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	return newDevice(lease, p, s, revision), nil
+	return newDevice(lease, p, impl, s, revision), nil
 }
 
 func snapshotOpenError(err error) error {
@@ -172,12 +176,12 @@ func snapshotOpenError(err error) error {
 	return err
 }
 
-func newDevice(lease store.Lease, p profile.Profile, s state.Snapshot, revision uint64) *Device {
+func newDevice(lease store.Lease, p profile.Profile, impl driver.Driver, s state.Snapshot, revision uint64) *Device {
 	id := lease.ID()
 	return &Device{
-		gate: make(chan struct{}, 1), lease: lease, id: id, profile: p, snapshot: s, revision: revision,
+		gate: make(chan struct{}, 1), lease: lease, id: id, profile: p, driver: impl, snapshot: s, revision: revision,
 		readerName: fmt.Sprintf("%s [%s:%s]", p.ReaderName, id, s.Identity.ReaderID),
-		session:    newCardSession(p),
+		session:    driver.NewSession(p),
 		events:     eventLog{entries: make([]Event, 256)},
 	}
 }
@@ -209,7 +213,7 @@ func (d *Device) Connect() (*Conn, error) {
 	d.connections++
 	conn := &Conn{dev: d, number: d.connections}
 	d.active = conn
-	if d.session != newCardSession(d.profile) {
+	if !reflect.DeepEqual(d.session, driver.NewSession(d.profile)) {
 		d.events.append(Event{Kind: "session-carried", Connection: conn.number, RevisionBefore: d.revision, RevisionAfter: d.revision})
 	}
 	return conn, nil
@@ -270,9 +274,11 @@ func (d *Device) Reinsert() error {
 
 func (d *Device) resetSession() {
 	if d.active != nil {
-		d.active.retire(ErrRemoved)
+		d.active.retire(ErrRemoved, driver.BoundaryReset)
+	} else {
+		d.driver.Boundary(d.profile, &d.session, driver.Boundary{Kind: driver.BoundaryReset})
 	}
-	d.session = newCardSession(d.profile)
+	d.session = driver.NewSession(d.profile)
 }
 
 // RestoreInitial publishes the initial state and resets the session. The device
@@ -356,7 +362,7 @@ func (d *Device) stop(cause error) {
 	}
 	d.stopped = cause
 	if d.active != nil {
-		d.active.retire(cause)
+		d.active.retire(cause, driver.BoundaryDamage)
 	}
 	d.closeErr = repositoryError("close lease", d.lease.Close())
 	d.lease = nil

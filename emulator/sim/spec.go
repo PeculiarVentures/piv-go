@@ -16,8 +16,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -60,8 +60,8 @@ type Retry struct {
 	Left int `json:"left"`
 }
 
-func initialState(ctx context.Context, p profile.Profile, spec Spec, creds *Credentials) (profile.State, error) {
-	state := p.NewState()
+func initialState(ctx context.Context, p profile.Profile, impl driver.Driver, spec Spec, creds *Credentials) (profile.State, error) {
+	state := driver.NewState(p, impl)
 	if creds == nil {
 		creds = factoryCredentials(p)
 	}
@@ -72,7 +72,6 @@ func initialState(ctx context.Context, p profile.Profile, spec Spec, creds *Cred
 		return profile.State{}, err
 	}
 
-	// Fusion mirrors can refer to the same cell as the standard object ID.
 	// Track each seeded cell so aliases cannot overwrite each other.
 	seeded := make(map[string]bool)
 	for _, id := range slices.Sorted(maps.Keys(spec.Objects)) {
@@ -95,11 +94,11 @@ func initialState(ctx context.Context, p profile.Profile, spec Spec, creds *Cred
 		if err := ctx.Err(); err != nil {
 			return profile.State{}, err
 		}
-		if err := seedSlot(p, &state, seeded, slot, spec.Slots[slot], &issuer); err != nil {
+		if err := seedSlot(p, impl, &state, seeded, slot, spec.Slots[slot], &issuer); err != nil {
 			return profile.State{}, fmt.Errorf("sim: slot %s: %w", slot, err)
 		}
 	}
-	return state, profile.Validate(p, state)
+	return state, driver.Validate(p, impl, state)
 }
 
 func seedRetries(p profile.Profile, retries Retries, state *profile.State) error {
@@ -132,7 +131,7 @@ func seedRetries(p profile.Profile, retries Retries, state *profile.State) error
 
 func publicBinding(p profile.Profile, id uint) (profile.Binding, error) {
 	if id <= 0xffffffff {
-		binding, ok := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(id)))
+		binding, ok := p.Binding(driver.AppletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(id)))
 		if ok && binding.Kind != profile.Computed {
 			return binding, nil
 		}
@@ -153,7 +152,7 @@ func setInitialCell(p profile.Profile, state *profile.State, seeded map[string]b
 	return nil
 }
 
-func seedSlot(p profile.Profile, state *profile.State, seeded map[string]bool, slot piv.Slot, contents Slot, issuer **ecdsa.PrivateKey) error {
+func seedSlot(p profile.Profile, impl driver.Driver, state *profile.State, seeded map[string]bool, slot piv.Slot, contents Slot, issuer **ecdsa.PrivateKey) error {
 	if contents.empty() {
 		return errors.New("specify a key or certificate")
 	}
@@ -190,7 +189,7 @@ func seedSlot(p profile.Profile, state *profile.State, seeded map[string]bool, s
 		}
 	}
 	if contents.Key != 0 {
-		public, err := seedKey(p, state, slot, contents.Key)
+		public, err := impl.Provision(p, state, slot, contents.Key)
 		if err != nil {
 			return err
 		}
@@ -211,55 +210,6 @@ func seedSlot(p profile.Profile, state *profile.State, seeded map[string]bool, s
 		return setInitialCell(p, state, seeded, binding, profile.CertificateCell(der))
 	}
 	return nil
-}
-
-func seedKey(p profile.Profile, state *profile.State, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
-	if p.Driver == profile.FusionDriver {
-		return seedFusionKey(p, state, slot, algorithm)
-	}
-	if _, ok := state.Slots[byte(slot)]; !ok || !slices.Contains(p.YubiKeyAlgorithms, algorithm) {
-		return nil, fmt.Errorf("model does not support algorithm %02X in this slot", algorithm)
-	}
-	key, err := cardcrypto.Generate(profile.YubiKeyCryptoAlgorithm(algorithm))
-	if err != nil {
-		return nil, err
-	}
-	_, err = yubiKeyInstallKey(p, state, slot, profile.Slot{
-		Algorithm: algorithm, PINPolicy: profile.YubiKeyDefaultPINPolicy(slot), TouchPolicy: piv.TouchPolicyNever,
-	}, key)
-	return key.Public(), err
-}
-
-func seedFusionKey(p profile.Profile, state *profile.State, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
-	if algorithm == piv.AlgRSA1024 {
-		return nil, errors.New("model does not support seeding RSA-1024")
-	}
-	tag := profile.FusionKeyTag(byte(slot))
-	keyType := profile.FusionCryptoAlgorithm(algorithm)
-	imported := piv.IsRetiredSlot(slot) || keyType == ""
-	if imported && p.FusionSupportsImport(tag) {
-		keyType = profile.FusionImportAlgorithm(algorithm)
-	} else if imported {
-		keyType = ""
-	}
-	if keyType == "" {
-		return nil, fmt.Errorf("model does not support algorithm %02X in this slot", algorithm)
-	}
-	key, err := cardcrypto.Generate(keyType)
-	if err != nil {
-		return nil, err
-	}
-	der, err := key.MarshalPKCS8()
-	if err != nil {
-		return nil, err
-	}
-	setFusionGenerationObject(state, tag, profile.FusionGenerationObject{
-		FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
-		Algorithm:             algorithm,
-		PrivateKeyPKCS8:       der,
-		Imported:              imported,
-	})
-	return key.Public(), nil
 }
 
 func syntheticCertificate(slot piv.Slot, public crypto.PublicKey, key *ecdsa.PrivateKey) ([]byte, error) {

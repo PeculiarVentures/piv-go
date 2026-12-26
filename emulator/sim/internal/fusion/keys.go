@@ -1,4 +1,4 @@
-package sim
+package fusion
 
 import (
 	"bytes"
@@ -8,60 +8,64 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func fusionPrimarySlot(tag uint) byte {
+func primarySlot(tag uint) byte {
 	slot := byte(tag) + 0x90
-	if tag != 0 && profile.FusionGenerationTag(slot) == tag {
+	if tag != 0 && generationTag(slot) == tag {
 		return slot
 	}
 	return 0
 }
 
-var fusionP256Parameters = internalutil.SafeNetP256Parameters()
+var p256Parameters = internalutil.SafeNetP256Parameters()
 
-// fusionECSetup records which primary slot has a complete set of curve
+// ecSetup records which primary slot has a complete set of curve
 // parameters for a following GENERATE and which algorithm they belong to.
-type fusionECSetup struct{ slot, algorithm byte }
+type ecSetup struct{ slot, algorithm byte }
 
 // The generation flow may clear the slot's public aliases after sending
 // the same six domain parameters that begin an EC import.
-func fusionGenerationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bool {
+func generationFollowup(p profile.Profile, slot byte, cmd apdu.Command) bool {
 	if cmd.CLA != 0 {
 		return false
 	}
 	if cmd.INS == 0x47 && cmd.P1 == 0 && cmd.P2 == slot {
 		return true
 	}
-	if cmd.INS != 0xdb || cmd.P1 != 0x3f || cmd.P2 != 0xff {
+	if cmd.INS != putDataINS || cmd.P1 != 0x3f || cmd.P2 != 0xff {
 		return false
 	}
-	selector, value, ok := parseSelector(cmd.Data, 0x5c)
+	selector, value, ok := driver.ParseSelector(cmd.Data, 0x5c)
 	if !ok || !bytes.Equal(value, []byte{0x53, 0}) {
 		return false
 	}
 	object, _ := piv.ObjectIDForSlot(piv.Slot(slot)) // A primary slot has a public object.
-	standard, found := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(object)))
-	alias, bound := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, selector))
+	standard, found := p.Binding(driver.AppletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(object)))
+	alias, bound := p.Binding(driver.AppletAddress(p, profile.PIV, profile.PIVData, selector))
 	return found && bound && standard.Cell == alias.Cell && alias.WriteMGM && alias.ClearEmpty
 }
 
-func fusionGenerateKey(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
-	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
-	ready := session.fusionECReady
-	session.fusionECReady = fusionECSetup{}
-	tag := profile.FusionGenerationTag(cmd.P2)
+func generateKey(x *driver.Exchange) (driver.Reply, error) {
+	p, state, session, cmd := x.Profile, x.State, x.Session, x.Command
+	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
+	vendor := vendorState(session)
+	ready := vendor.ecReady
+	vendor.ecReady = ecSetup{}
+	vendor.save(session)
+	tag := generationTag(cmd.P2)
 	if cmd.P1 != 0 || tag == 0 {
 		return resp, nil
 	}
-	if !session.mgm {
-		resp.SW = swSecurityStatus
+	if !session.MGM {
+		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
-	resp.SW = swWrongData
+	resp.SW = driver.SWWrongData
 	template, ok := profile.FixedTLV(cmd.Data, 0xac)
 	if !ok {
 		return resp, nil
@@ -76,18 +80,18 @@ func fusionGenerateKey(p profile.Profile, state *profile.State, session *cardSes
 	if algorithm == piv.AlgRSA1024 {
 		return resp, nil
 	}
-	keyType := profile.FusionCryptoAlgorithm(algorithm)
+	keyType := generationAlgorithm(algorithm)
 	if keyType == "" {
 		return resp, nil
 	}
-	if ready != (fusionECSetup{cmd.P2, algorithm}) {
+	if ready != (ecSetup{cmd.P2, algorithm}) {
 		switch algorithm {
 		case piv.AlgECCP256:
-			resp.SW = swConditions
+			resp.SW = driver.SWConditions
 			return resp, nil
 		case piv.AlgECCP384:
-			if cmd.P2 == byte(piv.SlotAuthentication) && fusionAuthSlotEmpty(p, state, tag) {
-				setFusionGenerationObject(state, tag, profile.FusionGenerationObject{
+			if cmd.P2 == byte(piv.SlotAuthentication) && authSlotEmpty(p, state, tag) {
+				setGenerationObject(state, tag, profile.FusionGenerationObject{
 					Algorithm: algorithm, Incomplete: true,
 				})
 			}
@@ -96,33 +100,33 @@ func fusionGenerateKey(p profile.Profile, state *profile.State, session *cardSes
 	}
 	key, err := cardcrypto.Generate(keyType)
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
-	public, err := keyPublicTemplate(algorithm, key.Public())
+	public, err := driver.KeyPublicTemplate(algorithm, key.Public())
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
 	der, err := key.MarshalPKCS8()
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
-	setFusionGenerationObject(state, tag, profile.FusionGenerationObject{
+	setGenerationObject(state, tag, profile.FusionGenerationObject{
 		FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
 		Algorithm:             algorithm,
 		PrivateKeyPKCS8:       der,
 	})
-	resp.Data, resp.SW = public, swOK
+	resp.Data, resp.SW = public, driver.SWOK
 	return resp, nil
 }
 
 // The failed generation was observed on 9A with an empty container and both
 // public views absent. Preserve an existing key or public object on rejection.
-func fusionAuthSlotEmpty(p profile.Profile, state *profile.State, generationTag uint) bool {
+func authSlotEmpty(p profile.Profile, state *profile.State, generationTag uint) bool {
 	if _, exists := state.FusionGeneration[generationTag]; exists {
 		return false
 	}
 	for _, selector := range []uint{piv.ObjectCertPIVAuth, 0xfff305} {
-		binding, ok := p.Binding(appletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(selector)))
+		binding, ok := p.Binding(driver.AppletAddress(p, profile.PIV, profile.PIVData, iso7816.EncodeTag(selector)))
 		if !ok || state.Cells[binding.Cell].Present {
 			return false
 		}
@@ -130,7 +134,7 @@ func fusionAuthSlotEmpty(p profile.Profile, state *profile.State, generationTag 
 	return true
 }
 
-func setFusionGenerationObject(state *profile.State, tag uint, object profile.FusionGenerationObject) {
+func setGenerationObject(state *profile.State, tag uint, object profile.FusionGenerationObject) {
 	objects := maps.Clone(state.FusionGeneration)
 	if objects == nil {
 		objects = make(map[uint]profile.FusionGenerationObject)
@@ -139,25 +143,26 @@ func setFusionGenerationObject(state *profile.State, tag uint, object profile.Fu
 	state.FusionGeneration = objects
 }
 
-func fusionSigningCommand(p profile.Profile, cmd apdu.Command) bool {
-	if !p.FusionCrypto || cmd.INS != 0x87 || cmd.Proprietary {
+func (p modelDefinition) signingCommand(cmd apdu.Command) bool {
+	if !p.keyOperations || cmd.INS != 0x87 || cmd.Proprietary {
 		return false
 	}
-	return profile.FusionGenerationTag(cmd.P2) != 0 && profile.FusionCryptoAlgorithm(cmd.P1) != "" ||
-		p.FusionSupportsImport(profile.FusionKeyTag(cmd.P2)) && profile.FusionImportAlgorithm(cmd.P1) != ""
+	return generationTag(cmd.P2) != 0 && generationAlgorithm(cmd.P1) != "" ||
+		p.supportsImport(keyTag(cmd.P2)) && importAlgorithm(cmd.P1) != ""
 }
 
-func fusionSign(state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
-	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
-	object := state.FusionGeneration[profile.FusionKeyTag(cmd.P2)]
+func sign(x *driver.Exchange) (driver.Reply, error) {
+	state, session, cmd := x.State, x.Session, x.Command
+	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
+	object := state.FusionGeneration[keyTag(cmd.P2)]
 	if object.Algorithm != cmd.P1 || len(object.PrivateKeyPKCS8) == 0 {
 		return resp, nil
 	}
-	if !session.pin {
-		resp.SW = swSecurityStatus
+	if !session.PIN {
+		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
-	resp.SW = swWrongData
+	resp.SW = driver.SWWrongData
 	inner, ok := profile.FixedTLV(cmd.Data, 0x7c)
 	if !ok || !bytes.HasPrefix(inner, []byte{0x82, 0}) {
 		return resp, nil
@@ -166,12 +171,12 @@ func fusionSign(state *profile.State, session *cardSession, cmd apdu.Command) (m
 	if !ok {
 		return resp, nil
 	}
-	key, err := object.RestorePrivateKey()
+	key, err := restorePrivateKey(object)
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
 	var signature []byte
-	if isRSAAlgorithm(cmd.P1) {
+	if driver.IsRSAAlgorithm(cmd.P1) {
 		signature, err = key.ApplyRSARepresentative(input)
 	} else {
 		width := 32
@@ -187,8 +192,10 @@ func fusionSign(state *profile.State, session *cardSession, cmd apdu.Command) (m
 		return resp, nil
 	}
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
-	resp.Data, resp.SW = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, signature)), swOK
+	resp.Data, resp.SW = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, signature)), driver.SWOK
+	// The captured single extended RSA-3072 command received no response.
+	resp.Drop = cmd.CLA == 0 && cmd.Extended && !x.Joined && cmd.P1 == piv.AlgRSA3072 && len(cmd.Data) == 394
 	return resp, nil
 }

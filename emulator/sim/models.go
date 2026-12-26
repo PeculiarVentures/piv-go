@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 )
 
 // Version is a major, minor and patch version.
@@ -31,7 +33,7 @@ type ModelInfo struct {
 
 // Models returns a copy of each supported model's public information in ID order.
 func Models() []ModelInfo {
-	ids := profile.IDs()
+	ids := vendors.IDs()
 	models := make([]ModelInfo, 0, len(ids))
 	for _, id := range ids {
 		info, _ := LookupModel(id)
@@ -42,7 +44,7 @@ func Models() []ModelInfo {
 
 // LookupModel returns a copy of the public information for the exact model ID.
 func LookupModel(id string) (ModelInfo, bool) {
-	p, ok := profile.Lookup(id)
+	p, _, ok := vendors.Lookup(id)
 	if !ok {
 		return ModelInfo{}, false
 	}
@@ -53,10 +55,10 @@ func LookupModel(id string) (ModelInfo, bool) {
 	}, true
 }
 
-func resolveModel(id string) (profile.Profile, error) {
-	p, ok := profile.Lookup(id)
+func resolveModel(id string) (profile.Profile, driver.Driver, error) {
+	p, impl, ok := vendors.Lookup(id)
 	if !ok {
-		return profile.Profile{}, fmt.Errorf("sim: unknown model (available models: %s)", strings.Join(profile.IDs(), ", "))
+		return profile.Profile{}, nil, fmt.Errorf("sim: unknown model (available models: %s)", strings.Join(vendors.IDs(), ", "))
 	}
-	return p, nil
+	return p, impl, nil
 }

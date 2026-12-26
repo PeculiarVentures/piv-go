@@ -1,4 +1,4 @@
-package sim
+package fusion
 
 import (
 	"bytes"
@@ -9,72 +9,73 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 const (
-	fusionPrivateComponent = 0x48 // Second byte of the outer 7F48 tag.
-	fusionPublicComponent  = 0x49 // Second byte of the outer 7F49 tag.
+	privateComponent = 0x48 // Second byte of the outer 7F48 tag.
+	publicComponent  = 0x49 // Second byte of the outer 7F49 tag.
 )
 
 // A staged import belongs to one target and authorization sequence. Each
 // update copies this value. Its byte slices own immutable component copies.
-type fusionImportState struct {
+type importState struct {
 	target    uint
 	algorithm byte
 	next      int
 	parts     [7][]byte
 }
 
-type fusionImportField struct {
+type importField struct {
 	outer, tag byte
 	width      int
 	exact      []byte
 }
 
-var fusionImportFields = map[byte][]fusionImportField{
-	piv.AlgRSA2048: fusionRSAImportFields(256),
-	piv.AlgRSA3072: fusionRSAImportFields(384),
-	piv.AlgECCP256: fusionECImportFields(fusionP256Parameters, 32),
-	piv.AlgECCP384: fusionECImportFields(internalutil.SafeNetP384Parameters(), 48),
+var importFields = map[byte][]importField{
+	piv.AlgRSA2048: rsaImportFields(256),
+	piv.AlgRSA3072: rsaImportFields(384),
+	piv.AlgECCP256: ecImportFields(p256Parameters, 32),
+	piv.AlgECCP384: ecImportFields(internalutil.SafeNetP384Parameters(), 48),
 }
 
-func fusionRSAImportFields(width int) []fusionImportField {
-	return []fusionImportField{
-		{outer: fusionPrivateComponent, tag: 0x92, width: width / 2}, // p
-		{outer: fusionPrivateComponent, tag: 0x93, width: width / 2}, // q
-		{outer: fusionPrivateComponent, tag: 0x94, width: width / 2}, // qInv
-		{outer: fusionPrivateComponent, tag: 0x95, width: width / 2}, // dP
-		{outer: fusionPrivateComponent, tag: 0x96, width: width / 2}, // dQ
-		{outer: fusionPublicComponent, tag: 0x81, width: width},      // N
-		{outer: fusionPublicComponent, tag: 0x82, width: 3, exact: []byte{1, 0, 1}},
+func rsaImportFields(width int) []importField {
+	return []importField{
+		{outer: privateComponent, tag: 0x92, width: width / 2}, // p
+		{outer: privateComponent, tag: 0x93, width: width / 2}, // q
+		{outer: privateComponent, tag: 0x94, width: width / 2}, // qInv
+		{outer: privateComponent, tag: 0x95, width: width / 2}, // dP
+		{outer: privateComponent, tag: 0x96, width: width / 2}, // dQ
+		{outer: publicComponent, tag: 0x81, width: width},      // N
+		{outer: publicComponent, tag: 0x82, width: 3, exact: []byte{1, 0, 1}},
 	}
 }
 
-func fusionECImportFields(parameters []iso7816.TLV, width int) []fusionImportField {
-	fields := make([]fusionImportField, 0, len(parameters)+2)
+func ecImportFields(parameters []iso7816.TLV, width int) []importField {
+	fields := make([]importField, 0, len(parameters)+2)
 	for _, parameter := range parameters {
-		fields = append(fields, fusionImportField{
-			outer: fusionPublicComponent, tag: byte(parameter.Tag), width: len(parameter.Value), exact: parameter.Value,
+		fields = append(fields, importField{
+			outer: publicComponent, tag: byte(parameter.Tag), width: len(parameter.Value), exact: parameter.Value,
 		})
 	}
 	return append(fields,
-		fusionImportField{outer: fusionPublicComponent, tag: 0x86, width: 2*width + 1},
-		fusionImportField{outer: fusionPrivateComponent, tag: 0x90, width: width},
+		importField{outer: publicComponent, tag: 0x86, width: 2*width + 1},
+		importField{outer: privateComponent, tag: 0x90, width: width},
 	)
 }
 
-func fusionKeyWriteCommand(cmd apdu.Command) bool {
-	if cmd.CLA&^0x10 != 0 || cmd.INS != 0xdb || cmd.P1 != 0x3f || cmd.P2 != 0xff {
+func keyWriteCommand(cmd apdu.Command) bool {
+	if cmd.CLA&^0x10 != 0 || cmd.INS != putDataINS || cmd.P1 != 0x3f || cmd.P2 != 0xff {
 		return false
 	}
-	selector, _, ok := parseSelector(cmd.Data, 0x5c)
-	return ok && len(selector) == 3 && profile.FusionResettableGenerationTag(fusionTag(selector))
+	selector, _, ok := driver.ParseSelector(cmd.Data, 0x5c)
+	return ok && len(selector) == 3 && resettableGenerationTag(selectorTag(selector))
 }
 
-func fusionWriteImportComponent(state *profile.State, session *cardSession, pending *fusionImportState, target uint, value []byte, resp modelResponse) modelResponse {
+func writeImportComponent(state *profile.State, session *sessionState, pending *importState, target uint, value []byte, resp driver.Reply) driver.Reply {
 	if len(value) < 2 || value[0] != 0x7f {
 		return resp
 	}
@@ -84,13 +85,13 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 		return resp
 	}
 	algorithm := inner[2]
-	fields := fusionImportFields[algorithm]
+	fields := importFields[algorithm]
 	if len(fields) == 0 {
 		// This includes the observed RSA-4096 vendor algorithm 30.
 		return resp
 	}
 	if pending == nil || pending.target != target {
-		pending = &fusionImportState{target: target, algorithm: algorithm}
+		pending = &importState{target: target, algorithm: algorithm}
 	}
 	if pending.algorithm != algorithm {
 		return resp
@@ -101,7 +102,7 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 		return resp
 	}
 	if field.tag == 0x86 {
-		if _, err := ecdsa.ParseUncompressedPublicKey(fusionImportCurve(algorithm), data); err != nil {
+		if _, err := ecdsa.ParseUncompressedPublicKey(importCurve(algorithm), data); err != nil {
 			return resp
 		}
 	}
@@ -109,13 +110,13 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 		next := *pending
 		next.parts[next.next] = bytes.Clone(data)
 		next.next++
-		session.fusionImport = &next
+		session.pendingImport = &next
 		if (algorithm == piv.AlgECCP256 || algorithm == piv.AlgECCP384) && next.next == len(fields)-2 {
-			if slot := fusionPrimarySlot(target); slot != 0 {
-				session.fusionECReady = fusionECSetup{slot, algorithm}
+			if slot := primarySlot(target); slot != 0 {
+				session.ecReady = ecSetup{slot, algorithm}
 			}
 		}
-		resp.SW = swOK
+		resp.SW = driver.SWOK
 		return resp
 	}
 	key, ok := pending.reconstruct(data)
@@ -123,34 +124,34 @@ func fusionWriteImportComponent(state *profile.State, session *cardSession, pend
 		return resp
 	}
 	if before := state.FusionGeneration[target]; before.PrivatePresent || before.PublicPresent || before.Incomplete {
-		resp.SW = swConditions
+		resp.SW = driver.SWConditions
 		return resp
 	}
 	der, err := key.MarshalPKCS8()
 	if err != nil {
 		return resp
 	}
-	setFusionGenerationObject(state, target, profile.FusionGenerationObject{
+	setGenerationObject(state, target, profile.FusionGenerationObject{
 		FusionGenerationState: profile.FusionGenerationState{PrivatePresent: true, PublicPresent: true},
 		Algorithm:             algorithm,
 		PrivateKeyPKCS8:       der,
 		Imported:              true,
 	})
-	resp.SW = swOK
+	resp.SW = driver.SWOK
 	return resp
 }
 
-func fusionImportCurve(algorithm byte) elliptic.Curve {
+func importCurve(algorithm byte) elliptic.Curve {
 	if algorithm == piv.AlgECCP256 {
 		return elliptic.P256()
 	}
 	return elliptic.P384()
 }
 
-func (pending *fusionImportState) reconstruct(final []byte) (cardcrypto.Key, bool) {
-	algorithm := profile.FusionImportAlgorithm(pending.algorithm)
+func (pending *importState) reconstruct(final []byte) (cardcrypto.Key, bool) {
+	algorithm := importAlgorithm(pending.algorithm)
 	parts := pending.parts
-	if isRSAAlgorithm(pending.algorithm) {
+	if driver.IsRSAAlgorithm(pending.algorithm) {
 		// The vendor sends qInv before dP and dQ. ImportRSACRT expects it last.
 		key, err := cardcrypto.ImportRSACRT(algorithm, [5][]byte{parts[0], parts[1], parts[3], parts[4], parts[2]})
 		if err != nil {

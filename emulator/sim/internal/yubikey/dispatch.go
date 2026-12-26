@@ -1,0 +1,184 @@
+package yubikey
+
+import (
+	"crypto/subtle"
+	"encoding/binary"
+
+	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
+	"github.com/PeculiarVentures/piv-go/iso7816"
+	"github.com/PeculiarVentures/piv-go/piv"
+)
+
+func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
+	p := model{Profile: x.Profile, parameters: d.parameters}
+	state, session, cmd := x.State, x.Session, x.Command
+	if cmd.Proprietary {
+		return driver.Reply{}, driver.ErrUnmodeled
+	}
+	applet := session.Selected[cmd.Channel]
+	if applet == profile.PIV && cmd.INS == 0x87 && p.hasPrivateKeyOperations() {
+		if cmd.P2 != byte(piv.SlotManagement) {
+			return runPrivateOperation(p, x)
+		}
+		if p.retainsPrivateKey(cmd.P1) {
+			return driver.Status(iso7816.SwIncorrectP1P2), nil
+		}
+	}
+	native := len(p.algorithms) != 0
+	legacyCrypto := p.usesLegacyCrypto()
+	if native && applet == profile.PIV {
+		switch {
+		case cmd.INS == 0xf7:
+			if legacyCrypto {
+				return driver.Status(p.metadataSW), nil
+			}
+			return metadata(p, state, cmd)
+		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
+			return authenticateManagement(state, session, x.Challenge, cmd)
+		case !legacyCrypto && cmd.INS == 0xff && cmd.P1 == 0xff:
+			return setManagementKey(state, session, x.Challenge, cmd)
+		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
+			if selector, _, ok := driver.ParseSelector(cmd.Data, 0x5c); legacyCrypto && ok &&
+				len(selector) == 3 && selector[0] == 0x5f && selector[1] == 0xff {
+				return driver.Status(driver.SWWrongData), nil
+			}
+			return driver.WritePublicData(p.Profile, state, session, cmd)
+		case cmd.INS == 0x47:
+			return generateKey(p, state, session, cmd)
+		case cmd.INS == piv.InsImportKey && (p.qualifiedCrypto || len(p.importAlgorithms) != 0):
+			return importKey(p, state, session, cmd)
+		case cmd.INS == 0xf6 && cmd.P1 == 0xff:
+			if !p.deleteKey {
+				return driver.Status(iso7816.SwInsNotSupported), nil
+			}
+			return deleteKey(state, session, cmd), nil
+		}
+	}
+	if len(cmd.Data) != 0 {
+		return driver.Reply{}, driver.ErrUnmodeled
+	}
+	serial := x.Serial
+	if p.otpSerial && applet == otpApplet && cmd.INS == 0x01 && cmd.P1 == 0x10 && cmd.P2 == 0x00 {
+		return driver.Reply{Data: binary.BigEndian.AppendUint32(nil, serial), SW: driver.SWOK}, nil
+	}
+	if native && applet == otpApplet && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
+		return driver.Reply{Data: []byte{p.Firmware[0], p.Firmware[1], p.Firmware[2], 0, 0, 0}, SW: driver.SWOK}, nil
+	}
+	if applet == managementApplet && cmd.INS == 0x1d && cmd.P2 == 0x00 && !cmd.HasLe {
+		if p.pagedConfigMask != 0 && cmd.P1 <= 1 {
+			return readPagedConfig(p, serial, cmd.P1), nil
+		}
+		if cmd.P1 == 0x00 {
+			var version *profile.Version
+			if native && !legacyCrypto {
+				version = p.Firmware
+			}
+			return readConfig(serial, p.usbMask, version), nil
+		}
+	}
+	if applet != profile.PIV {
+		return driver.Reply{}, driver.ErrUnmodeled
+	}
+	switch {
+	case cmd.INS == 0xfd && cmd.P1 == 0x00 && cmd.P2 == 0x00:
+		return driver.Reply{Data: p.PIVVersion[:], SW: driver.SWOK}, nil
+	case cmd.INS == 0xf8 && cmd.P1 == 0x00 && cmd.P2 == 0x00:
+		if p.serialSW == driver.SWOK {
+			return driver.Reply{Data: binary.BigEndian.AppendUint32(nil, serial), SW: driver.SWOK}, nil
+		}
+		return driver.Status(p.serialSW), nil
+	case cmd.INS == 0xf7 && cmd.P1 == 0x00 && metadataReference(cmd.P2):
+		return driver.Status(p.metadataSW), nil
+	case cmd.INS == 0xf7 && cmd.P1 == 0x00 && cmd.P2 == 0x96 && p.occMetadataSW != 0:
+		return driver.Status(p.occMetadataSW), nil
+	case cmd.INS == 0x20 && cmd.P1 == 0x00 && cmd.P2 == 0x81 && !cmd.HasLe:
+		return driver.Status(p.pukStatusSW), nil
+	default:
+		return driver.Reply{}, driver.ErrUnmodeled
+	}
+}
+
+func readConfig(serial uint32, usbMask byte, version *profile.Version) driver.Reply {
+	if usbMask == 0 {
+		usbMask = 0x10 // PIV capability.
+	}
+	usb := []byte{usbMask}
+	if version != nil {
+		usb = []byte{0, usbMask}
+	}
+	data := append([]byte{0}, iso7816.EncodeTLV(0x01, usb)...)
+	data = append(data, 0x02, 4)
+	data = binary.BigEndian.AppendUint32(data, serial)
+	data = append(data, iso7816.EncodeTLV(0x03, usb)...)
+	if version != nil {
+		data = append(data, 0x04, 1, 0x03) // USB-C keychain form factor.
+		data = append(data, iso7816.EncodeTLV(0x05, version[:])...)
+		data = append(data, 0x0d, 2, 0, 0x10, 0x0e, 2, 0, 0x10) // PIV supported and enabled over NFC.
+	}
+	data[0] = byte(len(data) - 1)
+	return driver.Reply{Data: data, SW: driver.SWOK}
+}
+
+func readPagedConfig(p model, serial uint32, page byte) driver.Reply {
+	if page == 1 {
+		// Clear FIPS capable and approved masks.
+		return driver.Reply{Data: []byte{8, 0x14, 2, 0, 0, 0x15, 2, 0, 0}, SW: driver.SWOK}
+	}
+	mask := binary.BigEndian.AppendUint16(nil, p.pagedConfigMask)
+	data := append([]byte{0}, iso7816.EncodeTLV(0x01, mask)...) // USB supported.
+	data = append(data, iso7816.EncodeTLV(0x03, mask)...)       // USB enabled.
+	data = append(data, 0x02, 4)
+	data = binary.BigEndian.AppendUint32(data, serial)
+	data = append(data, 0x04, 1, 0x03) // Ordinary USB-C keychain form factor.
+	data = append(data, iso7816.EncodeTLV(0x05, p.Firmware[:])...)
+	data = append(data, iso7816.EncodeTLV(0x0d, mask)...) // NFC supported.
+	data = append(data, iso7816.EncodeTLV(0x0e, mask)...) // NFC enabled.
+	data = append(data, 0x10, 1, 1)                       // More data.
+	data[0] = byte(len(data) - 1)
+	return driver.Reply{Data: data, SW: driver.SWOK}
+}
+
+func metadata(p model, state *profile.State, cmd apdu.Command) (driver.Reply, error) {
+	if cmd.P1 != 0 {
+		return driver.Status(iso7816.SwIncorrectP1P2), nil
+	}
+	if len(cmd.Data) != 0 || cmd.HasLe {
+		return driver.Status(driver.SWWrongLength), nil
+	}
+	switch cmd.P2 {
+	case 0x80:
+		return retryMetadata(state.PIN, driver.FactoryPIN, "80"), nil
+	case 0x81:
+		return retryMetadata(state.PUK, driver.FactoryPUK, "81"), nil
+	case byte(piv.SlotManagement):
+		return managementMetadata(p.FactoryManagementKey, state), nil
+	case 0x96:
+		if p.occMetadataSW != 0 {
+			return driver.Status(p.occMetadataSW), nil
+		}
+	}
+	if slot, ok := state.Slots[cmd.P2]; ok {
+		return slotMetadata(slot, piv.Slot(cmd.P2))
+	}
+	return driver.Reply{}, driver.ErrUnmodeled
+}
+
+func retryMetadata(retry profile.Retry, factory, selector string) driver.Reply {
+	isDefault := byte(subtle.ConstantTimeCompare(retry.Value, []byte(factory)))
+	return driver.Reply{
+		Data:     []byte{0x01, 1, 0xff, 0x05, 1, isDefault, 0x06, 2, byte(retry.Max), byte(retry.Left)},
+		SW:       driver.SWOK,
+		Selector: selector,
+	}
+}
+
+func metadataReference(ref byte) bool {
+	switch ref {
+	case 0x80, 0x81, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e:
+		return true
+	default:
+		return false
+	}
+}
