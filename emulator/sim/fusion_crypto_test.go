@@ -40,7 +40,7 @@ func TestFusionCryptoLifecycle(t *testing.T) {
 			t.Parallel()
 			const id = "fusion-crypto"
 			repo := store.NewMemory()
-			dev, kit := createTestCard(t, repo, "fusion-public@1", id)
+			dev, kit := createTestCard(t, repo, fusionModel, id)
 			client, rt, _ := selectTestCard(t, dev)
 			adapter := rt.Adapter.(*safenet.Adapter)
 			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(rt.Session)
@@ -156,7 +156,7 @@ func TestFusionResetGeneratedKeyPersistsPartialClear(t *testing.T) {
 				mirrorTag     = 0xfff30a
 			)
 			repo := store.NewMemory()
-			dev, kit := createTestCard(t, repo, "fusion-public@1", id)
+			dev, kit := createTestCard(t, repo, fusionModel, id)
 			client, rt, _ := selectTestCard(t, dev)
 			adapter := rt.Adapter.(*safenet.Adapter)
 			adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(rt.Session)

@@ -14,7 +14,7 @@ import (
 
 func TestSnapshotPersistsOnlyCardData(t *testing.T) {
 	repo := store.NewMemory()
-	d, _ := createCard(t, repo, "neo-public@1")
+	d, _ := createCard(t, repo, neoModel)
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -31,8 +31,8 @@ func TestSnapshotPersistsOnlyCardData(t *testing.T) {
 	if json.Unmarshal(data, &fields) != nil {
 		t.Fatal("saved snapshot is not a JSON object")
 	}
-	want := []string{"stateVersion", "profileID", "imageID", "identity", "initial", "current"}
-	if len(fields) != len(want) || string(fields["stateVersion"]) != "2" {
+	want := []string{"stateVersion", "model", "identity", "initial", "current"}
+	if len(fields) != len(want) || string(fields["stateVersion"]) != "3" || string(fields["model"]) != `"yubikey-neo-3.4.9"` {
 		t.Fatal("saved snapshot has an unexpected format")
 	}
 	for _, key := range want {
@@ -49,10 +49,9 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 		want   error
 		reason string
 	}{
-		{"future version", func(s *state.Snapshot) { s.Version = 3 }, store.ErrUnsupportedVersion, "state version"},
-		{"unknown profile", func(s *state.Snapshot) { s.ProfileID = "private-marker@1" }, store.ErrUnsupportedVersion, "profile ID is unknown"},
-		{"incompatible profile", func(s *state.Snapshot) { s.ProfileID = "fusion-lab@1" }, store.ErrCorrupt, "initial state"},
-		{"invalid image ID", func(s *state.Snapshot) { s.ImageID = "private-marker" }, store.ErrCorrupt, "image ID"},
+		{"future version", func(s *state.Snapshot) { s.Version = 4 }, store.ErrUnsupportedVersion, "state version"},
+		{"unknown model", func(s *state.Snapshot) { s.Model = "private-marker" }, store.ErrUnsupportedVersion, "model ID is unknown"},
+		{"incompatible model", func(s *state.Snapshot) { s.Model = fusionModel }, store.ErrCorrupt, "initial state"},
 		{"invalid reader identity", func(s *state.Snapshot) { s.Identity.ReaderID = "private-marker" }, store.ErrCorrupt, "identity"},
 		{"zero serial", func(s *state.Snapshot) { s.Identity.Serial = 0 }, store.ErrCorrupt, "identity"},
 		{"incompatible retry limits", func(s *state.Snapshot) { s.Current.PIN.Max++ }, store.ErrCorrupt, "retry limits"},
@@ -81,30 +80,38 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 	}
 }
 
-func TestSnapshotOpenRejectsLegacyVersion(t *testing.T) {
-	checkSnapshotOpen(t, store.ErrUnsupportedVersion, "legacy snapshot format version 1", false, func(data []byte) []byte {
-		return replaceSnapshotBytes(t, data,
-			`"stateVersion":2,"profileID":"neo-lab@1"`,
-			`"stateVersion":1,"profile":{"Driver":"yubikey@1"},"catalogDigest":"private-marker"`)
-	})
+func TestSnapshotOpenRejectsLegacyVersions(t *testing.T) {
+	for _, tc := range []struct {
+		version, header string
+	}{
+		{"1", `"stateVersion":1,"profile":{"Driver":"yubikey@1"},"catalogDigest":"private-marker"`},
+		{"2", `"stateVersion":2,"profileID":"neo-lab@1","imageID":"neo-public@1"`},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			checkSnapshotOpen(t, store.ErrUnsupportedVersion, "legacy snapshot format version "+tc.version, false, func(data []byte) []byte {
+				return replaceSnapshotBytes(t, data, `"stateVersion":3,"model":"yubikey-neo-3.4.9"`, tc.header)
+			})
+		})
+	}
 }
 
 func TestSnapshotOpenRejectsNoncanonicalEncoding(t *testing.T) {
 	for _, tc := range []struct {
 		name, original, replacement string
 	}{
-		{"whitespace", `,"profileID":`, `, "profileID":`},
-		{"member order", `"stateVersion":2,"profileID":"neo-lab@1"`, `"profileID":"neo-lab@1","stateVersion":2`},
-		{"alternate string escape", `"neo-lab@1"`, `"\u006eeo-lab@1"`},
-		{"embedded profile", `"profileID":"neo-lab@1"`, `"profileID":"neo-lab@1","profile":{"ReaderName":"private-marker"}`},
-		{"catalog digest", `"profileID":"neo-lab@1"`, `"profileID":"neo-lab@1","catalogDigest":"private-marker"`},
-		{"omitted profile ID", `,"profileID":"neo-lab@1"`, ``},
-		{"duplicate state version", `"stateVersion":2`, `"stateVersion":99,"stateVersion":2`},
-		{"duplicate profile ID", `"profileID":"neo-lab@1"`, `"profileID":"private-marker@1","profileID":"neo-lab@1"`},
-		{"case-insensitive profile ID alias", `"profileID":"neo-lab@1"`, `"profileid":"private-marker@1","profileID":"neo-lab@1"`},
+		{"whitespace", `,"model":`, `, "model":`},
+		{"member order", `"stateVersion":3,"model":"yubikey-neo-3.4.9"`, `"model":"yubikey-neo-3.4.9","stateVersion":3`},
+		{"alternate string escape", `"yubikey-neo-3.4.9"`, `"\u0079ubikey-neo-3.4.9"`},
+		{"embedded profile", `"model":"yubikey-neo-3.4.9"`, `"model":"yubikey-neo-3.4.9","profile":{"ReaderName":"private-marker"}`},
+		{"catalog digest", `"model":"yubikey-neo-3.4.9"`, `"model":"yubikey-neo-3.4.9","catalogDigest":"private-marker"`},
+		{"legacy image ID", `"model":"yubikey-neo-3.4.9"`, `"model":"yubikey-neo-3.4.9","imageID":"neo-public@1"`},
+		{"omitted model ID", `,"model":"yubikey-neo-3.4.9"`, ``},
+		{"duplicate state version", `"stateVersion":3`, `"stateVersion":99,"stateVersion":3`},
+		{"duplicate model ID", `"model":"yubikey-neo-3.4.9"`, `"model":"private-marker","model":"yubikey-neo-3.4.9"`},
+		{"case-insensitive model ID alias", `"model":"yubikey-neo-3.4.9"`, `"Model":"private-marker","model":"yubikey-neo-3.4.9"`},
 		{"duplicate nested cell", `"slot9c-cert":{`, `"slot9c-cert":null,"slot9c-cert":{`},
-		{"null cell", `"slot9a-cert":{"Present":false,"Data":null,"Malformed":false}`, `"slot9a-cert":null`},
-		{"omitted nested cell field", `,"Malformed":false`, ``},
+		{"null cell", `"slot9a-cert":{"Present":false,"Data":null}`, `"slot9a-cert":null`},
+		{"omitted nested cell field", `,"Data":null`, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -132,7 +139,7 @@ func replaceSnapshotBytes(t *testing.T, data []byte, original, replacement strin
 func checkSnapshotOpen(t *testing.T, want error, reason string, wantCompatibleBuild bool, edit func([]byte) []byte) {
 	t.Helper()
 	repo := store.NewMemory()
-	d, _ := createCard(t, repo, "neo-public@1")
+	d, _ := createCard(t, repo, neoModel)
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -178,16 +185,16 @@ func checkSnapshotOpen(t *testing.T, want error, reason string, wantCompatibleBu
 	}
 }
 
-func TestExpectedProfileMismatchReleasesLease(t *testing.T) {
+func TestExpectedModelMismatchReleasesLease(t *testing.T) {
 	repo := store.NewMemory()
-	d, _ := createCard(t, repo, "neo-public@1")
+	d, _ := createCard(t, repo, neoModel)
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sim.Open(t.Context(), repo, "card", sim.WithExpectedProfile("fusion-lab@1")); !errors.Is(err, sim.ErrProfileMismatch) {
-		t.Fatalf("open with mismatched profile: %v", err)
+	if _, err := sim.Open(t.Context(), repo, "card", sim.WithExpectedModel(fusionModel)); !errors.Is(err, sim.ErrModelMismatch) {
+		t.Fatalf("open with mismatched model: %v", err)
 	}
-	d2, err := sim.Open(t.Context(), repo, "card", sim.WithExpectedProfile("neo-lab@1"))
+	d2, err := sim.Open(t.Context(), repo, "card", sim.WithExpectedModel(neoModel))
 	if err != nil {
 		t.Fatal(err)
 	}

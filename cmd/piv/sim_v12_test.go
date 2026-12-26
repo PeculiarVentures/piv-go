@@ -24,7 +24,7 @@ func TestVirtualYubiKey5NativeKeyLifecycle(t *testing.T) {
 		}
 		return stdout.Bytes()
 	}
-	run("", "sim", "create", "--store", root, "--id", "yk57", "--image", "yubikey5c-nfc-5-7-3-public@1", "--factory")
+	run("", "sim", "create", "--store", root, "--id", "yk57", "--model", "yubikey-5c-nfc-5.7.3")
 	target := []string{"--sim-store", root, "--sim-id", "yk57"}
 	const managementKey = "010203040506070801020304050607080102030405060708\n"
 	run(managementKey, append(target, "key", "generate", "9a", "--alg", "ed25519", "--mgm-stdin")...)

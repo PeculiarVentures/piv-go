@@ -147,9 +147,6 @@ func fusionGenerationMetadata(tag uint, object profile.FusionGenerationObject) [
 		status, algorithm = 0x04, object.Algorithm
 	} else if object.PrivatePresent || object.PublicPresent {
 		status, algorithm = 0x05, object.Algorithm
-		if algorithm == 0 {
-			algorithm = 0x11 // Synthetic P-256 object markers.
-		}
 	}
 	if object.PublicPresent {
 		public = 0x55

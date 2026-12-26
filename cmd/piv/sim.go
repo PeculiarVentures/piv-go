@@ -12,6 +12,8 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
+	"github.com/PeculiarVentures/piv-go/internal/cli/simcmd"
+	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 	"github.com/PeculiarVentures/piv-go/piv"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -40,7 +42,7 @@ func (c *cli) validateSimulatedOptions(cmd *cobra.Command) error {
 	case strings.HasPrefix(path, "piv setup "):
 		return app.UnsupportedError("this operation is unavailable in virtual mode", "use piv sim restore to restore a virtual card", nil)
 	case path == "piv key import":
-		return app.UnsupportedError("private keys cannot be imported in virtual mode", "use a synthetic public object from the simulator catalog", nil)
+		return app.UnsupportedError("private keys cannot be imported in virtual mode", "configure a synthetic slot key with piv sim create --from", nil)
 	}
 	return nil
 }
@@ -52,7 +54,7 @@ func (s *simExecution) resultError(err error) error {
 		return mapped
 	}
 	if s.unmodeled.Load() || errors.Is(err, sim.ErrUnmodeled) {
-		return app.UnsupportedError("the command used an exchange this virtual card does not model", "see the emulator profile coverage", err)
+		return app.UnsupportedError("the command used an exchange this virtual card does not model", "see the model coverage in piv sim models --json", err)
 	}
 	return err
 }
@@ -89,22 +91,16 @@ func (f simContextFactory) NewContext() (app.CardContext, error) {
 		_ = dir.Close()
 		return nil, simulatedOpenError(err)
 	}
-	host, err := sim.NewHost(device)
-	if err != nil {
-		_ = device.Close()
-		_ = dir.Close()
-		return nil, simulatedOpenError(err)
-	}
 	info := device.Info()
-	_, _ = fmt.Fprintf(f.stderr, "Emulator: %s (%s)\n", info.ID, info.ProfileID)
-	return &simCardContext{host: host, device: device, dir: dir, stderr: f.stderr, run: f.run}, nil
+	_, _ = fmt.Fprintf(f.stderr, "Emulator: %s (%s)\n", info.ID, info.Model)
+	return &simCardContext{reader: info.ReaderName, device: device, dir: dir, stderr: f.stderr, run: f.run}, nil
 }
 
 func simulatedOpenError(err error) error {
 	if mapped := simulatedStoreError(err); mapped != nil {
 		return mapped
 	}
-	return app.IOError("unable to open virtual card", "inspect the instance and check its profile version", err)
+	return app.IOError("unable to open virtual card", "use piv sim inspect to check the saved card", err)
 }
 
 func simulatedStoreError(err error) *app.CLIError {
@@ -126,12 +122,12 @@ func simulatedStoreError(err error) *app.CLIError {
 	case errors.Is(err, store.ErrConflict):
 		return app.RefusedError("virtual card revision conflicts with the operation", "inspect the saved revision before retrying", err)
 	case errors.Is(err, store.ErrCorrupt):
-		message, hint := sim.SnapshotDiagnostic(err)
+		message, hint := simdiag.Describe(err)
 		return app.IOError(message, hint, err)
 	case errors.Is(err, store.ErrUnsafeStorage):
 		return app.IOError("virtual card store is not a safe private directory", "check the store path, ownership, and permissions", err)
 	case errors.Is(err, store.ErrUnsupportedVersion):
-		message, hint := sim.SnapshotDiagnostic(err)
+		message, hint := simdiag.Describe(err)
 		return app.UnsupportedError(message, hint, err)
 	case errors.Is(err, store.ErrUnsupportedPlatform):
 		return app.UnsupportedError("the virtual card file store is unavailable on this platform", "use the file store on macOS or Linux", err)
@@ -147,6 +143,9 @@ func simulatedManagementError(err error) *app.CLIError {
 	if mapped := simulatedStoreError(err); mapped != nil {
 		return mapped
 	}
+	if errors.Is(err, simcmd.ErrSpecFile) {
+		return app.IOError("unable to read virtual card specification", "check the --from file path and permissions", err)
+	}
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
 		return app.IOError("unable to access the virtual card store", "check the store path and filesystem permissions", err)
@@ -155,17 +154,29 @@ func simulatedManagementError(err error) *app.CLIError {
 }
 
 type simCardContext struct {
-	host   *sim.Host
+	reader string
 	device *sim.Device
 	dir    *store.Dir
 	stderr io.Writer
 	run    *simExecution
+	closed atomic.Bool
 }
 
-func (c *simCardContext) ListReaders() ([]string, error) { return c.host.ListReaders() }
+func (c *simCardContext) ListReaders() ([]string, error) {
+	if c.closed.Load() {
+		return nil, sim.ErrClosed
+	}
+	return []string{c.reader}, nil
+}
 
 func (c *simCardContext) Connect(reader string) (piv.Card, error) {
-	conn, err := c.host.Connect(reader)
+	if c.closed.Load() {
+		return nil, sim.ErrClosed
+	}
+	if reader != c.reader {
+		return nil, errors.New("virtual reader was not found")
+	}
+	conn, err := c.device.Connect()
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +184,8 @@ func (c *simCardContext) Connect(reader string) (piv.Card, error) {
 }
 
 func (c *simCardContext) Release() error {
+	c.closed.Store(true)
+	err := errors.Join(c.device.Close(), c.dir.Close())
 	problems := c.device.Problems()
 	if errors.Is(problems, sim.ErrUnmodeled) {
 		c.run.unmodeled.Store(true)
@@ -180,5 +193,5 @@ func (c *simCardContext) Release() error {
 	if errors.Is(problems, sim.ErrDurabilityDegraded) {
 		_, _ = fmt.Fprintln(c.stderr, "Warning: virtual card was updated, but directory synchronization failed")
 	}
-	return errors.Join(c.host.Close(), c.dir.Close())
+	return err
 }

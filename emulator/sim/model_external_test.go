@@ -2,6 +2,7 @@ package sim_test
 
 import (
 	"bytes"
+	"crypto/elliptic"
 	"reflect"
 	"testing"
 
@@ -9,15 +10,21 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
 	"github.com/PeculiarVentures/piv-go/adapters/slots"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
+	"github.com/PeculiarVentures/piv-go/emulator/simtest"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func TestSplitSafeNetAdapterFallbacks(t *testing.T) {
-	dev, kit := createTestCard(t, store.NewMemory(), "split-mirror-only@1", "mirror-card")
-	client, rt, _ := selectTestCard(t, dev)
+func TestFusionAdapterFallbacks(t *testing.T) {
+	const slot = piv.SlotSignature
+	spec := sim.Spec{Model: fusionModel}
+	dev := simtest.New(t, spec)
+	kit, err := sim.FactoryCredentials(spec.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, rt, conn := selectTestCard(t, dev)
 	if status := testPINRemaining(t, rt); status != 5 {
 		t.Fatalf("SafeNet PIN retry count = %d, want 5", status)
 	}
@@ -31,51 +38,33 @@ func TestSplitSafeNetAdapterFallbacks(t *testing.T) {
 		t.Fatal("first metadata read did not require admin selection")
 	}
 
+	fixture := newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
+	importFusionAdapterFixture(t, conn, kit, fusionPrimaryImportTargets[1], fixture)
 	desc, err := slots.DescribeSlot(rt, piv.SlotSignature)
 	if err != nil || desc.PublicKey == nil || desc.PublicKeyError != nil ||
 		desc.PublicKeySource != adapters.PublicKeySourceStoredTemplate ||
 		desc.CertState != adapters.SlotStateAbsent || desc.KeyState != adapters.SlotStateUnknown {
-		t.Fatalf("mirror-only slot state = %+v, %v", desc, err)
+		t.Fatalf("stored public template slot state = %+v, %v", desc, err)
 	}
-	const mirror = 0xfff30a
-	initial := testReadObject(t, client, mirror)
-	cert, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
-	if !ok {
-		t.Fatal("fixture certificate is missing")
-	}
+	cert := issueSimulatorCertificate(t, desc.PublicKey)
 	session := adapters.NewSession(client, adapters.WithReaderName(dev.Info().ReaderName),
 		adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM()))
-	if err := safenet.NewAdapter().PutCertificate(session, piv.SlotSignature, cert.Data); err != nil {
+	if err := safenet.NewAdapter().PutCertificate(session, slot, cert); err != nil {
 		t.Fatal(err)
 	}
-	observed, err := client.ReadCertificate(piv.SlotSignature)
-	if err != nil || !bytes.Equal(observed, cert.Data) {
+	observed, err := client.ReadCertificate(slot)
+	if err != nil || !bytes.Equal(observed, cert) {
 		t.Fatalf("certificate was not installed: %v", err)
 	}
-	if !bytes.Equal(testReadObject(t, client, mirror), initial) {
-		t.Fatal("installing a standard certificate changed the standalone mirror key")
+	if after, err := slots.DescribeSlot(rt, slot); err != nil || !piv.PublicKeysEqual(after.PublicKey, desc.PublicKey) {
+		t.Fatalf("certificate installation changed the slot's public key: %v", err)
 	}
 }
 
-func TestPublicImageAbsentVersusEmpty(t *testing.T) {
-	cat := catalog.Builtin()
-	image, err := cat.Image("fusion-public@1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	image.ID = "edited-fusion@1"
-	image.Cells["chuid"] = catalog.CellSpec{Format: catalog.FormatPIV53, Data: []byte{0x53, 0x00}}
-	image.Cells["slot9c-cert"] = catalog.CellSpec{Format: catalog.FormatAbsent}
-	kit, err := sim.FactoryCredentials(image)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestPublicSpecAbsentVersusEmpty(t *testing.T) {
+	spec := sim.Spec{Model: fusionModel, Serial: 12345678, Objects: map[uint][]byte{piv.ObjectCHUID: {0x53, 0x00}}}
 	repo := store.NewMemory()
-	dev, err := sim.Create(t.Context(), repo, "edited-card", image, kit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkDeviceOnCleanup(t, dev)
+	dev, kit := createTestCardFromSpec(t, repo, "edited-card", spec)
 	client, _, _ := selectTestCard(t, dev)
 	for _, tag := range []uint{piv.ObjectCHUID, 0xfff302} {
 		if !bytes.Equal(testReadObject(t, client, tag), []byte{0x53, 0x00}) {
@@ -89,8 +78,8 @@ func TestPublicImageAbsentVersusEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	savedInfo := dev.Info()
-	if savedInfo.ImageID != image.ID || savedInfo.ProfileID != image.ProfileID || savedInfo.Revision != 2 {
-		t.Fatal("unexpected custom image metadata or saved revision")
+	if savedInfo.Model != spec.Model || savedInfo.Serial != spec.Serial || savedInfo.Revision != 2 {
+		t.Fatal("unexpected card identity or saved revision")
 	}
 	if err := dev.Close(); err != nil {
 		t.Fatal(err)
@@ -109,12 +98,12 @@ func TestPublicImageAbsentVersusEmpty(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.RestoreImage(); err != nil {
+	if err := reopened.RestoreInitial(); err != nil {
 		t.Fatal(err)
 	}
 	savedInfo.Revision++
 	if !reflect.DeepEqual(reopened.Info(), savedInfo) {
-		t.Fatal("restoring the image changed public card information other than the revision")
+		t.Fatal("restoring the initial state changed public card information other than the revision")
 	}
 	client, _, _ = selectTestCard(t, reopened)
 	if !bytes.Equal(testReadObject(t, client, piv.ObjectCHUID), []byte{0x53, 0x00}) {
@@ -123,7 +112,7 @@ func TestPublicImageAbsentVersusEmpty(t *testing.T) {
 }
 
 func TestNEOUnsupportedCredentialStatus(t *testing.T) {
-	dev, _ := createTestCard(t, store.NewMemory(), "neo-public@1", "neo-card")
+	dev, _ := createTestCard(t, store.NewMemory(), neoModel, "neo-card")
 	_, rt, _ := selectTestCard(t, dev)
 	puk, err := admin.ReadPINStatus(rt, piv.PINTypePUK)
 	if err != nil || puk.RetriesLeft != adapters.UnknownRetries || puk.MaxRetries != adapters.UnknownRetries {

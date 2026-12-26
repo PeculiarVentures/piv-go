@@ -1,4 +1,4 @@
-// Package profile defines materialized card profiles and their synthetic fixtures.
+// Package profile defines the simulator’s built-in models and card state.
 package profile
 
 import (
@@ -23,12 +23,10 @@ const (
 	PIVData         = "piv.data"
 	SafeNetMetadata = "safenet.metadata"
 
-	PIV53          = "piv-53"
-	Raw            = "raw"
-	Computed       = "computed"
-	CertificateDER = "certificate-der"
-	Absent         = "absent"
-	Malformed      = "malformed"
+	PIV53    = "piv-53"
+	Raw      = "raw"
+	Computed = "computed"
+	Absent   = "absent"
 
 	MaxSnapshotBytes = 1 << 20
 )
@@ -36,6 +34,13 @@ const (
 type Source struct {
 	Kind string
 	Ref  string
+}
+
+// Evidence records the origin and scope of a modeled behavior.
+type Evidence struct {
+	Kind     string `json:"kind"`
+	Ref      string `json:"ref"`
+	Behavior string `json:"behavior"`
 }
 
 type Version [3]byte
@@ -132,6 +137,7 @@ type Profile struct {
 	PUK                  RetryLimits
 	MGM                  RetryLimits
 	Source               Source
+	Evidence             []Evidence
 	// FusionQualifiedReads enables the Fusion wire forms added after the first snapshots.
 	FusionQualifiedReads bool `json:",omitempty"`
 	FusionLifecycle      bool `json:",omitempty"`
@@ -161,17 +167,15 @@ type Profile struct {
 	RSA2048FirstResponseChunks []int `json:",omitempty"`
 	// SigningAlgorithms lists the PIV algorithms enabled for signing.
 	SigningAlgorithms []byte `json:",omitempty"`
-	// InitialSigningKeys provisions fixture keys for legacy crypto images.
-	InitialSigningKeys map[byte]byte `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
+	p.Evidence = slices.Clone(p.Evidence)
 	p.ATR = bytes.Clone(p.ATR)
 	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
 	p.YubiKeyImportAlgorithms = bytes.Clone(p.YubiKeyImportAlgorithms)
 	p.RSA2048FirstResponseChunks = append([]int(nil), p.RSA2048FirstResponseChunks...)
 	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
-	p.InitialSigningKeys = maps.Clone(p.InitialSigningKeys)
 	if p.Firmware != nil {
 		v := *p.Firmware
 		p.Firmware = &v
@@ -228,9 +232,8 @@ func (p Profile) Binding(address Address) (Binding, bool) {
 }
 
 type Cell struct {
-	Present   bool
-	Data      []byte
-	Malformed bool
+	Present bool
+	Data    []byte
 }
 
 type Slot struct {
@@ -347,18 +350,8 @@ func YubiKeyCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
 	}
 }
 
-// Spec is an image composed from named cells and optional initial retry overrides.
-type Spec struct {
-	ID        string
-	ProfileID string
-	Cells     map[string]CellSpec
-	Retries   RetrySpec
-	// FusionGeneration seeds synthetic presence markers by vendor object ID.
-	FusionGeneration map[uint]FusionGenerationState
-}
-
 // FusionGenerationState tracks the independently cleared 7F48 and 7F49
-// objects. Presence is synthetic and carries no key material.
+// objects.
 type FusionGenerationState struct {
 	PrivatePresent bool
 	PublicPresent  bool
@@ -370,35 +363,7 @@ type FusionGenerationObject struct {
 	FusionGenerationState
 	Algorithm       byte   `json:",omitempty"`
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
-	Imported        bool   `json:",omitempty"` // Omitted in legacy snapshots.
+	Imported        bool   `json:",omitempty"`
 	// Incomplete marks the observed failed P-384 generation state in slot 9A.
 	Incomplete bool `json:",omitempty"`
-}
-
-// CellSpec supplies either an artifact reference or bytes in the named format.
-// An omitted cell and the Absent format both initialize an absent value.
-type CellSpec struct {
-	ArtifactID string
-	Format     string
-	Data       []byte
-}
-
-// RetrySpec overrides the profile's default counters. A nil field keeps the default.
-type RetrySpec struct {
-	PIN *RetryInit
-	PUK *RetryInit
-	MGM *RetryInit
-}
-
-// RetryInit records the configured limit and the initial number of attempts left.
-type RetryInit struct {
-	Max  int
-	Left int
-}
-
-type Artifact struct {
-	ID     string
-	Format string
-	Data   []byte
-	Source Source
 }

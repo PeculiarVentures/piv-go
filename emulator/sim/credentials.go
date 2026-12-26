@@ -8,11 +8,10 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 )
 
-// ErrInvalidCredentials means that a test kit does not match the profile.
+// ErrInvalidCredentials means that a test kit does not match the model.
 var ErrInvalidCredentials = errors.New("sim: incomplete or invalid test credentials")
 
 const (
@@ -28,7 +27,7 @@ type Credentials struct {
 }
 
 // NewCredentials copies a supplied synthetic test kit. Create validates it
-// against the requested profile.
+// against the requested model.
 func NewCredentials(pin, puk string, mgm []byte) *Credentials {
 	return &Credentials{pin: pin, puk: puk, mgm: slices.Clone(mgm)}
 }
@@ -45,9 +44,9 @@ func (c Credentials) MGM() []byte { return slices.Clone(c.mgm) }
 // Format redacts the kit in human-readable diagnostics.
 func (Credentials) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "sim.Credentials(redacted)") }
 
-// NewTestCredentials generates synthetic credentials for the image's profile.
-func NewTestCredentials(image catalog.ImageSpec) (*Credentials, error) {
-	p, _, err := profile.Resolve(profile.Spec(image))
+// NewTestCredentials generates synthetic credentials for the model.
+func NewTestCredentials(model string) (*Credentials, error) {
+	p, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
@@ -64,11 +63,15 @@ func NewTestCredentials(image catalog.ImageSpec) (*Credentials, error) {
 
 // FactoryCredentials returns standard test values for exercising explicit
 // factory-credential paths.
-func FactoryCredentials(image catalog.ImageSpec) (*Credentials, error) {
-	p, _, err := profile.Resolve(profile.Spec(image))
+func FactoryCredentials(model string) (*Credentials, error) {
+	p, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
+	return factoryCredentials(p), nil
+}
+
+func factoryCredentials(p profile.Profile) *Credentials {
 	c := &Credentials{pin: factoryPIN}
 	if p.PUK.Max != 0 {
 		c.puk = factoryPUK
@@ -78,7 +81,7 @@ func FactoryCredentials(image catalog.ImageSpec) (*Credentials, error) {
 	} else if p.MGM.Max != 0 {
 		c.mgm = []byte{1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8}
 	}
-	return c, nil
+	return c
 }
 
 func randomReference(width int) string {

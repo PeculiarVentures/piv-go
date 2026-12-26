@@ -7,16 +7,16 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
+	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func TestQualifiedYubiKeyPINStatus(t *testing.T) {
-	for _, image := range []string{"neo-public@2", yubiKey4Image} {
-		t.Run(image, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), image, "qualified-pin-status")
+	for _, model := range []string{neoModel, yubiKey4Model} {
+		t.Run(model, func(t *testing.T) {
+			device, kit := createTestCard(t, store.NewMemory(), model, "qualified-pin-status")
 			client, rt, conn := selectTestCard(t, device)
 			assertStatus := func(wantSW uint16, wantRetries int, blocked bool) {
 				t.Helper()
@@ -66,16 +66,18 @@ func TestQualifiedYubiKeyPublicAPDUs(t *testing.T) {
 		sw   uint16
 	}
 	for _, tc := range []struct {
-		image    string
+		model    string
 		firmware []byte
 		normal   []frame
 		short    []frame
 	}{
-		{"neo-public@2", []byte{3, 4, 9}, []frame{{253, 0x61f8}, {248, 0x9000}}, []frame{{253, 0x61f8}, {248, 0x9000}}},
-		{yubiKey4Image, []byte{4, 2, 8}, []frame{{254, 0x61f7}, {247, 0x9000}}, []frame{{16, 0x61ff}, {255, 0x61e6}, {230, 0x9000}}},
+		{neoModel, []byte{3, 4, 9}, []frame{{253, 0x61f8}, {248, 0x9000}}, []frame{{253, 0x61f8}, {248, 0x9000}}},
+		{yubiKey4Model, []byte{4, 2, 8}, []frame{{254, 0x61f7}, {247, 0x9000}}, []frame{{16, 0x61ff}, {255, 0x61e6}, {230, 0x9000}}},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
-			device, _ := createTestCard(t, store.NewMemory(), tc.image, "qualified-wire")
+		t.Run(tc.model, func(t *testing.T) {
+			cert := testArtifact(t, "certificate.der")
+			spec := sim.Spec{Model: tc.model, Slots: map[piv.Slot]sim.Slot{piv.SlotSignature: {Certificate: cert}}}
+			device, _ := createTestCardFromSpec(t, store.NewMemory(), "qualified-wire", spec)
 			_, rt, conn := selectTestCard(t, device)
 			transmit := func(cmd []byte, wantSW uint16) []byte {
 				t.Helper()
@@ -108,10 +110,6 @@ func TestQualifiedYubiKeyPublicAPDUs(t *testing.T) {
 			}
 			trace.check(t, selectPIV, []byte{0, 0xf8, 0, 0}, selectOTP, []byte{0, 1, 0x10, 0}, selectPIV)
 
-			cert, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
-			if !ok {
-				t.Fatal("expected catalog certificate")
-			}
 			for _, read := range []struct {
 				le     byte
 				frames []frame
@@ -127,8 +125,8 @@ func TestQualifiedYubiKeyPublicAPDUs(t *testing.T) {
 					cmd = []byte{0, 0xc0, 0, 0, byte(want.sw)}
 				}
 				der, err := piv.ParseCertificateObjectDER(object)
-				if err != nil || !bytes.Equal(der, cert.Data) {
-					t.Fatalf("Le=%d: reassembled certificate differs from the catalog: %v", read.le, err)
+				if err != nil || !bytes.Equal(der, cert) {
+					t.Fatalf("Le=%d: reassembled certificate differs from the fixture: %v", read.le, err)
 				}
 			}
 		})

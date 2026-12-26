@@ -13,7 +13,7 @@ import (
 )
 
 func TestReplyStatusFaultValidation(t *testing.T) {
-	d, _ := createCard(t, store.NewMemory(), "neo-public@1")
+	d, _ := createCard(t, store.NewMemory(), neoModel)
 	for _, sw := range []uint16{0, 0x6100, 0x6c10, 0x7000, 0x9000, 0x91ff} {
 		fault := sim.Fault{Class: sim.CommandVerify, Point: sim.FaultReplyStatus, Occurrence: 1, SW: sw}
 		if err := d.InjectFault(fault); !errors.Is(err, sim.ErrInvalidFault) {
@@ -38,7 +38,7 @@ func TestReplyStatusCredentialRetryAndFaultOrder(t *testing.T) {
 	for _, point := range []sim.FaultPoint{sim.FaultRejectBefore, sim.FaultAbortBeforeCommit} {
 		t.Run(string(point), func(t *testing.T) {
 			repo := store.NewMemory()
-			d, _ := createCard(t, repo, "neo-public@1")
+			d, _ := createCard(t, repo, neoModel)
 			_, client := selectedCard(t, d)
 			before := d.Info()
 			const status = 0x6581
@@ -96,7 +96,7 @@ func TestReplyStatusCredentialRetryAndFaultOrder(t *testing.T) {
 }
 
 func TestReplyStatusDiscardsManagementAuthenticationChanges(t *testing.T) {
-	d, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "card")
+	d, kit := createTestCard(t, store.NewMemory(), fusionModel, "card")
 	conn, _ := selectedCard(t, d)
 	const status = 0x6985
 	plan := func(class sim.CommandClass) {
@@ -129,7 +129,7 @@ func TestReplyStatusDiscardsManagementAuthenticationChanges(t *testing.T) {
 }
 
 func TestReplyStatusDiscardsResponseContinuation(t *testing.T) {
-	d, kit := createCardFromSpec(t, store.NewMemory(), "card", populatedFusionImage(t))
+	d, kit := createCardFromSpec(t, store.NewMemory(), "card", populatedFusionSpec(t))
 	conn, _ := selectedCard(t, d)
 	fusionImportAuthenticate(t, conn, kit.MGM())
 	value := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0xa5}, 300))
@@ -153,7 +153,7 @@ func TestReplyStatusDiscardsResponseContinuation(t *testing.T) {
 }
 
 func TestReplyStatusOnFinalChainedWrite(t *testing.T) {
-	d, kit := createTestCardFromSpec(t, store.NewMemory(), "card", populatedFusionImage(t))
+	d, kit := createTestCardFromSpec(t, store.NewMemory(), "card", populatedFusionSpec(t))
 	conn, client := selectedCard(t, d)
 	fusionImportAuthenticate(t, conn, kit.MGM())
 	old, err := client.GetData(piv.ObjectCHUID)
@@ -181,7 +181,7 @@ func TestReplyStatusOnFinalChainedWrite(t *testing.T) {
 }
 
 func TestReplyStatusCannotHideUnmodeledCommand(t *testing.T) {
-	d, _ := createCard(t, store.NewMemory(), "neo-public@1")
+	d, _ := createCard(t, store.NewMemory(), neoModel)
 	conn, _ := selectedCard(t, d)
 	if err := d.InjectFault(sim.Fault{Class: sim.CommandVerify, Point: sim.FaultReplyStatus, Occurrence: 1, SW: 0x6a80}); err != nil {
 		t.Fatal(err)

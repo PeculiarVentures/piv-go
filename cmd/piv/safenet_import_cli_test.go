@@ -19,7 +19,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
@@ -250,20 +249,14 @@ func TestSafeNetKeyImportCLIFailures(t *testing.T) {
 
 func newFusionImportDevice(t *testing.T) *sim.Device {
 	t.Helper()
-	return newFusionTestDevice(t, nil)
+	return newFusionTestDevice(t, sim.Spec{})
 }
 
-func newFusionTestDevice(t *testing.T, configure func(*catalog.ImageSpec)) *sim.Device {
+func newFusionTestDevice(t *testing.T, spec sim.Spec) *sim.Device {
 	t.Helper()
-	image, err := catalog.Builtin().Image("fusion-public@1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if configure != nil {
-		configure(&image)
-	}
+	spec.Model = "safenet-fusion-4.00"
 	mgm := bytes.Repeat([]byte{0x3c}, 16)
-	device, err := sim.Create(context.Background(), store.NewMemory(), "cli-fusion-import", image, sim.NewCredentials("246810", "13572468", mgm))
+	device, err := sim.Create(t.Context(), store.NewMemory(), "cli-fusion-import", spec, sim.NewCredentials("246810", "13572468", mgm))
 	if err != nil {
 		t.Fatal(err)
 	}

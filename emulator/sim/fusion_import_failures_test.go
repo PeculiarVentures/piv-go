@@ -32,7 +32,7 @@ func TestFusionImportRejectsInvalidSequences(t *testing.T) {
 		{"non-key object", nil, 0xff9004, fixture.components[0], 0x11, 0x6a80},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-invalid")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-import-invalid")
 			conn, _ := selectedCard(t, device)
 			selectFusionAdmin(t, conn)
 			if tc.status != 0x6982 {
@@ -60,7 +60,7 @@ func TestFusionImportRejectsInvalidSequences(t *testing.T) {
 
 func TestFusionImportRejectsInconsistentRSACRT(t *testing.T) {
 	fixture := newFusionRSAFixture(t, 0x07, 2048)
-	device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-crt")
+	device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-import-crt")
 	conn, _ := selectedCard(t, device)
 	selectFusionAdmin(t, conn)
 	fusionImportAuthenticate(t, conn, kit.MGM())
@@ -108,7 +108,7 @@ func TestFusionImportInterruptionDiscardsStagedScalar(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-boundary")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-import-boundary")
 			conn, _ := selectedCard(t, device)
 			selectFusionAdmin(t, conn)
 			fusionImportAuthenticate(t, conn, kit.MGM())
@@ -127,7 +127,7 @@ func TestFusionImportInterruptionDiscardsStagedScalar(t *testing.T) {
 
 func TestFusionImportDisconnectDiscardsStagedComponents(t *testing.T) {
 	fixture := newFusionRSAFixture(t, 0x07, 2048)
-	device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-interrupt")
+	device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-import-interrupt")
 	conn, _ := selectedCard(t, device)
 	fusionImportAuthenticate(t, conn, kit.MGM())
 	before := device.Info().Revision
@@ -159,7 +159,7 @@ func TestFusionP256PublicObjectClearDiscardsGenerationAndImportPreparation(t *te
 		tag  uint
 	}{{"standard", piv.ObjectCertKeyMgmt}, {"mirror", fusionImportMirrorTag}} {
 		t.Run(view.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-p256-clear")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-p256-clear")
 			conn, client := selectedCard(t, device)
 			selectFusionAdmin(t, conn)
 			fusionImportAuthenticate(t, conn, kit.MGM())
@@ -192,7 +192,7 @@ func TestFusionImportSnapshotAfterInterruptedCommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "fusion-import-fault"
 			repo := store.NewMemory()
-			device, kit := createTestCard(t, repo, "fusion-public@1", id)
+			device, kit := createTestCard(t, repo, fusionModel, id)
 			conn, _ := selectedCard(t, device)
 			fusionImportAuthenticate(t, conn, kit.MGM())
 			before := device.Info().Revision
@@ -236,7 +236,7 @@ func TestFusionImportClearsAreIndependent(t *testing.T) {
 			name = "public first"
 		}
 		t.Run(name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-import-clear")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-import-clear")
 			conn, client := selectedCard(t, device)
 			selectFusionAdmin(t, conn)
 			fusionImportAuthenticate(t, conn, kit.MGM())
@@ -280,7 +280,7 @@ func TestFusionImportPreservesGeneratedSlotInSnapshot(t *testing.T) {
 	const id = "fusion-import-existing"
 	fixture := newFusionRSAFixture(t, 0x07, 2048)
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, client := selectedCard(t, device)
 	selectFusionAdmin(t, conn)
 	fusionImportAuthenticate(t, conn, kit.MGM())

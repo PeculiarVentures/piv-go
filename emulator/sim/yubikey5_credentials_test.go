@@ -6,7 +6,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -14,9 +13,9 @@ import (
 )
 
 func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
-	for _, image := range []string{yubiKey543Image, yubiKey573Image} {
-		t.Run(image, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), image, "credential-format")
+	for _, model := range []string{yubiKey543Model, yubiKey573Model} {
+		t.Run(model, func(t *testing.T) {
+			device, kit := createTestCard(t, store.NewMemory(), model, "credential-format")
 			client, rt, _ := selectTestCard(t, device)
 			if err := client.VerifyPIN(wrongTestPIN); !iso7816.IsStatus(err, 0x63c2) {
 				t.Fatalf("wrong current PIN: %v", err)
@@ -38,7 +37,7 @@ func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
 				t.Fatalf("CHANGE PUK accepted a short replacement: %v", err)
 			}
 			const binaryPUK = "125634\xfe"
-			if image == yubiKey573Image {
+			if model == yubiKey573Model {
 				for _, invalid := range []string{binaryPUK, "é123456"} {
 					if err := client.ChangePUK(kit.PUK(), invalid); !iso7816.IsStatus(err, 0x6985) {
 						t.Fatalf("5.7.3 accepted a non-ASCII PUK: %v", err)
@@ -51,7 +50,7 @@ func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
 				t.Fatal("invalid replacements changed persisted state")
 			}
 			puk := binaryPUK
-			if image == yubiKey573Image {
+			if model == yubiKey573Model {
 				puk = nextTestPUK
 			}
 			if err := client.ChangePUK(kit.PUK(), puk); err != nil {
@@ -68,13 +67,10 @@ func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
 }
 
 func TestYubiKey5CredentialFormatOnCreate(t *testing.T) {
-	for _, imageID := range []string{yubiKey543Image, yubiKey573Image} {
-		t.Run(imageID, func(t *testing.T) {
-			image, err := catalog.Builtin().Image(imageID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			kit, err := sim.FactoryCredentials(image)
+	for _, model := range []string{yubiKey543Model, yubiKey573Model} {
+		t.Run(model, func(t *testing.T) {
+			spec := sim.Spec{Model: model}
+			kit, err := sim.FactoryCredentials(spec.Model)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,15 +82,15 @@ func TestYubiKey5CredentialFormatOnCreate(t *testing.T) {
 				{"short-puk", kit.PIN(), "12345"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					_, err := sim.Create(t.Context(), store.NewMemory(), "invalid-kit", image, sim.NewCredentials(tc.pin, tc.puk, kit.MGM()))
+					_, err := sim.Create(t.Context(), store.NewMemory(), "invalid-kit", spec, sim.NewCredentials(tc.pin, tc.puk, kit.MGM()))
 					if !errors.Is(err, sim.ErrInvalidCredentials) {
 						t.Fatalf("create accepted an invalid credential kit: %v", err)
 					}
 				})
 			}
 			creds := sim.NewCredentials("Pass-8", "125634\xfe", kit.MGM())
-			device, err := sim.Create(t.Context(), store.NewMemory(), "binary-puk", image, creds)
-			if imageID == yubiKey573Image {
+			device, err := sim.Create(t.Context(), store.NewMemory(), "binary-puk", spec, creds)
+			if model == yubiKey573Model {
 				if !errors.Is(err, sim.ErrInvalidCredentials) {
 					t.Fatalf("5.7.3 accepted a non-ASCII PUK: %v", err)
 				}
@@ -113,24 +109,21 @@ func TestYubiKey5CredentialFormatOnCreate(t *testing.T) {
 }
 
 func TestYubiKey5RetryStatusSaturatesAndMetadataStaysExact(t *testing.T) {
-	for _, imageID := range []string{yubiKey543Image, yubiKey573Image} {
-		t.Run(imageID, func(t *testing.T) {
-			image, err := catalog.Builtin().Image(imageID)
-			if err != nil {
-				t.Fatal(err)
+	for _, model := range []string{yubiKey543Model, yubiKey573Model} {
+		t.Run(model, func(t *testing.T) {
+			spec := sim.Spec{Model: model}
+			spec.Retries.PIN = &sim.Retry{Max: 256, Left: 17}
+			if _, err := sim.Create(t.Context(), store.NewMemory(), "invalid-counters", spec, nil); err == nil {
+				t.Fatal("simulator accepted more than 255 retries")
 			}
-			image.Retries.PIN = &catalog.RetryInit{Max: 256, Left: 17}
-			if err := catalog.Builtin().Validate(image); err == nil {
-				t.Fatal("catalog accepted more than 255 retries")
-			}
-			image.Retries.PIN.Max = 255
-			image.Retries.PUK = &catalog.RetryInit{Max: 255, Left: 17}
-			kit, err := sim.FactoryCredentials(image)
+			spec.Retries.PIN.Max = 255
+			spec.Retries.PUK = &sim.Retry{Max: 255, Left: 17}
+			kit, err := sim.FactoryCredentials(spec.Model)
 			if err != nil {
 				t.Fatal(err)
 			}
 			repo := store.NewMemory()
-			device, err := sim.Create(t.Context(), repo, "full-counters", image, kit)
+			device, err := sim.Create(t.Context(), repo, "full-counters", spec, kit)
 			if err != nil {
 				t.Fatal(err)
 			}

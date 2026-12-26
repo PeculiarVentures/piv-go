@@ -22,7 +22,7 @@ func TestYubiKeyRSA2048ChainPINAlways(t *testing.T) {
 	final := &iso7816.Command{Ins: 0x87, P1: piv.AlgRSA2048, P2: byte(slot), Data: data[split:], Le: 256}
 	prepareChain := func(t *testing.T) (*sim.Device, *sim.Conn, *piv.Client) {
 		t.Helper()
-		device, kit := createCard(t, store.NewMemory(), yubiKey543SigningImage)
+		device, kit := createCard(t, store.NewMemory(), yubiKey543Model)
 		conn, client := selectedCard(t, device)
 		if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {
 			t.Fatal(err)

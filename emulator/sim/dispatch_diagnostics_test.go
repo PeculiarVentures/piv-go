@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -31,15 +30,7 @@ func TestStatusFaultDoesNotHideInternalModelFailure(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			image, err := catalog.Builtin().Image("fusion-public@1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			kit, err := FactoryCredentials(image)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, err := Create(t.Context(), store.NewMemory(), "internal-errors", image, kit)
+			d, err := Create(t.Context(), store.NewMemory(), "internal-errors", Spec{Model: "safenet-fusion-4.00"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

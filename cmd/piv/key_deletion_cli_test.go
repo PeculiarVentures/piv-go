@@ -10,7 +10,7 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/emulator"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
+	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	internalutil "github.com/PeculiarVentures/piv-go/internal"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -29,9 +29,8 @@ func TestSafeNetDeletionCLIReportsVendorReset(t *testing.T) {
 		{"reset apply", []string{"setup", "reset-slot", "9c", "--yes"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device := newFusionTestDevice(t, func(image *catalog.ImageSpec) {
-				image.Cells["slot9c-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-				image.FusionGeneration = map[uint]catalog.FusionGenerationState{0xff900c: {PrivatePresent: true, PublicPresent: true}}
+			device := newFusionTestDevice(t, sim.Spec{
+				Slots: map[piv.Slot]sim.Slot{piv.SlotSignature: {Key: piv.AlgECCP256, SyntheticCertificate: true}},
 			})
 			cli, stdout, stderr, _ := fusionImportTestCLI(t, device, "", nil)
 			args := append(tc.args, "--non-interactive", "--mgm-env", fusionImportMGMEnv)

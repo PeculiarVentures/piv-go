@@ -26,7 +26,7 @@ func TestUnmodeledAPDUEventHeaderAndReason(t *testing.T) {
 		{"unknown instruction", []byte{0, 0xe1, 0x12, 0x34}, &sim.APDUHeader{INS: 0xe1, P1: 0x12, P2: 0x34}, sim.ReasonUnmodeled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, _ := createCard(t, store.NewMemory(), "neo-public@1")
+			d, _ := createCard(t, store.NewMemory(), neoModel)
 			conn, _ := selectedCard(t, d)
 			reply, err := conn.Transmit(tc.frame)
 			if reply != nil || !errors.Is(err, sim.ErrUnmodeled) || errors.Is(err, iso7816.ErrNotTransmitted) {
@@ -58,7 +58,7 @@ func TestUnmodeledAPDUEventHeaderAndReason(t *testing.T) {
 }
 
 func TestAPDUEventsDoNotExposeCredentialPayloads(t *testing.T) {
-	d, _ := createCard(t, store.NewMemory(), "neo-public@1")
+	d, _ := createCard(t, store.NewMemory(), neoModel)
 	conn, _ := selectedCard(t, d)
 	const marker = "P4ssC0de"
 	cmd := iso7816.Command{Ins: 0x20, P2: 0x80, Data: []byte(marker), Le: -1}
