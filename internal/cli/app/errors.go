@@ -91,6 +91,8 @@ func (m *ErrorMapper) Map(err error) *CLIError {
 	switch {
 	case errors.Is(err, safenet.ErrManagementKeyRotationRequiresAES128):
 		return UnsupportedError(err.Error(), "use --new-alg aes128 with a 16-byte new key", err)
+	case errors.Is(err, safenet.ErrFusionRSA1024GenerationUnsupported):
+		return UnsupportedError(safenet.ErrFusionRSA1024GenerationUnsupported.Error(), "use --alg p256 or --alg p384", err)
 	case errors.Is(err, yubikey.ErrAESManagementKeyRequiresNewerFirmware):
 		return UnsupportedError(err.Error(), "use --new-alg 3des with a 24-byte new key if 3DES is permitted, or select a YubiKey with firmware 5.4.2 or later", err)
 	case errors.Is(err, adapters.ErrManagementKeyChangeUnsupported):
