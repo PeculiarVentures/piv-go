@@ -449,6 +449,17 @@ with the observed response length and firmware prefix. The PIV SELECT response
 includes the two AID components observed in the physical FCI. See the
 [Yubico OTP status format](https://docs.yubico.com/yesdk/users-manual/application-otp/otp-commands.html).
 
+Follow-up reads on NEO 3.4.9 and YubiKey 4.2.8 returned `6A82` for these
+empty standard objects. Both models return the same status and keep the
+connection usable for later reads, including a stored certificate.
+
+- Selectors probed by `piv diag object list` are `5FC107`, `0101`, `0100`,
+  `0102`, `0500`, `6010`, `6011`, `3001`, `6030`, and `9000`.
+- Additional selectors are `5FC103`, `5FC104`, `5FC106`, `5FC108`, `5FC109`,
+  `5FC10C`, `5FC121`, `5FC122`, and `5FC123`.
+
+See the [object diagnostic hardware evidence](https://github.com/PeculiarVentures/piv-go/issues/104).
+
 For the 501-byte certificate object, the measured payload lengths and status
 words were:
 

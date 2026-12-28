@@ -346,14 +346,10 @@ func TestVirtualCardCLI(t *testing.T) {
 			t.Fatalf("expected a not-found error for absent Fusion object %s: %s", tag, out)
 		}
 	}
-	for _, command := range [][]string{
-		append(fusion, "diag", "object", "read", "FFF324"),
-		append(neo, "diag", "object", "list"),
-	} {
-		out, _ := check("", false, command...)
-		if !strings.Contains(out, `"unsupported-capability"`) || !strings.Contains(out, "does not model") {
-			t.Fatalf("model gap was not distinguished from an absent object: %s", out)
-		}
+	check("", true, append(neo, "diag", "object", "list")...)
+	out, _ = check("", false, append(fusion, "diag", "object", "read", "FFF324")...)
+	if !strings.Contains(out, `"unsupported-capability"`) || !strings.Contains(out, "does not model") {
+		t.Fatalf("model gap was not distinguished from an absent object: %s", out)
 	}
 	check(initialPIN+"\n"+newPIN+"\n", true, append(fusion, "pin", "change", "--old-pin-stdin", "--new-pin-stdin")...)
 	check(newPIN+"\n", true, append(fusion, "pin", "verify", "--pin-stdin")...)

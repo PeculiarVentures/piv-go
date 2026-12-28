@@ -134,24 +134,17 @@ func TestPublicObjectAbsenceIsModelSpecific(t *testing.T) {
 		keySW uint16
 	}{
 		{fusionModel, 0x6a80, 0x6a80},
-		{neoModel, 0, 0x6a82},
+		{neoModel, 0x6a82, 0x6a82},
+		{yubiKey4Model, 0x6a82, 0x6a82},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			d, _ := createCard(t, store.NewMemory(), tc.model)
-			conn, client := selectedCard(t, d)
+			_, client := selectedCard(t, d)
 			if _, err := client.GetData(piv.ObjectCertPIVAuth); !iso7816.IsStatus(err, tc.keySW) {
 				t.Fatalf("missing slot certificate returned %v", err)
 			}
-			if tc.cccSW != 0 {
-				if _, err := client.GetData(0x5fc107); !iso7816.IsStatus(err, tc.cccSW) {
-					t.Fatalf("known absent CCC returned %v", err)
-				}
-			} else {
-				assertUnmodeledObject(t, d, client, 0x5fc107)
-				if err := conn.Close(); err != nil {
-					t.Fatal(err)
-				}
-				_, client = selectedCard(t, d)
+			if _, err := client.GetData(0x5fc107); !iso7816.IsStatus(err, tc.cccSW) {
+				t.Fatalf("known absent CCC returned %v", err)
 			}
 			assertUnmodeledObject(t, d, client, 0x5fc1fe)
 		})
