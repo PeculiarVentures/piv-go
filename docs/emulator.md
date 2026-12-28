@@ -73,7 +73,10 @@ On macOS and Linux, `store.OpenDir` opens a private filesystem repository.
 `sim.Open` reopens a previously created card ID with the model compiled into
 the current build. A version 3 snapshot stores the model ID, card identity,
 initial state and current state. A model fix applies on the next open when
-the saved state remains compatible.
+the saved state remains compatible. A legacy YubiKey snapshot saved with
+per-slot standalone public-key cells requires a build newer than v0.11.0.
+Snapshots containing data in the additional PIV objects require a build
+that supports those selectors.
 
 Opening a card requires a known snapshot version and model, valid state for
 that model, and an exact match with the bytes the simulator would write.
@@ -393,12 +396,19 @@ YubiKey 5C NFC 5.4.3 over USB.
 
   Follow-up hardware checks confirmed managed P-256 generation and
   certificate installation in every user slot on both legacy cards.
+  [Hardware checks](https://github.com/PeculiarVentures/piv-go/issues/92)
   The SDK stores the generated public key in `5FFF00 | slot`, independently
-  of the certificate. The simulator returns `9000` for management-authenticated
-  writes and clears and `6982` for unauthenticated writes. Reading a missing
-  standalone object or the absent attestation certificate at `5FFF01` returns
-  `6A82`. On NEO, reads of retired-slot certificate selectors `5FC10D` through
-  `5FC120` also return `6A82`. [Hardware checks](https://github.com/PeculiarVentures/piv-go/issues/92)
+  of the certificate. Both legacy models expose PIV data objects `5FFF00`
+  through `5FFFFF`, including the attestation selector `5FFF01`. NEO also
+  exposes certificate storage at `5FC10D` through `5FC120` and supports
+  private-key operations in its four primary slots. Reading an absent object
+  in these ranges returns `6A82`. Management-authenticated writes and clears
+  return `9000`, and unauthenticated writes return `6982`.
+
+  Hardware tests verified management-authenticated write, readback, and clear
+  at `5FFF02` on both cards and at `5FFF82`, `5FFF95`, `5FC10D`, and `5FC120`
+  on NEO. The models apply that storage behavior across the corresponding
+  selector ranges.
 - In the qualified P-256 models, a request with tag `81` and omitted
   `82`, or with an empty `81`, returns `9000`. An empty `7C` returns
   `6A80`. NEO also accepts a 33-byte digest. The traces qualify these

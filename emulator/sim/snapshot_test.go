@@ -58,6 +58,7 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 		{"incompatible retry limits", func(s *state.Snapshot) { s.Current.PIN.Max++ }, store.ErrCorrupt, "retry limits"},
 		{"unexpected vendor state", func(s *state.Snapshot) { s.Current.Vendor = json.RawMessage(`{"extra":1}`) }, store.ErrCorrupt, "current state"},
 		{"missing initial cell", func(s *state.Snapshot) { delete(s.Initial.Cells, "slot9c-cert") }, store.ErrCorrupt, "initial state"},
+		{"unknown current cell", func(s *state.Snapshot) { s.Current.Cells["unknown-cell"] = s.Current.Cells["slot9c-cert"] }, store.ErrCorrupt, "current state"},
 		{"invalid current cell", func(s *state.Snapshot) {
 			cell := s.Current.Cells["slot9c-cert"]
 			cell.Data = []byte("private-marker")

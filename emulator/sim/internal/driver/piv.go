@@ -92,7 +92,7 @@ func WritePublicData(p profile.Profile, state *profile.State, session *Session, 
 		cell = profile.Cell{}
 	}
 	state.Cells = maps.Clone(state.Cells)
-	state.Cells[binding.Cell] = cell
+	state.SetCell(binding.Cell, rule, cell)
 	resp.SW = SWOK
 	return resp, nil
 }

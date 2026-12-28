@@ -2,12 +2,9 @@
 package yubikey
 
 import (
-	"bytes"
-
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
-	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -18,16 +15,11 @@ var _ driver.Driver = Driver{}
 func (Driver) Boundary(profile.Profile, *driver.Session, driver.Boundary) byte { return 0 }
 
 func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.Command) driver.Route {
-	p := model{Profile: common, parameters: d.parameters}
 	route := driver.PIVRoute(common, session, cmd)
 	if route.Run != nil {
-		if p.usesLegacyCrypto() && route.Class == driver.CommandGetData && bytes.Equal(cmd.Data, []byte{0x5c, 3, 0x5f, 0xff, 0x01}) {
-			route.Run = func(*driver.Exchange) (driver.Reply, error) {
-				return driver.Reply{SW: iso7816.SwFileNotFound, Selector: "5FFF01"}, nil
-			}
-		}
 		return route
 	}
+	p := model{Profile: common, parameters: d.parameters}
 	route.Run = d.dispatch
 	route.Class = commandClass(p, cmd, route.Class)
 	rsaSign := isSigningCommand(p, cmd) && driver.IsRSAAlgorithm(cmd.P1)

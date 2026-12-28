@@ -91,8 +91,13 @@ func commonYubiKeyProfile(publicObjects profile.Source, writableCHUID bool) mode
 }
 
 func addSlot(p *profile.Profile, slot byte, cert string, source profile.Source) {
-	p.AddPIVCell(fmt.Sprintf("slot%02x-cert", slot), cert, profile.CellRule{Format: profile.PIV53, WrapDER: true, MaxSize: 16 << 10}, iso7816.SwFileNotFound, true, source)
+	addCertificate(p, slot, cert, false, source)
 	p.AddPIVCell(publicKeyCellID(slot), fmt.Sprintf("5FFF%02X", slot), profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10}, iso7816.SwFileNotFound, true, source)
+}
+
+func addCertificate(p *profile.Profile, slot byte, cert string, sparse bool, source profile.Source) {
+	rule := profile.CellRule{Format: profile.PIV53, WrapDER: true, MaxSize: 16 << 10, Sparse: sparse}
+	p.AddPIVCell(fmt.Sprintf("slot%02x-cert", slot), cert, rule, iso7816.SwFileNotFound, true, source)
 }
 
 func publicKeyCellID(slot byte) string {
@@ -116,14 +121,14 @@ func neoProfile() model {
 	p.PreservePINOnSelect = true
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "PIN Once authorization survives repeated PIV SELECT and a PIV to OTP round trip"},
-		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Retired-slot certificate reads return file not found"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Empty retired-slot certificate reads return 6A82"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Authenticated writes, readbacks, and clears at 5FFF82, 5FFF95, 5FC10D, and 5FC120"},
+		profile.Evidence{Kind: "derived", Ref: yubiKeyCryptoQualification, Behavior: "Retired-slot certificate storage across 5FC10D–5FC120"},
 	)
+	source := profile.Source{Kind: "derived", Ref: yubiKeyCryptoQualification}
 	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
 		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
-		p.Absence = append(p.Absence, profile.AbsenceRule{
-			AID: profile.PIVAIDHex, Namespace: profile.PIVData, Prefix: fmt.Sprintf("%X", cert), SelectorLen: 3,
-			SW: iso7816.SwFileNotFound, Source: profile.Hardware(yubiKeyCryptoQualification),
-		})
+		addCertificate(&p.Profile, slot, fmt.Sprintf("%X", cert), true, source)
 	}
 	return legacyYubiKeyCrypto(p, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256})
 }
@@ -156,12 +161,11 @@ func yubiKey4Profile() model {
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-384 agreement and observed RSA-2048 response fragment sizes"},
 		profile.Evidence{Kind: "synthetic", Ref: yubiKeyCryptoQualification, Behavior: "Reproducible cycling through observed RSA-2048 first-fragment sizes"},
 	)
-	p = legacyYubiKeyCrypto(p, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384})
 	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
 		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
-		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), p.Source)
+		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), profile.Hardware(yubiKeyCryptoQualification))
 	}
-	return p
+	return legacyYubiKeyCrypto(p, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384})
 }
 
 func legacyYubiKeyCrypto(p model, algorithms []byte) model {
@@ -169,7 +173,8 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: legacyYubiKeyQualification, Behavior: "PIV and OTP selection and serial fallback, passive PIN, failed credential attempts, and certificate response framing"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 signing, key agreement, import and certificate lifecycle on the qualified legacy card"},
-		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Management-protected standalone public-key storage and missing attestation object status"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Missing 5FFFxx objects, management-protected standalone public-key storage, and authenticated write, readback, and clear at 5FFF02"},
+		profile.Evidence{Kind: "derived", Ref: yubiKeyCryptoQualification, Behavior: "Management-protected object storage across 5FFF00–5FFFFF"},
 		profile.Evidence{Kind: "synthetic", Ref: legacyYubiKeyQualification, Behavior: "Opaque trailing bytes in the measured OTP response shape"},
 	)
 	p.PINStatusAlwaysCounter = true
@@ -185,11 +190,15 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.algorithms = slices.Clone(algorithms)
 	p.ManagementAlgorithm = piv.Alg3DES
 	p.putDataChaining = true
-	// Bound per-slot objects and the attestation probe have specific statuses.
-	p.Absence = append(p.Absence, profile.AbsenceRule{
-		AID: profile.PIVAIDHex, Namespace: profile.PIVData, Prefix: "5FFF", SelectorLen: 3, SW: 0x6a80,
-		Source: profile.Source{Kind: "derived", Ref: yubiKeyCryptoQualification},
-	})
+	// Preserve existing per-slot bindings so their saved cell IDs stay stable.
+	rule := profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10, Sparse: true}
+	source := profile.Source{Kind: "derived", Ref: yubiKeyCryptoQualification}
+	for selector := range 256 {
+		if _, exists := p.Cells[publicKeyCellID(byte(selector))]; exists {
+			continue
+		}
+		p.AddPIVCell(fmt.Sprintf("piv-5fff%02x", selector), fmt.Sprintf("5FFF%02X", selector), rule, iso7816.SwFileNotFound, true, source)
+	}
 	return p
 }
 

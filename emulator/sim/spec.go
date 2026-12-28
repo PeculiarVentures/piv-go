@@ -143,11 +143,12 @@ func setInitialCell(p profile.Profile, state *profile.State, seeded map[string]b
 	if seeded[binding.Cell] {
 		return fmt.Errorf("sim: object %s shares storage with an already seeded object", binding.Address.Selector)
 	}
-	if err := profile.ValidateCell(p.Cells[binding.Cell], cell); err != nil {
+	rule := p.Cells[binding.Cell]
+	if err := profile.ValidateCell(rule, cell); err != nil {
 		return fmt.Errorf("sim: object %s: %w", binding.Address.Selector, err)
 	}
 	cell.Data = bytes.Clone(cell.Data)
-	state.Cells[binding.Cell] = cell
+	state.SetCell(binding.Cell, rule, cell)
 	seeded[binding.Cell] = true
 	return nil
 }

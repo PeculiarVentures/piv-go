@@ -31,7 +31,8 @@ func (d Driver) UpgradeSnapshot(common profile.Profile, initial, current *profil
 		return
 	}
 	slots := userSlots(p)
-	oldCellCount := len(p.Cells) - len(slots)
+	// The v0.11.0 layout held CHUID and one certificate cell per user slot.
+	oldCellCount := 1 + len(slots)
 	if len(initial.Cells) != oldCellCount || len(current.Cells) != oldCellCount {
 		return
 	}
