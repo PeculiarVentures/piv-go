@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
@@ -13,6 +14,39 @@ import (
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
+
+func TestValidateGenerationAlgorithm(t *testing.T) {
+	adapter := NewAdapter()
+	if !adapter.SupportsGenerationAlgorithm(piv.AlgRSA1024) {
+		t.Fatal("session-specific policy changed adapter-wide RSA-1024 support")
+	}
+	for _, tc := range []struct {
+		name, reader string
+		algorithm    byte
+		wantFusion   bool
+		wantError    string
+	}{
+		{name: "Fusion RSA-1024", reader: "SafeNet eToken Fusion", algorithm: piv.AlgRSA1024, wantFusion: true, wantError: "Use P-256 or P-384"},
+		{name: "virtual Fusion RSA-1024", reader: "Virtual SAFENET\t Fusion 0", algorithm: piv.AlgRSA1024, wantFusion: true, wantError: "Use P-256 or P-384"},
+		{name: "Fusion RSA-2048", reader: "SafeNet eToken Fusion", algorithm: piv.AlgRSA2048},
+		{name: "Fusion P-256", reader: "SafeNet eToken Fusion", algorithm: piv.AlgECCP256},
+		{name: "Fusion P-384", reader: "SafeNet eToken Fusion", algorithm: piv.AlgECCP384},
+		{name: "Fusion unknown algorithm", reader: "SafeNet eToken Fusion", algorithm: 0xFF, wantError: "unsupported SafeNet generation algorithm FF"},
+		{name: "other SafeNet", reader: "SafeNet eToken 5300", algorithm: piv.AlgRSA1024},
+		{name: "unrecognized reader", reader: "SafeNet eToken FusionX", algorithm: piv.AlgRSA1024},
+		{name: "unnamed reader", algorithm: piv.AlgRSA1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &adapters.Session{ReaderName: tc.reader}
+			err := adapter.ValidateGenerationAlgorithm(session, tc.algorithm)
+			if errors.Is(err, ErrFusionRSA1024GenerationUnsupported) != tc.wantFusion ||
+				(tc.wantError == "" && err != nil) ||
+				(tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
+				t.Fatalf("ValidateGenerationAlgorithm returned %v, want %q (Fusion policy=%t)", err, tc.wantError, tc.wantFusion)
+			}
+		})
+	}
+}
 
 func TestGenerateKeyLoadsSafeNetCurveParametersBeforeClearing(t *testing.T) {
 	const fusion = "SafeNet eToken Fusion"

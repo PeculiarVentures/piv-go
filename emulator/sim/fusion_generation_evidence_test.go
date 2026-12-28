@@ -1,6 +1,7 @@
 package sim_test
 
 import (
+	"bytes"
 	"crypto/elliptic"
 	"errors"
 	"testing"
@@ -174,7 +175,6 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 		status    uint16
 		committed bool
 	}{
-		{"RSA-1024 refusal", fusionPrimaryImportTargets[0], piv.AlgRSA1024, "", 0x6a80, false},
 		{"RSA-2048 lost response", fusionPrimaryImportTargets[0], piv.AlgRSA2048, sim.FaultDropAfterCommit, 0, true},
 		{"RSA-2048 injected status", fusionPrimaryImportTargets[0], piv.AlgRSA2048, sim.FaultReplyStatus, 0x6a80, false},
 	} {
@@ -230,6 +230,72 @@ func TestFusionRSAGenerationHardwareFailures(t *testing.T) {
 				t.Fatalf("reopened generation evidence = %t, %v, want %t", generated, err, tc.committed)
 			}
 		})
+	}
+}
+
+func TestFusionManagedRSA1024GenerationPreservesPublicObjects(t *testing.T) {
+	const id = "fusion-managed-rsa1024"
+	const slot = piv.SlotAuthentication
+	const standard, mirror = piv.ObjectCertPIVAuth, 0xFFF305
+	repo := store.NewMemory()
+	dev, kit := createTestCard(t, repo, fusionModel, id)
+	client, runtime, _ := selectTestCard(t, dev)
+	adapter := runtime.Adapter.(*safenet.Adapter)
+	adapters.WithManagementCredentials(piv.AlgAES128, kit.MGM())(runtime.Session)
+	publicKey, err := adapter.GenerateKey(runtime.Session, slot, piv.AlgECCP256, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := fusionTestCertificate(t, publicKey)
+	if err := adapter.PutCertificate(runtime.Session, slot, cert); err != nil {
+		t.Fatal(err)
+	}
+	standardBefore := testReadObject(t, client, standard)
+	mirrorBefore := testReadObject(t, client, mirror)
+	if !bytes.Contains(standardBefore, cert) || !bytes.Contains(mirrorBefore, cert) {
+		t.Fatal("expected a certificate in both public objects before generation")
+	}
+	revision := dev.Info().Revision
+	assertRefusal := func(err error, eventsBefore int) {
+		t.Helper()
+		var mutation *adapters.SlotMutationError
+		if !errors.Is(err, safenet.ErrFusionRSA1024GenerationUnsupported) || errors.As(err, &mutation) {
+			t.Fatalf("expected host policy refusal, got %v", err)
+		}
+		for _, event := range dev.Events()[eventsBefore:] {
+			if event.Header != nil && event.Class != sim.CommandSelect {
+				t.Fatalf("generation preflight sent an unexpected APDU: %+v", event)
+			}
+		}
+		if got := dev.Info().Revision; got != revision {
+			t.Fatalf("generation preflight changed revision from %d to %d", revision, got)
+		}
+	}
+
+	eventsBefore := len(dev.Events())
+	key, err := adapter.GenerateKey(runtime.Session, slot, piv.AlgRSA1024, 0, 0)
+	if key != nil {
+		t.Fatal("managed RSA-1024 generation returned a key")
+	}
+	assertRefusal(err, eventsBefore)
+	eventsBefore = len(dev.Events())
+	err = adapter.PrepareGenerateKey(runtime.Session, slot, piv.AlgRSA1024)
+	assertRefusal(err, eventsBefore)
+	if err := dev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dev = reopenTestCard(t, repo, id)
+	client, _, _ = selectTestCard(t, dev)
+	if !bytes.Equal(testReadObject(t, client, standard), standardBefore) ||
+		!bytes.Equal(testReadObject(t, client, mirror), mirrorBefore) || dev.Info().Revision != revision {
+		t.Fatal("reopened card has different public objects or revision after generation refusal")
+	}
+	if err := client.VerifyPIN(kit.PIN()); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFusionSignature(client, piv.AlgECCP256, slot, publicKey); err != nil {
+		t.Fatalf("the original P-256 key could not verify a fresh signature: %v", err)
 	}
 }
 

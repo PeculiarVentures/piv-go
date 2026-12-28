@@ -17,6 +17,10 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
+// ErrFusionRSA1024GenerationUnsupported indicates that managed RSA-1024
+// generation is disabled by host policy on SafeNet Fusion readers.
+var ErrFusionRSA1024GenerationUnsupported = errors.New("managed RSA-1024 generation is unsupported on SafeNet Fusion")
+
 // GenerateKey replaces the slot's key and public objects, including its old
 // certificate. It confirms generation metadata and the new mirror in the same
 // transaction. An interruption during preparation may leave changes in place.
@@ -76,8 +80,8 @@ func (a *Adapter) PrepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	return untrackedMutationError(piv.OperationPrepareGenerateKey, a.prepareGenerateKey(session, slot, algorithm))
 }
 
-// SupportsGenerationAlgorithm reports whether the SafeNet adapter accepts the
-// algorithm for generation. Individual cards may reject it.
+// SupportsGenerationAlgorithm reports the adapter-wide generation algorithm
+// support. Use ValidateGenerationAlgorithm for session-specific restrictions.
 func (a *Adapter) SupportsGenerationAlgorithm(algorithm byte) bool {
 	switch algorithm {
 	case piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384:
@@ -85,6 +89,22 @@ func (a *Adapter) SupportsGenerationAlgorithm(algorithm byte) bool {
 	default:
 		return false
 	}
+}
+
+// ValidateGenerationAlgorithm checks adapter and session-specific generation
+// support without card I/O or management credentials.
+// Pass the reader name through [adapters.WithReaderName] to apply Fusion policy.
+// Unnamed and unrecognized readers use the adapter-wide algorithm check.
+func (a *Adapter) ValidateGenerationAlgorithm(session *adapters.Session, algorithm byte) error {
+	if !a.SupportsGenerationAlgorithm(algorithm) {
+		return fmt.Errorf("unsupported SafeNet generation algorithm %02X", algorithm)
+	}
+	// A Fusion rejected RSA-1024 after managed preparation cleared its
+	// public objects. Apply a conservative policy to identified Fusion readers.
+	if algorithm == piv.AlgRSA1024 && session != nil && isFusionReader(session.ReaderName) {
+		return fmt.Errorf("%w. Use P-256 or P-384 for key generation", ErrFusionRSA1024GenerationUnsupported)
+	}
+	return nil
 }
 
 func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, algorithm byte) error {
@@ -99,8 +119,8 @@ func (a *Adapter) prepareGenerateKey(session *adapters.Session, slot piv.Slot, a
 	if err != nil {
 		return err
 	}
-	if !a.SupportsGenerationAlgorithm(algorithm) {
-		return fmt.Errorf("unsupported SafeNet generation algorithm %02X", algorithm)
+	if err := a.ValidateGenerationAlgorithm(session, algorithm); err != nil {
+		return err
 	}
 	if err := authenticateForMutation(session, a); err != nil {
 		return fmt.Errorf("authenticate management key: %w", err)

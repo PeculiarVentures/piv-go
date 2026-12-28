@@ -260,9 +260,15 @@ whether the private key may have changed. If all writes finish and transaction
 cleanup fails, the CLI reports that the operation completed before the cleanup
 error.
 
-On SafeNet Fusion, `key generate` first reads the hardware serial so the CLI
-can identify the same card if the generation response is lost. If the serial
-is empty or unavailable, generation can continue without automatic inspection.
+On readers identified as SafeNet Fusion, `key generate --alg rsa1024` returns
+`unsupported-capability` (exit code 4) before requesting the management key or
+reading the hardware serial. This also applies to `--dry-run`. Use `--alg p256`
+or `--alg p384` for generation.
+
+For allowed generation requests on SafeNet Fusion, `key generate` reads the
+hardware serial so the CLI can identify the same card if the generation
+response is lost. If the serial is empty or unavailable, generation can
+continue without automatic inspection.
 For the vendor SELECT and serial read, only a direct, data-free `6A82`,
 `6A88`, `6D00` or `6E00` indicates unavailability. The vendor SELECT also
 accepts `6881` for an unsupported logical channel. A transport failure,

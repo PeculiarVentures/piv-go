@@ -495,6 +495,11 @@ and the individual hardware observation below.
 | Generate | `9D`, `9E` | RSA-1024, RSA-2048 | Unrun in the checker | 4 |
 | **Total** | | | **98 passed, 2 failed, 12 unrun** | **112** |
 
+The RSA-1024 failure was measured in an empty `9A`. The current managed SDK
+and CLI refuse RSA-1024 generation before management authentication or writes
+in all primary slots on readers identified as SafeNet Fusion. This is a host
+policy based on that observation.
+
 The 98 passes include 92 imports across 23 slots and six EC generations.
 The checker verified key metadata, public-key readback and a PIN-authorized
 signature. After managed `DeleteKey`, it reopened the connection, confirmed

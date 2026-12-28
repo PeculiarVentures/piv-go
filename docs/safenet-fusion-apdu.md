@@ -310,7 +310,12 @@ These are the first and sixth P-384 parameter commands for `9D`.
 ## Generation
 
 **Host policy.** [Managed generation](../adapters/safenet/keys.go) targets
-primary slots. Keep the following sequence together.
+primary slots. On readers identified as SafeNet Fusion, the SDK refuses
+RSA-1024 (`06`) before management authentication, public-object clears, or
+GENERATE. Use P-256 or P-384 for generation. Set `adapters.WithReaderName` on
+SDK sessions to apply this policy. Unnamed and unrecognized reader names use
+the adapter-wide algorithm check. Keep the following sequence together for
+allowed requests.
 
 1. Authenticate MGM, select admin, read `DF30` and the container metadata.
 2. For EC, load the six domain parameters in the order above.
@@ -329,9 +334,10 @@ primary slots. Keep the following sequence together.
 **Observed.** Both EC sizes worked in `9A`, `9D` and `9E`. Earlier P-256
 workflows also exercised `9C`. Omitting P-384 parameters in `9A` produced
 `6A80` and [partial metadata](#container-metadata).
-The SDK accepts generation requests for RSA-1024 (`06`) and RSA-2048
-(`07`). The tested `9A` requests yielded `6A80` and a lost reply,
-respectively. See the [managed sequence fixture](../adapters/safenet/testdata/managed_generate_key_ecc_p256_9a_apdu_trace.txt)
+Before the host restriction, one Fusion with admin `v4.00` returned `6A80`
+to RSA-1024 GENERATE in an empty `9A` after the host sent both public-object
+clears. The tested RSA-2048 (`07`) request in `9A` lost its reply. See the
+[managed sequence fixture](../adapters/safenet/testdata/managed_generate_key_ecc_p256_9a_apdu_trace.txt)
 and [P-384 and RSA transport changes](https://github.com/PeculiarVentures/piv-go/pull/78).
 
 ### RSA-2048 in slot 9D

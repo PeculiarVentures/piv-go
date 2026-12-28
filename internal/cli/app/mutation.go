@@ -434,6 +434,13 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 	if err := checkKeyGenerationCapability(target.Runtime.Adapter, request.PinPolicy, request.TouchPolicy); err != nil {
 		return Response{}, err
 	}
+	fusion := fusionAdapter(target.Runtime)
+	fusionGeneration := fusion != nil && fusion.SupportsGenerationAlgorithm(request.Algorithm)
+	if fusionGeneration {
+		if err := fusion.ValidateGenerationAlgorithm(target.Runtime.Session, request.Algorithm); err != nil {
+			return Response{}, err
+		}
+	}
 	algorithmName, err := s.setManagementCredentials(target.Runtime, resolver, request.ManagementKey, 0)
 	if err != nil {
 		return Response{}, err
@@ -449,10 +456,9 @@ func (s *MutationService) KeyGenerate(ctx context.Context, request KeyGenerateRe
 		response.traceLines = target.TraceLines()
 		return response, nil
 	}
-	fusion := fusionAdapter(target.Runtime)
 	var fusionSerial []byte
 	changed, err := target.withMutationTransaction(ctx, "key generation", request.Slot, func(runtime *adapters.Runtime) (bool, error) {
-		if fusion != nil && fusion.SupportsGenerationAlgorithm(request.Algorithm) &&
+		if fusionGeneration &&
 			request.PinPolicy == piv.PinPolicyDefault && request.TouchPolicy == piv.TouchPolicyDefault {
 			if err := ctx.Err(); err != nil {
 				return false, err
