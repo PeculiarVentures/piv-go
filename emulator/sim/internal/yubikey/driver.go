@@ -15,11 +15,18 @@ var _ driver.Driver = Driver{}
 func (Driver) Boundary(profile.Profile, *driver.Session, driver.Boundary) byte { return 0 }
 
 func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.Command) driver.Route {
+	p := model{Profile: common, parameters: d.parameters}
 	route := driver.PIVRoute(common, session, cmd)
 	if route.Run != nil {
+		if len(p.AttestationAlgorithms) != 0 && route.Class == driver.CommandGetData {
+			selector, _, ok := driver.ParseSelector(cmd.Data, 0x5c)
+			address := driver.AppletAddress(common, profile.PIV, profile.PIVData, selector)
+			if binding, bound := common.Binding(address); ok && bound && binding.Property == "attestation-certificate" {
+				route.Run = readAttestationCertificate
+			}
+		}
 		return route
 	}
-	p := model{Profile: common, parameters: d.parameters}
 	route.Run = d.dispatch
 	route.Class = commandClass(p, cmd, route.Class)
 	rsaSign := isSigningCommand(p, cmd) && driver.IsRSAAlgorithm(cmd.P1)

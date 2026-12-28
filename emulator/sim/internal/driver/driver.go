@@ -38,15 +38,16 @@ type Route struct {
 // Exchange holds staged changes. Reference fields in the input are read-only
 // until replaced or copied, since the engine can discard the exchange.
 type Exchange struct {
-	Profile         profile.Profile
-	State           *profile.State
-	Session         *Session
-	Challenge       *[]byte
-	Serial          uint32
-	Command         apdu.Command
-	PINFresh        bool
-	Joined          bool
-	ConnectionState any
+	Profile              profile.Profile
+	State                *profile.State
+	Session              *Session
+	Challenge            *[]byte
+	Serial               uint32
+	AttestationAlgorithm byte
+	Command              apdu.Command
+	PINFresh             bool
+	Joined               bool
+	ConnectionState      any
 }
 
 type Reply struct {

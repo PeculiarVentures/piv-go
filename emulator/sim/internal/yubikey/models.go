@@ -24,6 +24,7 @@ const (
 	yubiKey574Qualification    = "docs/emulator.md#hardware-qualified-yubikey-574"
 	yubiKey574CapabilityMask   = 0x033f
 	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
+	yubiKeyAttestationDoc      = "docs/emulator.md#synthetic-yubikey-attestation"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -227,11 +228,18 @@ func yubiKey5CProfile(id string, firmware profile.Version) model {
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "derived", Ref: yubiKeyManagerPIV, Behavior: "Firmware-specific PIV algorithm, management authentication and native deletion capability matrix"},
 		profile.Evidence{Kind: "derived", Ref: yubiKeyCredentialRules, Behavior: "PIN and PUK formats and retry limits"},
+		profile.Evidence{Kind: "synthetic", Ref: yubiKeyAttestationDoc, Behavior: "Shared synthetic RSA-2048, P-256, P-384, and ML-DSA-87 attestation issuers and generated-key certificates"},
+		profile.Evidence{Kind: "derived", Ref: yubiKeyAttestationDoc, Behavior: "Attestation certificate reads, F9 metadata, and generated-key attestation across user slots"},
 		profile.Evidence{Kind: "synthetic", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Opaque OTP status and Management SELECT text"},
 	)
 	if id == yubiKey543ID || id == yubiKey573ID {
 		p.Evidence = append(p.Evidence, profile.Evidence{Kind: "synthetic", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Reduced PIV-only capability masks on the single READ CONFIG page"})
 	}
+	p.AttestationAlgorithms = []byte{piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384, piv.AlgMLDSA87}
+	p.Bindings = append(p.Bindings, profile.Binding{
+		Address: profile.Address{AID: profile.PIVAIDHex, Namespace: profile.PIVData, Selector: "5FFF01"},
+		Kind:    profile.Computed, Property: "attestation-certificate", Source: profile.Synthetic(yubiKeyAttestationDoc),
+	})
 	p.Extended = true
 	p.putDataChaining = true
 	p.serialSW = iso7816.SwSuccess
@@ -290,6 +298,7 @@ func yubiKey543Profile() model {
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "PIV, OTP and Management read-only identity, serial and credential metadata"},
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Identical READ CONFIG pages 0 and 1 with or without short Le=00 on 5.4.3"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 import, P-256 and P-384 key agreement, and observed RSA-2048 response fragment sizes"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyAttestationDoc, Behavior: "RSA-2048 F9 metadata and matching attestation certificate, generated-key attestation, and 6A80 for empty and imported slots on 5.4.3"},
 		profile.Evidence{Kind: "synthetic", Ref: yubiKeyCryptoQualification, Behavior: "Reproducible cycling through observed RSA-2048 first-fragment sizes"},
 	)
 	return p
@@ -348,6 +357,22 @@ func validateDefinition(p model) error {
 		}
 	} else if p.deleteKey || p.ManagementAlgorithm != 0 || p.PIN.ReferenceFormat != "" || p.PUK.ReferenceFormat != "" {
 		return errors.New("model has unsupported native YubiKey capabilities")
+	}
+	if len(p.AttestationAlgorithms) != 0 && (!native || p.usesLegacyCrypto() || !slices.Equal(p.AttestationAlgorithms, []byte{piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384, piv.AlgMLDSA87})) {
+		return errors.New("model has unsupported attestation capability")
+	}
+	computedAttestation := 0
+	for _, binding := range p.Bindings {
+		if binding.Kind != profile.Computed {
+			continue
+		}
+		if len(p.AttestationAlgorithms) == 0 || binding.Address != (profile.Address{AID: profile.PIVAIDHex, Namespace: profile.PIVData, Selector: "5FFF01"}) || binding.Property != "attestation-certificate" {
+			return errors.New("model has an unsupported computed binding")
+		}
+		computedAttestation++
+	}
+	if (len(p.AttestationAlgorithms) != 0) != (computedAttestation == 1) {
+		return errors.New("model attestation binding is invalid")
 	}
 	if p.pagedConfigMask != 0 {
 		firmware := profile.Version{5, 7, 4}

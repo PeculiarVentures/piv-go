@@ -11,6 +11,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func TestSnapshotPersistsOnlyCardData(t *testing.T) {
@@ -55,6 +56,7 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 		{"incompatible model", func(s *state.Snapshot) { s.Model = fusionModel }, store.ErrCorrupt, "initial state"},
 		{"invalid reader identity", func(s *state.Snapshot) { s.Identity.ReaderID = "private-marker" }, store.ErrCorrupt, "identity"},
 		{"zero serial", func(s *state.Snapshot) { s.Identity.Serial = 0 }, store.ErrCorrupt, "identity"},
+		{"attestation on legacy model", func(s *state.Snapshot) { s.Identity.AttestationAlgorithm = piv.AlgECCP256 }, store.ErrCorrupt, "attestation algorithm"},
 		{"incompatible retry limits", func(s *state.Snapshot) { s.Current.PIN.Max++ }, store.ErrCorrupt, "retry limits"},
 		{"unexpected vendor state", func(s *state.Snapshot) { s.Current.Vendor = json.RawMessage(`{"extra":1}`) }, store.ErrCorrupt, "current state"},
 		{"missing initial cell", func(s *state.Snapshot) { delete(s.Initial.Cells, "slot9c-cert") }, store.ErrCorrupt, "initial state"},

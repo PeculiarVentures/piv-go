@@ -30,11 +30,16 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 	legacyCrypto := p.usesLegacyCrypto()
 	if native && applet == profile.PIV {
 		switch {
+		case cmd.INS == 0xf9:
+			if len(p.AttestationAlgorithms) == 0 {
+				return driver.Status(iso7816.SwInsNotSupported), nil
+			}
+			return attestKey(p, x)
 		case cmd.INS == 0xf7:
 			if legacyCrypto {
 				return driver.Status(p.metadataSW), nil
 			}
-			return metadata(p, state, cmd)
+			return metadata(p, state, cmd, x.AttestationAlgorithm)
 		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
 			return authenticateManagement(state, session, x.Challenge, cmd)
 		case !legacyCrypto && cmd.INS == 0xff && cmd.P1 == 0xff:
@@ -136,7 +141,7 @@ func readPagedConfig(p model, serial uint32, page byte) driver.Reply {
 	return driver.Reply{Data: data, SW: driver.SWOK}
 }
 
-func metadata(p model, state *profile.State, cmd apdu.Command) (driver.Reply, error) {
+func metadata(p model, state *profile.State, cmd apdu.Command, attestationAlgorithm byte) (driver.Reply, error) {
 	if cmd.P1 != 0 {
 		return driver.Status(iso7816.SwIncorrectP1P2), nil
 	}
@@ -150,6 +155,10 @@ func metadata(p model, state *profile.State, cmd apdu.Command) (driver.Reply, er
 		return retryMetadata(state.PUK, driver.FactoryPUK, "81"), nil
 	case byte(piv.SlotManagement):
 		return managementMetadata(p.FactoryManagementKey, state), nil
+	case attestationReference:
+		if len(p.AttestationAlgorithms) != 0 {
+			return attestationMetadata(attestationAlgorithm)
+		}
 	case 0x96:
 		if p.occMetadataSW != 0 {
 			return driver.Status(p.occMetadataSW), nil

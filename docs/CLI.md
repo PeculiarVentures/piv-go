@@ -102,6 +102,16 @@ each slot accepts.
 piv sim create --store "$LAB" --id signing-lab --from card.json
 ```
 
+For virtual YubiKey 5 cards, set `attestationAlgorithm` in the JSON
+specification or pass `--attestation-algorithm` to `piv sim create`.
+Choose `rsa2048` (the default), `p256`, `p384`, or `mldsa87`. The
+flag overrides the value from `--from` when both are supplied.
+
+```sh
+piv sim create --store "$LAB" --id pq-attestation \
+  --model yubikey-5c-nfc-5.7.4 --attestation-algorithm mldsa87
+```
+
 This build uses snapshot format version 3. Replace cards saved in version 1
 or 2 with `piv sim create`, a new card ID, and the desired model or JSON
 specification. [Migration from v0.10.0](emulator.md#migrate-from-v0100)

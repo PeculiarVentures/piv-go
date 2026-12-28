@@ -118,9 +118,9 @@ synthetic credentials and PKCS#8 private keys in plaintext.
 | `safenet-fusion-4.00` | Admin applet v4.00, shared certificate and mirror views, AES-128 management authentication, primary slot generation, primary and retired slot import and signing, and Fusion reset |
 | `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing, P-256 agreement and import |
 | `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import |
-| `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import, and public object and credential workflows |
-| `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, and X25519 generation |
-| `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, X25519 agreement, and import of P-256, Ed25519, X25519, RSA-3072 and RSA-4096 |
+| `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import, synthetic attestation, and public object and credential workflows |
+| `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, X25519 generation, and synthetic attestation |
+| `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, X25519 agreement, import of P-256, Ed25519, X25519, RSA-3072 and RSA-4096, and synthetic attestation |
 
 `piv sim models --json`, `sim.Models`, and `sim.LookupModel` list the
 behavior sources and their scope. `hardware` marks direct measurements.
@@ -386,6 +386,44 @@ Both repositories persist synthetic private keys as PKCS#8. File snapshots
 store these keys without encryption under the store's private directory
 and file permissions.
 
+### Synthetic YubiKey attestation
+
+The three YubiKey 5 profiles serve an attestation certificate at `5FFF01`,
+metadata for slot `F9`, and `ATTEST KEY` (`F9`) for generated keys in all
+24 user slots. The default issuer is a published RSA-2048 test identity
+shared by virtual cards. Its subject identifies the simulator. A returned
+attestation certificate contains the slot's public key and can be verified against the
+synthetic issuer. Its extensions report firmware, synthetic serial, PIN
+policy, touch policy, and the USB-C keychain form factor.
+
+The 5.4.3 hardware comparison verified a matching RSA-2048 certificate and
+`F9` public-key metadata, PIN Once, touch Never, and imported origin. Empty,
+imported, and reserved slots returned `6A80` for `ATTEST KEY`. Generated-key
+attestation accepted omitted `Le`, short `Le=00` and `Le=01`, and `P2=01`.
+A command with input data returned `6A80`. The simulator uses its regular
+response continuation for the certificate and metadata.
+Synthetic certificates have their own bytes and lengths. The 5.7.3 and
+5.7.4 attestation behavior is derived from the qualified 5.4.3 behavior.
+[Hardware checks](https://github.com/PeculiarVentures/piv-go/issues/93) ·
+[Yubico attestation certificate format](https://docs.yubico.com/hardware/oid/oid-piv-arc.html)
+
+In Go, set `Spec.AttestationAlgorithm` to a PIV algorithm identifier, for
+example `sim.Spec{Model: "yubikey-5c-nfc-5.4.3", AttestationAlgorithm: piv.AlgECCP384}`.
+The JSON `attestationAlgorithm` field accepts `rsa2048`, `p256`, `p384`, or
+`mldsa87`. For example,
+`{"model":"yubikey-5c-nfc-5.4.3","attestationAlgorithm":"p384"}` selects a
+synthetic P-384 issuer. F9 metadata and the certificate signature use the
+selected issuer. Both EC issuers use ECDSA with SHA-256. The ML-DSA-87 issuer
+uses pure ML-DSA over the certificate's TBSCertificate bytes. A read-only
+YubiKey 6 preview comparison observed ML-DSA-87 in F9. This configuration
+option exercises that issuer algorithm on the existing simulator profiles.
+
+The choice is stored in the card's immutable snapshot identity. Existing
+v3 snapshots with no choice use RSA-2048. The compiled issuer and its choice
+are preserved across reopening, reinsertion, and `RestoreInitial`. PIV
+factory reset integration and its persistence check are tracked in [#94](https://github.com/PeculiarVentures/piv-go/issues/94).
+Hardware attestation trust remains outside the simulator's scope.
+
 ### Hardware-qualified YubiKey crypto
 
 The 16 December 2026 comparison used NEO 3.4.9, YubiKey 4.2.8, and
@@ -535,8 +573,8 @@ Check `Device.Problems()` for unmodeled commands and unused faults.
 Events include the four wire header bytes when available and a typed reason
 for `ErrUnmodeled` exchanges, without command data or underlying error text.
 
-Hardware attestation, Secure Messaging, and virtual system PC/SC readers
-are outside this release's scope.
+Secure Messaging and virtual system PC/SC readers are outside this release's
+scope.
 
 ## Add a model or vendor driver
 

@@ -26,11 +26,14 @@ import (
 // a random serial. Unspecified slots and objects use the model's defaults.
 // Supply credentials separately to Create.
 type Spec struct {
-	Model   string
-	Serial  uint32
-	Slots   map[piv.Slot]Slot
-	Objects map[uint][]byte
-	Retries Retries
+	Model  string
+	Serial uint32
+	// AttestationAlgorithm selects a synthetic attestation issuer. Zero uses
+	// the model default. Supported choices depend on the model.
+	AttestationAlgorithm byte
+	Slots                map[piv.Slot]Slot
+	Objects              map[uint][]byte
+	Retries              Retries
 }
 
 // Slot seeds a private key, a certificate, or a generated key and its
