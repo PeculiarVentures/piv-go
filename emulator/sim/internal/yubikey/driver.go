@@ -18,6 +18,9 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 	p := model{Profile: common, parameters: d.parameters}
 	route := driver.PIVRoute(common, session, cmd)
 	if route.Run != nil {
+		if (route.Class == driver.CommandVerify || route.Class == driver.CommandResetRetry) && resetBlockingCommand(cmd) {
+			route.Run = blockResetCredential
+		}
 		if len(p.AttestationAlgorithms) != 0 && route.Class == driver.CommandGetData {
 			selector, _, ok := driver.ParseSelector(cmd.Data, 0x5c)
 			address := driver.AppletAddress(common, profile.PIV, profile.PIVData, selector)

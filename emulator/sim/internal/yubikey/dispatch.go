@@ -30,6 +30,8 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 	legacyCrypto := p.usesLegacyCrypto()
 	if native && applet == profile.PIV {
 		switch {
+		case cmd.INS == 0xfb:
+			return d.resetPIV(p, x)
 		case cmd.INS == 0xf9:
 			if len(p.AttestationAlgorithms) == 0 {
 				return driver.Status(iso7816.SwInsNotSupported), nil

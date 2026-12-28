@@ -420,9 +420,48 @@ option exercises that issuer algorithm on the existing simulator profiles.
 
 The choice is stored in the card's immutable snapshot identity. Existing
 v3 snapshots with no choice use RSA-2048. The compiled issuer and its choice
-are preserved across reopening, reinsertion, and `RestoreInitial`. PIV
-factory reset integration and its persistence check are tracked in [#94](https://github.com/PeculiarVentures/piv-go/issues/94).
+are preserved across reopening, reinsertion, `RestoreInitial`, and PIV
+factory reset. After PIV reset, a newly generated key can be attested against
+the original `5FFF01` certificate with the same F9 algorithm and signing key.
 Hardware attestation trust remains outside the simulator's scope.
+
+### YubiKey PIV factory reset
+
+All five YubiKey models support the SDK's managed `yubikey.Adapter.ResetToken`
+flow after selecting PIV. The adapter exhausts the PIN with eight `FF` bytes
+in VERIFY and the PUK with sixteen `FF` bytes in RESET RETRY COUNTER, then sends
+`00 FB 00 00`. These deliberate invalid presentations consume retries. Ordinary
+PIN and PUK changes retain their existing value validation.
+
+RESET returns `6985` until both credentials are blocked. Success returns `9000`,
+clears all mutable user keys, certificates and data objects, and restores PIN
+`123456`, PUK `12345678`, and three attempts for each. The factory management
+key uses 3DES on NEO, 4.2.8 and 5.4.3, and AES-192 on 5.7.3 and 5.7.4.
+The selected PIV applet remains usable with PIN and management authorization
+cleared. The serial, reader identity and synthetic attestation CA are preserved.
+[Yubico RESET command](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/reset-piv.html) · [Factory credential defaults](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html) · [Attestation persistence](https://docs.yubico.com/yesdk/users-manual/application-piv/attestation.html)
+
+The reset preflight reads OCC metadata at `F7/96`. The NEO and 4.2.8 profiles
+return `6D00`, and the three YubiKey 5 profiles return `6A88`, matching their
+modeled absence of an OCC reference.
+
+Factory reset restores the model's retry defaults even when `Spec.Retries`
+configured different initial limits. A reset card can be reopened and used
+normally. `RestoreInitial` and `piv sim restore` recover the saved initial
+credentials, limits and seeded contents.
+
+The 28 December 2026 USB comparison covered NEO 3.4.9, YubiKey 4.2.8 and
+YubiKey 5C NFC 5.4.3. Both all-padding presentations returned `63C2`, `63C1`,
+`6983`, then `6983` again after exhaustion. RESET returned `6985` with neither
+credential blocked and with only PIN or only PUK blocked. It returned `9000`
+with both blocked. An immediate empty VERIFY returned `63C3` without selecting
+PIV again. The cards ignored `P1=01`, `P2=01`, and short `Le=00` or `Le=01`.
+NEO and 4.2.8 also ignored a one-byte reset payload. The 5.4.3 card rejected
+that payload with `6A80` regardless of PIN and PUK state.
+On 5.4.3, `5FFF01` and F9 metadata were identical after reset, and a newly
+generated P-256 key attested against the original CA certificate. Reset
+behavior on 5.7.3 and 5.7.4 is derived from this comparison and Yubico's
+documentation, pending measurements on those exact versions.
 
 ### Hardware-qualified YubiKey crypto
 
@@ -541,7 +580,7 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 | PUT DATA (`DB`) | Authorized writes and clears for modeled public cells, including chained commands. Fusion also supports P-256 parameter setup, component-wise key import, independent `7F48` private and `7F49` public clears and an AES-128 management key update at `FF840B` | | |
 | GET RESPONSE (`C0`) | Follows pending responses on channel 0 | Follows pending responses on channel 0 | Follows pending responses on channel 0 |
 
-Use the saved initial state to reset virtual YubiKeys. [Work with a virtual card](CLI.md#work-with-a-virtual-card)
+The YubiKey models also support [PIV factory reset](#yubikey-piv-factory-reset).
 
 Fusion accepts an authorized empty CCC clear at `5FC107` with `9000`.
 Reading the empty CCC returns `6A80` on Fusion.
