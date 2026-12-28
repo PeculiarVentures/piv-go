@@ -39,6 +39,7 @@ type parameters struct {
 	occMetadataSW              uint16
 	usbMask                    byte
 	pagedConfigMask            uint16
+	repeatConfigPage           bool
 	otpSerial                  bool
 	putDataChaining            bool
 	algorithms                 []byte
@@ -144,6 +145,7 @@ func yubiKey4Profile() model {
 	p.MaxContinuationResponse = 255
 	p.SaturateResponseHint = true
 	p.usbMask = 0x3f
+	p.repeatConfigPage = true
 	p.PIN = profile.RetryLimits{
 		Min: 1, Max: 15, Default: 3, BlockedSW: 0x6983,
 		Source: profile.Hardware(legacyYubiKeyQualification), BlockOnLastFailure: true,
@@ -157,6 +159,7 @@ func yubiKey4Profile() model {
 	p.rsa2048FirstResponseChunks = []int{255, 5, 16, 160, 105, 95}
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: deviceInfoDoc, Behavior: "4.2.8 Management SELECT response length and firmware suffix, READ CONFIG fields and USB capability masks"},
+		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Identical READ CONFIG pages 0 and 1 with or without short Le=00 on 4.2.8"},
 		profile.Evidence{Kind: "synthetic", Ref: deviceInfoDoc, Behavior: "Management SELECT text before the firmware suffix"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-384 agreement and observed RSA-2048 response fragment sizes"},
 		profile.Evidence{Kind: "synthetic", Ref: yubiKeyCryptoQualification, Behavior: "Reproducible cycling through observed RSA-2048 first-fragment sizes"},
@@ -270,9 +273,11 @@ func yubiKey543Profile() model {
 	p := yubiKey5CCryptoProfile(yubiKey543ID, profile.Version{5, 4, 3})
 	p.Source = profile.Hardware(yubiKeyCryptoQualification)
 	p.qualifiedCrypto = true
+	p.repeatConfigPage = true
 	p.rsa2048FirstResponseChunks = []int{255, 3, 49, 241, 45, 164}
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "PIV, OTP and Management read-only identity, serial and credential metadata"},
+		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Identical READ CONFIG pages 0 and 1 with or without short Le=00 on 5.4.3"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 import, P-256 and P-384 key agreement, and observed RSA-2048 response fragment sizes"},
 		profile.Evidence{Kind: "synthetic", Ref: yubiKeyCryptoQualification, Behavior: "Reproducible cycling through observed RSA-2048 first-fragment sizes"},
 	)
@@ -337,7 +342,7 @@ func validateDefinition(p model) error {
 		firmware := profile.Version{5, 7, 4}
 		_, hasManagement := p.Applet(managementApplet)
 		if !native || !hasManagement || p.Firmware == nil || *p.Firmware != firmware || p.PIVVersion == nil || *p.PIVVersion != firmware ||
-			p.pagedConfigMask != yubiKey574CapabilityMask || p.usbMask != 0 || p.qualifiedCrypto {
+			p.pagedConfigMask != yubiKey574CapabilityMask || p.usbMask != 0 || p.qualifiedCrypto || p.repeatConfigPage {
 			return errors.New("model has unsupported paged YubiKey device information")
 		}
 	}
