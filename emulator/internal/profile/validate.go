@@ -19,9 +19,9 @@ func ValidModelID(id string) bool { return modelID.MatchString(id) }
 
 // NewState allocates the common card cells before the driver initializes its state.
 func NewState(p Profile) State {
-	state := State{Cells: make(map[string]Cell, len(p.Cells)), Slots: make(map[byte]Slot)}
-	for id := range p.Cells {
-		state.Cells[id] = Cell{}
+	state := State{Cells: make(map[string]Cell), Slots: make(map[byte]Slot)}
+	for id, rule := range p.Cells {
+		state.SetCell(id, rule, Cell{})
 	}
 	return state
 }
@@ -90,22 +90,30 @@ func (l RetryLimits) ValidReference(value []byte) bool {
 }
 
 func validateCells(p Profile, s State) error {
-	if len(s.Cells) != len(p.Cells) {
-		return errors.New("state cells do not match model")
-	}
+	known := 0
 	total := 0
 	for id, rule := range p.Cells {
 		cell, ok := s.Cells[id]
 		if !ok {
+			if rule.Sparse {
+				continue
+			}
 			return errors.New("state.Cells is missing a defined cell")
+		}
+		if rule.Sparse && !cell.Present {
+			return fmt.Errorf("state.Cells[%s]: absent sparse cell must be omitted", id)
 		}
 		if err := ValidateCell(rule, cell); err != nil {
 			return fmt.Errorf("state.Cells[%s]: %w", id, err)
 		}
+		known++
 		total += len(cell.Data)
 		if total > MaxSnapshotBytes/2 {
 			return errors.New("state.Cells exceeds snapshot size limit")
 		}
+	}
+	if known != len(s.Cells) {
+		return errors.New("state cells do not match model")
 	}
 	return nil
 }

@@ -88,6 +88,8 @@ type CellRule struct {
 	Format  string
 	WrapDER bool
 	MaxSize int
+	// Sparse cells are omitted from saved state when absent.
+	Sparse bool
 }
 
 type AbsenceRule struct {
@@ -215,6 +217,15 @@ type State struct {
 	// A driver that uses Vendor validates its own payload before publication
 	// and on reopen. The built-in v3 models keep it empty.
 	Vendor json.RawMessage `json:",omitempty"`
+}
+
+// SetCell records a cell in the state's writable map, omitting absent sparse cells.
+func (s *State) SetCell(id string, rule CellRule, cell Cell) {
+	if rule.Sparse && !cell.Present {
+		delete(s.Cells, id)
+		return
+	}
+	s.Cells[id] = cell
 }
 
 func (s State) Clone() State {

@@ -23,6 +23,34 @@ func (d Driver) NewState(common profile.Profile, s *profile.State) {
 	}
 }
 
+// UpgradeSnapshot fills absent standalone cells in snapshots that predate
+// legacy YubiKey standalone storage. Both states must have the old layout.
+func (d Driver) UpgradeSnapshot(common profile.Profile, initial, current *profile.State) {
+	p := model{Profile: common, parameters: d.parameters}
+	if !p.usesLegacyCrypto() {
+		return
+	}
+	slots := userSlots(p)
+	// The v0.11.0 layout held CHUID and one certificate cell per user slot.
+	oldCellCount := 1 + len(slots)
+	if len(initial.Cells) != oldCellCount || len(current.Cells) != oldCellCount {
+		return
+	}
+	for _, slot := range slots {
+		id := publicKeyCellID(slot)
+		_, initialHasCell := initial.Cells[id]
+		_, currentHasCell := current.Cells[id]
+		if initialHasCell || currentHasCell {
+			return
+		}
+	}
+	for _, slot := range slots {
+		id := publicKeyCellID(slot)
+		initial.Cells[id] = profile.Cell{}
+		current.Cells[id] = profile.Cell{}
+	}
+}
+
 func (d Driver) Provision(common profile.Profile, s *profile.State, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
 	p := model{Profile: common, parameters: d.parameters}
 	if _, ok := s.Slots[byte(slot)]; !ok || !slices.Contains(p.algorithms, algorithm) {

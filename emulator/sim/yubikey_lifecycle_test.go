@@ -79,24 +79,17 @@ func TestQualifiedYubiKeyKeyCertificateLifecycle(t *testing.T) {
 			}
 			assertLifecycleOrigin(t, client, slot, tc.legacy, 2)
 
-			// Use the authenticated PIV command from the hardware trace.
-			// The adapter guards against losing independently stored key evidence.
-			if tc.legacy {
-				if err := adapter.PutCertificate(rt.Session, slot, der); !errors.Is(err, adapters.ErrCertificateKeyStorageUnavailable) {
-					t.Fatalf("legacy certificate storage guard: %v", err)
-				}
+			if err := adapter.PutCertificate(rt.Session, slot, der); err != nil {
+				t.Fatalf("managed certificate write: %v", err)
+			}
+			gotDER, err := adapter.ReadCertificate(rt.Session, slot)
+			if err != nil || !bytes.Equal(gotDER, der) {
+				t.Fatalf("read certificate after managed write: %v", err)
 			}
 			if err := rt.Session.AuthenticateManagementKey(adapter); err != nil {
 				t.Fatal(err)
 			}
 			assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0xf6, P1: 0xff, P2: byte(slot), Le: -1}, 0x6d00)
-			if err := client.PutCertificate(slot, der); err != nil {
-				t.Fatal(err)
-			}
-			gotDER, err := adapter.ReadCertificate(rt.Session, slot)
-			if err != nil || !bytes.Equal(gotDER, der) {
-				t.Fatalf("read certificate after PUT DATA: %v", err)
-			}
 			var chained, persistedImport bool
 			for _, event := range device.Events() {
 				chained = chained || event.Class == sim.CommandPutData && event.SW == 0x9000
@@ -164,15 +157,27 @@ func TestQualifiedLegacyYubiKeyGenerationReach(t *testing.T) {
 			client, rt, _ := selectTestCard(t, device)
 			adapter := rt.Adapter.(*yubikey.Adapter)
 			adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
-			slots := []piv.Slot{piv.SlotAuthentication, piv.SlotSignature, piv.SlotKeyManagement, piv.SlotCardAuth}
-			if !tc.neo {
-				for slot := piv.Slot(0x82); piv.IsRetiredSlot(slot); slot++ {
-					slots = append(slots, slot)
-				}
-			}
+			slots := legacySlots(tc.neo)
 			for _, slot := range slots {
-				if _, err := adapter.GenerateKey(rt.Session, slot, piv.AlgECCP256, 0, 0); err != nil {
+				generated, err := adapter.GenerateKey(rt.Session, slot, piv.AlgECCP256, 0, 0)
+				if err != nil {
 					t.Fatalf("generate P-256 in %s: %v", slot, err)
+				}
+				der := issueSimulatorCertificate(t, generated)
+				if err := adapter.PutCertificate(rt.Session, slot, der); err != nil {
+					t.Fatalf("put certificate in %s: %v", slot, err)
+				}
+				gotDER, err := adapter.ReadCertificate(rt.Session, slot)
+				if err != nil || !bytes.Equal(gotDER, der) {
+					t.Fatalf("read certificate in %s: %v", slot, err)
+				}
+				cert, err := x509.ParseCertificate(gotDER)
+				if err != nil || !piv.PublicKeysEqual(cert.PublicKey, generated) {
+					t.Fatalf("certificate public key in %s: %v", slot, err)
+				}
+				got, err := adapter.ReadPublicKey(rt.Session, slot)
+				if err != nil || !piv.PublicKeysEqual(got, generated) {
+					t.Fatalf("read generated public key in %s: %v", slot, err)
 				}
 			}
 			if tc.neo {

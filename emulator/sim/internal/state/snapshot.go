@@ -32,6 +32,11 @@ type Snapshot struct {
 	Current  profile.State `json:"current"`
 }
 
+// A driver can fill newly introduced state in an older snapshot of its model.
+type snapshotUpgrader interface {
+	UpgradeSnapshot(profile.Profile, *profile.State, *profile.State)
+}
+
 func (s Snapshot) Encode() ([]byte, error) {
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -83,6 +88,9 @@ func Decode(data []byte, lookup func(string) (profile.Profile, driver.Driver, bo
 	p, impl, ok := lookup(s.Model)
 	if !ok {
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot model ID is unknown to this build", store.ErrUnsupportedVersion, false)
+	}
+	if upgrader, ok := impl.(snapshotUpgrader); ok {
+		upgrader.UpgradeSnapshot(p, &s.Initial, &s.Current)
 	}
 	if err := driver.Validate(p, impl, s.Initial); err != nil {
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot initial state is incompatible with its model", store.ErrCorrupt, false)

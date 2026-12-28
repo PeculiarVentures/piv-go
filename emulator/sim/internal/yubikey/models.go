@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
@@ -77,27 +76,32 @@ func Models() []driver.Model {
 	return models
 }
 
-func commonYubiKeyProfile(publicObjects profile.Source, writable bool) model {
+func commonYubiKeyProfile(publicObjects profile.Source, writableCHUID bool) model {
 	p := model{Profile: profile.Common()}
 	p.AdapterKey = "yubikey"
 	p.Le = "chunk61"
 	p.metadataSW = 0x6d00
 	p.Applets[0].FCI = iso7816.EncodeTLV(0x61, iso7816.EncodeTLV(0x4f, profile.PIVAID()))
-	p.AddPIVCell("chuid", "5FC102", profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10}, 0x6a82, writable, profile.Synthetic(profile.SpecRef))
+	p.AddPIVCell("chuid", "5FC102", profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10}, 0x6a82, writableCHUID, profile.Synthetic(profile.SpecRef))
 	for _, slot := range profile.PrimarySlots() {
 		cert, _ := piv.ObjectIDForSlot(piv.Slot(slot))
-		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), writable, publicObjects)
+		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), publicObjects)
 	}
 	return p
 }
 
-func addSlot(p *profile.Profile, slot byte, cert string, writable bool, source profile.Source) {
-	addCertificate(p, slot, cert, writable, source)
-	p.AddPIVCell(fmt.Sprintf("slot%02x-key", slot), fmt.Sprintf("5FFF%02X", slot), profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10}, 0x6a82, writable, source)
+func addSlot(p *profile.Profile, slot byte, cert string, source profile.Source) {
+	addCertificate(p, slot, cert, false, source)
+	p.AddPIVCell(publicKeyCellID(slot), fmt.Sprintf("5FFF%02X", slot), profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10}, iso7816.SwFileNotFound, true, source)
 }
 
-func addCertificate(p *profile.Profile, slot byte, cert string, writable bool, source profile.Source) {
-	p.AddPIVCell(fmt.Sprintf("slot%02x-cert", slot), cert, profile.CellRule{Format: profile.PIV53, WrapDER: true, MaxSize: 16 << 10}, 0x6a82, writable, source)
+func addCertificate(p *profile.Profile, slot byte, cert string, sparse bool, source profile.Source) {
+	rule := profile.CellRule{Format: profile.PIV53, WrapDER: true, MaxSize: 16 << 10, Sparse: sparse}
+	p.AddPIVCell(fmt.Sprintf("slot%02x-cert", slot), cert, rule, iso7816.SwFileNotFound, true, source)
+}
+
+func publicKeyCellID(slot byte) string {
+	return fmt.Sprintf("slot%02x-key", slot)
 }
 
 func neoProfile() model {
@@ -117,7 +121,15 @@ func neoProfile() model {
 	p.PreservePINOnSelect = true
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "PIN Once authorization survives repeated PIV SELECT and a PIV to OTP round trip"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Empty retired-slot certificate reads return 6A82"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Authenticated writes, readbacks, and clears at 5FFF82, 5FFF95, 5FC10D, and 5FC120"},
+		profile.Evidence{Kind: "derived", Ref: yubiKeyCryptoQualification, Behavior: "Retired-slot certificate storage across 5FC10D–5FC120"},
 	)
+	source := profile.Source{Kind: "derived", Ref: yubiKeyCryptoQualification}
+	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
+		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
+		addCertificate(&p.Profile, slot, fmt.Sprintf("%X", cert), true, source)
+	}
 	return legacyYubiKeyCrypto(p, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256})
 }
 
@@ -149,12 +161,11 @@ func yubiKey4Profile() model {
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-384 agreement and observed RSA-2048 response fragment sizes"},
 		profile.Evidence{Kind: "synthetic", Ref: yubiKeyCryptoQualification, Behavior: "Reproducible cycling through observed RSA-2048 first-fragment sizes"},
 	)
-	p = legacyYubiKeyCrypto(p, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384})
 	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
 		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
-		addCertificate(&p.Profile, slot, fmt.Sprintf("%X", cert), true, p.Source)
+		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), profile.Hardware(yubiKeyCryptoQualification))
 	}
-	return p
+	return legacyYubiKeyCrypto(p, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384})
 }
 
 func legacyYubiKeyCrypto(p model, algorithms []byte) model {
@@ -162,6 +173,8 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: legacyYubiKeyQualification, Behavior: "PIV and OTP selection and serial fallback, passive PIN, failed credential attempts, and certificate response framing"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 signing, key agreement, import and certificate lifecycle on the qualified legacy card"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Missing 5FFFxx objects, management-protected standalone public-key storage, and authenticated write, readback, and clear at 5FFF02"},
+		profile.Evidence{Kind: "derived", Ref: yubiKeyCryptoQualification, Behavior: "Management-protected object storage across 5FFF00–5FFFFF"},
 		profile.Evidence{Kind: "synthetic", Ref: legacyYubiKeyQualification, Behavior: "Opaque trailing bytes in the measured OTP response shape"},
 	)
 	p.PINStatusAlwaysCounter = true
@@ -177,25 +190,15 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.algorithms = slices.Clone(algorithms)
 	p.ManagementAlgorithm = piv.Alg3DES
 	p.putDataChaining = true
-	p.Bindings = slices.DeleteFunc(p.Bindings, func(b profile.Binding) bool {
-		if !strings.HasPrefix(b.Address.Selector, "5FFF") {
-			return false
+	// Preserve existing per-slot bindings so their saved cell IDs stay stable.
+	rule := profile.CellRule{Format: profile.PIV53, MaxSize: 16 << 10, Sparse: true}
+	source := profile.Source{Kind: "derived", Ref: yubiKeyCryptoQualification}
+	for selector := range 256 {
+		if _, exists := p.Cells[publicKeyCellID(byte(selector))]; exists {
+			continue
 		}
-		delete(p.Cells, b.Cell)
-		return true
-	})
-	for i := range p.Bindings {
-		b := &p.Bindings[i]
-		if p.Cells[b.Cell].WrapDER {
-			b.WriteMGM, b.ClearEmpty, b.Source = true, true, p.Source
-		}
+		p.AddPIVCell(fmt.Sprintf("piv-5fff%02x", selector), fmt.Sprintf("5FFF%02X", selector), rule, iso7816.SwFileNotFound, true, source)
 	}
-	// Legacy public-key storage uses the certificate object when the SDK's
-	// standalone tag is unavailable.
-	p.Absence = append(p.Absence, profile.AbsenceRule{
-		AID: profile.PIVAIDHex, Namespace: profile.PIVData, Prefix: "5FFF", SelectorLen: 3, SW: 0x6a80,
-		Source: profile.Source{Kind: "derived", Ref: yubiKeyCryptoQualification},
-	})
 	return p
 }
 
@@ -247,7 +250,7 @@ func yubiKey5CProfile(id string, firmware profile.Version) model {
 	})
 	for slot := byte(0x82); piv.IsRetiredSlot(piv.Slot(slot)); slot++ {
 		cert := piv.ObjectCertRetiredKeyMgmtBase + uint(slot-0x82)
-		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), true, source)
+		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), source)
 	}
 	return p
 }

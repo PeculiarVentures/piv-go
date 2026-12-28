@@ -40,10 +40,6 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 		case !legacyCrypto && cmd.INS == 0xff && cmd.P1 == 0xff:
 			return setManagementKey(state, session, x.Challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
-			if selector, _, ok := driver.ParseSelector(cmd.Data, 0x5c); legacyCrypto && ok &&
-				len(selector) == 3 && selector[0] == 0x5f && selector[1] == 0xff {
-				return driver.Status(driver.SWWrongData), nil
-			}
 			return driver.WritePublicData(p.Profile, state, session, cmd)
 		case cmd.INS == 0x47:
 			return generateKey(p, state, session, cmd)
