@@ -272,6 +272,14 @@ capability masks. The 5.4.3 sample reported additional fields and USB masks
 of `033F`. The adapter uses READ CONFIG for the FIPS identity preflight on
 relevant 5.7.3 and 5.7.4 operations.
 
+Management READ CONFIG accepts both `00 1D <page> 00` and
+`00 1D <page> 00 00`. On the measured 4.2.8 and 5.4.3 cards, both forms
+return identical data and requesting page 1 repeats page 0. The models
+preserve that behavior with their existing payloads. The 5.7.4 model
+retains its two distinct pages with both forms. The 5.7.3 model supports
+page 0 with both forms. Its page-selection behavior awaits physical
+qualification.
+
 The YubiKey 5 models require 6–8 bytes for stored PINs
 and PUKs. PINs on all three versions and PUKs on 5.7.3 and 5.7.4 use ASCII
 bytes. The 5.4.3 PUK can also use bytes `80`–`FE`, with `FF` reserved for

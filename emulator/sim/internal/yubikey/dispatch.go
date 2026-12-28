@@ -62,11 +62,11 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 	if native && applet == otpApplet && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
 		return driver.Reply{Data: []byte{p.Firmware[0], p.Firmware[1], p.Firmware[2], 0, 0, 0}, SW: driver.SWOK}, nil
 	}
-	if applet == managementApplet && cmd.INS == 0x1d && cmd.P2 == 0x00 && !cmd.HasLe {
+	if applet == managementApplet && cmd.INS == 0x1d && cmd.P2 == 0x00 && (!cmd.HasLe || !cmd.Extended && cmd.Le == 256) {
 		if p.pagedConfigMask != 0 && cmd.P1 <= 1 {
 			return readPagedConfig(p, serial, cmd.P1), nil
 		}
-		if cmd.P1 == 0x00 {
+		if cmd.P1 == 0x00 || p.repeatConfigPage && cmd.P1 == 0x01 {
 			var version *profile.Version
 			if native && !legacyCrypto {
 				version = p.Firmware
