@@ -1,7 +1,6 @@
-package sim
+package yubikey
 
 import (
-	"crypto"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,18 +8,19 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func yubiKeySlotMetadata(slot profile.Slot, reference piv.Slot) (modelResponse, error) {
-	resp := modelResponse{SW: iso7816.SwReferencedDataNotFound, Selector: reference.String()}
+func slotMetadata(slot profile.Slot, reference piv.Slot) (driver.Reply, error) {
+	resp := driver.Reply{SW: iso7816.SwReferencedDataNotFound, Selector: reference.String()}
 	if slot.PrivateKey != "present" {
 		return resp, nil
 	}
 	template, rest, err := iso7816.ParseTLV(slot.PublicKey)
 	if err != nil || len(rest) != 0 || template.Tag != 0x7f49 {
-		return modelResponse{}, fmt.Errorf("invalid stored YubiKey public key template")
+		return driver.Reply{}, fmt.Errorf("invalid stored YubiKey public key template")
 	}
 	origin := byte(1) // Generated on the card.
 	if slot.Imported {
@@ -28,68 +28,68 @@ func yubiKeySlotMetadata(slot profile.Slot, reference piv.Slot) (modelResponse, 
 	}
 	resp.Data = []byte{0x01, 1, slot.Algorithm, 0x02, 2, slot.PINPolicy, slot.TouchPolicy, 0x03, 1, origin}
 	resp.Data = append(resp.Data, iso7816.EncodeTLV(0x04, template.Value)...)
-	resp.SW = swOK
+	resp.SW = driver.SWOK
 	return resp, nil
 }
 
-func yubiKeyGenerateKey(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
+func generateKey(p model, state *profile.State, session *driver.Session, cmd apdu.Command) (driver.Reply, error) {
 	reference := piv.Slot(cmd.P2)
-	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
+	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
 	if _, ok := state.Slots[cmd.P2]; cmd.P1 != 0 || !ok {
 		return resp, nil
 	}
-	if !session.mgm {
-		resp.SW = swSecurityStatus
+	if !session.MGM {
+		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
-	algorithm, pinPolicy, touchPolicy, ok := yubiKeyGenerationParameters(reference, cmd.Data)
-	if !ok || !slices.Contains(p.YubiKeyAlgorithms, algorithm) {
-		resp.SW = swWrongData
+	algorithm, pinPolicy, touchPolicy, ok := generationParameters(reference, cmd.Data)
+	if !ok || !slices.Contains(p.algorithms, algorithm) {
+		resp.SW = driver.SWWrongData
 		return resp, nil
 	}
-	key, err := cardcrypto.Generate(profile.YubiKeyCryptoAlgorithm(algorithm))
+	key, err := cardcrypto.Generate(cryptoAlgorithm(algorithm))
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
 	slot := profile.Slot{Algorithm: algorithm, PINPolicy: pinPolicy, TouchPolicy: touchPolicy}
-	template, err := yubiKeyInstallKey(p, state, reference, slot, key)
+	template, err := installKey(p, state, reference, slot, key)
 	if err != nil {
-		return modelResponse{}, err
+		return driver.Reply{}, err
 	}
 	resp.Data = template
-	resp.SW = swOK
+	resp.SW = driver.SWOK
 	return resp, nil
 }
 
-func yubiKeyImportKey(p profile.Profile, state *profile.State, session *cardSession, cmd apdu.Command) (modelResponse, error) {
+func importKey(p model, state *profile.State, session *driver.Session, cmd apdu.Command) (driver.Reply, error) {
 	reference := piv.Slot(cmd.P2)
-	resp := modelResponse{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
-	if _, ok := state.Slots[cmd.P2]; !p.ImportsYubiKeyAlgorithm(cmd.P1) || !ok {
+	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
+	if _, ok := state.Slots[cmd.P2]; !p.importsAlgorithm(cmd.P1) || !ok {
 		return resp, nil
 	}
-	if !session.mgm {
-		resp.SW = swSecurityStatus
+	if !session.MGM {
+		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
 	if cmd.HasLe {
-		resp.SW = swWrongLength
+		resp.SW = driver.SWWrongLength
 		return resp, nil
 	}
-	resp.SW = swWrongData
-	key, fields, ok := yubiKeyImportData(cmd.P1, cmd.Data)
+	resp.SW = driver.SWWrongData
+	key, fields, ok := importData(cmd.P1, cmd.Data)
 	if !ok {
 		return resp, nil
 	}
-	pin, touch := yubiKeyPolicies(reference, fields)
+	pin, touch := keyPolicies(reference, fields)
 	slot := profile.Slot{Algorithm: cmd.P1, PINPolicy: pin, TouchPolicy: touch, Imported: true}
-	if _, err := yubiKeyInstallKey(p, state, reference, slot, key); err != nil {
-		return modelResponse{}, err
+	if _, err := installKey(p, state, reference, slot, key); err != nil {
+		return driver.Reply{}, err
 	}
-	resp.SW = swOK
+	resp.SW = driver.SWOK
 	return resp, nil
 }
 
-func yubiKeyImportData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]byte, bool) {
+func importData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]byte, bool) {
 	var tag byte
 	count, tlvSize := 1, 34 // One-byte tag, one-byte length and 32 bytes of key material.
 	switch algorithm {
@@ -117,7 +117,7 @@ func yubiKeyImportData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]by
 		}
 		parts[i], data = part, data[tlvSize:]
 	}
-	fields, ok := yubiKeyKeyAttributes(data)
+	fields, ok := keyAttributes(data)
 	if _, algorithmTag := fields[0x80]; !ok || algorithmTag {
 		return cardcrypto.Key{}, nil, false
 	}
@@ -131,19 +131,19 @@ func yubiKeyImportData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]by
 	case piv.AlgX25519:
 		key, err = cardcrypto.ImportX25519(parts[0])
 	default:
-		key, err = cardcrypto.ImportRSACRT(profile.YubiKeyCryptoAlgorithm(algorithm), parts)
+		key, err = cardcrypto.ImportRSACRT(cryptoAlgorithm(algorithm), parts)
 	}
 	return key, fields, err == nil
 }
 
-func yubiKeyInstallKey(p profile.Profile, state *profile.State, reference piv.Slot, slot profile.Slot, key cardcrypto.Key) ([]byte, error) {
-	template, err := keyPublicTemplate(slot.Algorithm, key.Public())
+func installKey(p model, state *profile.State, reference piv.Slot, slot profile.Slot, key cardcrypto.Key) ([]byte, error) {
+	template, err := driver.KeyPublicTemplate(slot.Algorithm, key.Public())
 	if err != nil {
 		return nil, err
 	}
 	slot.PrivateKey = "present"
 	slot.PublicKey = template
-	if p.RetainsPrivateKey(slot.Algorithm) {
+	if p.retainsPrivateKey(slot.Algorithm) {
 		slot.PrivateKeyPKCS8, err = key.MarshalPKCS8()
 		if err != nil {
 			return nil, err
@@ -154,12 +154,43 @@ func yubiKeyInstallKey(p profile.Profile, state *profile.State, reference piv.Sl
 	return template, nil
 }
 
-func yubiKeyGenerationParameters(reference piv.Slot, data []byte) (algorithm, pin, touch byte, ok bool) {
+func restorePrivateKey(slot profile.Slot) (cardcrypto.Key, error) {
+	algorithm := cryptoAlgorithm(slot.Algorithm)
+	if slot.Imported {
+		return cardcrypto.ParseImportedPKCS8(algorithm, slot.PrivateKeyPKCS8)
+	}
+	return cardcrypto.ParsePKCS8(algorithm, slot.PrivateKeyPKCS8)
+}
+
+func cryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
+	switch algorithm {
+	case piv.AlgRSA1024:
+		return cardcrypto.RSA1024
+	case piv.AlgRSA2048:
+		return cardcrypto.RSA2048
+	case piv.AlgRSA3072:
+		return cardcrypto.RSA3072
+	case piv.AlgRSA4096:
+		return cardcrypto.RSA4096
+	case piv.AlgECCP256:
+		return cardcrypto.ECDSAP256
+	case piv.AlgECCP384:
+		return cardcrypto.ECDSAP384
+	case piv.AlgEd25519:
+		return cardcrypto.Ed25519
+	case piv.AlgX25519:
+		return cardcrypto.X25519
+	default:
+		return ""
+	}
+}
+
+func generationParameters(reference piv.Slot, data []byte) (algorithm, pin, touch byte, ok bool) {
 	inner, ok := profile.FixedTLV(data, 0xac)
 	if !ok || len(inner) > 9 {
 		return 0, 0, 0, false
 	}
-	fields, ok := yubiKeyKeyAttributes(inner)
+	fields, ok := keyAttributes(inner)
 	if !ok {
 		return 0, 0, 0, false
 	}
@@ -167,11 +198,11 @@ func yubiKeyGenerationParameters(reference piv.Slot, data []byte) (algorithm, pi
 	if !ok {
 		return 0, 0, 0, false
 	}
-	pin, touch = yubiKeyPolicies(reference, fields)
+	pin, touch = keyPolicies(reference, fields)
 	return algorithm, pin, touch, true
 }
 
-func yubiKeyKeyAttributes(data []byte) (map[uint]byte, bool) {
+func keyAttributes(data []byte) (map[uint]byte, bool) {
 	fields, err := iso7816.ParseAllTLV(data)
 	if err != nil || len(data) != 3*len(fields) {
 		return nil, false
@@ -198,10 +229,10 @@ func yubiKeyKeyAttributes(data []byte) (map[uint]byte, bool) {
 	return values, true
 }
 
-func yubiKeyPolicies(reference piv.Slot, values map[uint]byte) (pin, touch byte) {
+func keyPolicies(reference piv.Slot, values map[uint]byte) (pin, touch byte) {
 	pin, touch = values[piv.TagPinPolicy], values[piv.TagTouchPolicy]
 	if pin == piv.PinPolicyDefault {
-		pin = profile.YubiKeyDefaultPINPolicy(reference)
+		pin = defaultPINPolicy(reference)
 	}
 	if touch == piv.TouchPolicyDefault {
 		touch = piv.TouchPolicyNever
@@ -209,43 +240,33 @@ func yubiKeyPolicies(reference piv.Slot, values map[uint]byte) (pin, touch byte)
 	return pin, touch
 }
 
-func yubiKeyDeleteKey(state *profile.State, session *cardSession, cmd apdu.Command) modelResponse {
-	resp := modelResponse{Selector: piv.Slot(cmd.P2).String()}
+func defaultPINPolicy(reference piv.Slot) byte {
+	switch reference {
+	case piv.SlotSignature:
+		return piv.PinPolicyAlways
+	case piv.SlotCardAuth:
+		return piv.PinPolicyNever
+	default:
+		return piv.PinPolicyOnce
+	}
+}
+
+func deleteKey(state *profile.State, session *driver.Session, cmd apdu.Command) driver.Reply {
+	resp := driver.Reply{Selector: piv.Slot(cmd.P2).String()}
 	slot, ok := state.Slots[cmd.P2]
 	switch {
 	case !ok:
 		resp.SW = iso7816.SwIncorrectP1P2
-	case !session.mgm:
-		resp.SW = swSecurityStatus
+	case !session.MGM:
+		resp.SW = driver.SWSecurityStatus
 	case len(cmd.Data) != 0 || cmd.HasLe:
-		resp.SW = swWrongLength
+		resp.SW = driver.SWWrongLength
 	case slot.PrivateKey != "present":
 		resp.SW = iso7816.SwReferencedDataNotFound
 	default:
 		state.Slots = maps.Clone(state.Slots)
 		state.Slots[cmd.P2] = profile.Slot{PrivateKey: profile.Absent}
-		resp.SW = swOK
+		resp.SW = driver.SWOK
 	}
 	return resp
-}
-
-func keyPublicTemplate(algorithm byte, public crypto.PublicKey) ([]byte, error) {
-	object, err := piv.EncodePublicKeyObject(algorithm, public)
-	if err != nil {
-		return nil, err
-	}
-	// The standalone object embeds the same public template used by GENERATE.
-	inner, ok := profile.FixedTLV(object, 0x53)
-	if !ok {
-		return nil, fmt.Errorf("invalid generated emulator public object")
-	}
-	fields, err := iso7816.ParseAllTLV(inner)
-	if err != nil {
-		return nil, err
-	}
-	template := iso7816.FindTag(fields, 0x7f49)
-	if template == nil {
-		return nil, fmt.Errorf("generated emulator public object missing public key template")
-	}
-	return iso7816.EncodeTLV(template.Tag, template.Value), nil
 }

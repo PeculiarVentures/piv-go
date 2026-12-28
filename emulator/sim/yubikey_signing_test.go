@@ -20,6 +20,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -224,7 +225,7 @@ func TestYubiKeySigningSnapshotRejectsMismatchedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, _, err := state.Decode(data)
+	snapshot, _, _, err := state.Decode(data, vendors.Lookup)
 	if err != nil {
 		t.Fatal(err)
 	}

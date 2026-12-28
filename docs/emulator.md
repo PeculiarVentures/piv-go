@@ -35,11 +35,11 @@ A minimal specification sets `Model`. User slots and CHUID then start empty,
 the simulator chooses a nonzero serial, and retry counters start at their model
 limits. Fusion starts with a synthetic label. To seed a slot, select a key
 algorithm, supply certificate DER, or set both a key algorithm and
-`SyntheticCertificate` to generate a matching pair. Omit empty slots. On
-Fusion and YubiKey NEO, use a matching synthetic certificate for seeded
-signing keys used by `piv key sign`. With a key-only seed, the CLI cannot
-read the public key on those models. Object values contain the complete
-response payload, including the outer `53` TLV for PIV data objects.
+`SyntheticCertificate` to generate a matching pair. Omit empty slots. For
+CLI signing with a seeded key on Fusion, YubiKey NEO, or YubiKey 4, set
+`SyntheticCertificate` so `piv key sign` can read the public key from the slot
+certificate. Object values contain the complete response payload, including
+the outer `53` TLV for PIV data objects.
 An empty value seeds an absent object and can suppress Fusion's built-in label.
 On Fusion, a mirror and its standard object ID can address the same storage.
 
@@ -501,3 +501,45 @@ for `ErrUnmodeled` exchanges, without command data or underlying error text.
 
 Hardware attestation, Secure Messaging, and virtual system PC/SC readers
 are outside this release's scope.
+
+## Add a model or vendor driver
+
+Model constructors and command handlers live in the internal
+[SafeNet Fusion](../emulator/sim/internal/fusion) and
+[YubiKey](../emulator/sim/internal/yubikey) packages. Each model pairs its
+card definition with a driver configured for that model. The simulator's
+connection handles APDU framing, faults, publication and events. The
+[driver interface](../emulator/sim/internal/driver/driver.go) is internal.
+
+1. For a new firmware version, add a definition to the existing vendor
+   package. Pass the firmware into the constructor so version responses and
+   applet selection agree. Add a driver parameter and a handler there when
+   the firmware changes command behavior.
+2. Give each difference a source and scope. Mark measurements as `hardware`,
+   behavior carried over from another version as `derived`, and simulator
+   fixtures as `synthetic`. Add a test and update the model coverage table.
+3. For a new vendor, define its models and implement `Driver` in a new
+   package. Add its `Models()` to the
+   [registry](../emulator/sim/internal/vendors/vendors.go). The SDK adapter
+   has its own registration and tests.
+
+`Route` classifies the APDU before faults are matched and picks a handler for
+the assembled command. It controls chaining, including whether a verified
+PIN carries from the first frame. Use the shared PIV helpers for standard
+commands and define any vendor-specific variants in the vendor package.
+
+`Boundary` manages session state when the outermost transaction begins or
+ends, a frame is rejected, the connection is damaged, or the card is reset.
+It also sees intermediate chain acknowledgments, continuations and assembled
+commands. Return an instruction byte to discard a pending chain for that
+instruction. Fusion uses this hook to clear import preparation and its
+transaction-specific authentication context. The YubiKey models need no
+vendor-specific boundary transitions.
+
+Use `NewState` to initialize model-specific state, `Provision` to seed slot
+keys, and `ValidateState` to check both staged changes and reopened cards.
+For additional persisted fields, the driver can use `State.Vendor` and
+validate its encoding. Treat reference data in a handler's input as
+read-only and replace or copy it before changing it. The engine can discard
+the staged changes on a reply fault or publication failure. The six built-in
+models keep their v3 snapshot representation.

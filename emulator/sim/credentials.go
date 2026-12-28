@@ -9,15 +9,11 @@ import (
 	"slices"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 )
 
 // ErrInvalidCredentials means that a test kit does not match the model.
 var ErrInvalidCredentials = errors.New("sim: incomplete or invalid test credentials")
-
-const (
-	factoryPIN = "123456"
-	factoryPUK = "12345678"
-)
 
 // Credentials holds explicitly supplied synthetic credentials for a test card.
 type Credentials struct {
@@ -46,7 +42,7 @@ func (Credentials) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "sim.C
 
 // NewTestCredentials generates synthetic credentials for the model.
 func NewTestCredentials(model string) (*Credentials, error) {
-	p, err := resolveModel(model)
+	p, _, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +60,7 @@ func NewTestCredentials(model string) (*Credentials, error) {
 // FactoryCredentials returns standard test values for exercising explicit
 // factory-credential paths.
 func FactoryCredentials(model string) (*Credentials, error) {
-	p, err := resolveModel(model)
+	p, _, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
@@ -72,14 +68,9 @@ func FactoryCredentials(model string) (*Credentials, error) {
 }
 
 func factoryCredentials(p profile.Profile) *Credentials {
-	c := &Credentials{pin: factoryPIN}
+	c := &Credentials{pin: driver.FactoryPIN, mgm: slices.Clone(p.FactoryManagementKey)}
 	if p.PUK.Max != 0 {
-		c.puk = factoryPUK
-	}
-	if p.YubiKeyManagementAlgorithm != 0 {
-		c.mgm = []byte(yubiKeyFactoryManagementKey)
-	} else if p.MGM.Max != 0 {
-		c.mgm = []byte{1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8}
+		c.puk = driver.FactoryPUK
 	}
 	return c
 }
@@ -104,8 +95,8 @@ func fillCredentials(p profile.Profile, s *profile.State, c *Credentials) error 
 	if p.PUK.Max != 0 {
 		s.PUK.Value = []byte(c.puk)
 	}
-	if p.YubiKeyManagementAlgorithm != 0 {
-		s.ManagementAlgorithm = p.YubiKeyManagementAlgorithm
+	if p.ManagementAlgorithm != 0 {
+		s.ManagementAlgorithm = p.ManagementAlgorithm
 		s.ManagementKey = slices.Clone(c.mgm)
 	} else if p.MGM.Max != 0 {
 		s.MGM.Value = slices.Clone(c.mgm)
@@ -114,8 +105,5 @@ func fillCredentials(p profile.Profile, s *profile.State, c *Credentials) error 
 }
 
 func managementCredentialSize(p profile.Profile) int {
-	if p.MGM.Max != 0 {
-		return 16
-	}
-	return profile.ManagementKeySize(p.YubiKeyManagementAlgorithm)
+	return len(p.FactoryManagementKey)
 }

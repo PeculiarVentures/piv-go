@@ -222,3 +222,23 @@ func TestFusionRejectBeforeDiscardsPreparedGeneration(t *testing.T) {
 		t.Fatalf("interrupted preparation published revision %d, want %d", got, revision)
 	}
 }
+
+func TestFusionChainAcknowledgmentDiscardsPreparedGeneration(t *testing.T) {
+	device, kit := createTestCard(t, store.NewMemory(), fusionModel, "generation-chain")
+	conn, client := selectedCard(t, device)
+	fusionImportAuthenticate(t, conn, kit.MGM())
+	revision := device.Info().Revision
+	fixture := newFusionECFixture(t, piv.AlgECCP384, elliptic.P384())
+	writeFusionImportComponents(t, conn, fixture.algorithm, fixture.components[:6])
+
+	value := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x42}, 320))
+	first := fusionImportPutFrames(piv.ObjectCHUID, value, true)[0]
+	fusionImportExchange(t, conn, first, iso7816.SwSuccess, 0)
+	// The first frame alone interrupts the EC setup, before any PUT DATA write.
+	if key, err := client.GenerateKeyPair(fusionImportSlot, fixture.algorithm); key != nil || !iso7816.IsStatus(err, iso7816.SwWrongData) {
+		t.Fatalf("GENERATE after chained PUT DATA acknowledgment: key returned = %t, error = %v, want 6A80", key != nil, err)
+	}
+	if got := device.Info().Revision; got != revision {
+		t.Fatalf("interrupted preparation published revision %d, want %d", got, revision)
+	}
+}

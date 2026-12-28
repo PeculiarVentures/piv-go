@@ -1,16 +1,16 @@
-package profile
+package fusion
 
-// FusionMirror describes the public identifiers in a DF34 entry and its
+// publicMirror describes the public identifiers in a DF34 entry and its
 // SafeNet admin descriptor.
-type FusionMirror struct {
+type publicMirror struct {
 	Selector byte
 	File     uint16
 	Object   uint
 }
 
-// FusionMirrors returns the captured mirror identifiers in DF34 order.
-func FusionMirrors() []FusionMirror {
-	return []FusionMirror{
+// publicMirrors returns the captured mirror identifiers in DF34 order.
+func publicMirrors() []publicMirror {
+	return []publicMirror{
 		{0x44, 0xf384, 0x5fff44},
 		{0x43, 0xf383, 0x5fff43},
 		{0x42, 0xf382, 0x5fff42},
