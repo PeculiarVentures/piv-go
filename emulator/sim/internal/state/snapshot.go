@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -20,8 +21,9 @@ const Version = 3
 var ErrSnapshotTooLarge = fmt.Errorf("%w: encoded simulator snapshot exceeds the size limit", store.ErrCorrupt)
 
 type Identity struct {
-	ReaderID string `json:"readerID"`
-	Serial   uint32 `json:"serial"`
+	ReaderID             string `json:"readerID"`
+	Serial               uint32 `json:"serial"`
+	AttestationAlgorithm byte   `json:"attestationAlgorithm,omitempty"`
 }
 
 type Snapshot struct {
@@ -88,6 +90,9 @@ func Decode(data []byte, lookup func(string) (profile.Profile, driver.Driver, bo
 	p, impl, ok := lookup(s.Model)
 	if !ok {
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot model ID is unknown to this build", store.ErrUnsupportedVersion, false)
+	}
+	if s.Identity.AttestationAlgorithm != 0 && !slices.Contains(p.AttestationAlgorithms, s.Identity.AttestationAlgorithm) {
+		return Snapshot{}, profile.Profile{}, nil, invalid("attestation algorithm")
 	}
 	if upgrader, ok := impl.(snapshotUpgrader); ok {
 		upgrader.UpgradeSnapshot(p, &s.Initial, &s.Current)

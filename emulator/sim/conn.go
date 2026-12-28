@@ -241,7 +241,8 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	challenge := slices.Clone(c.challenge)
 	exchange := driver.Exchange{
 		Profile: p, State: &next, Session: &session, Challenge: &challenge,
-		Serial: d.snapshot.Identity.Serial, Command: cmd, PINFresh: pinFresh,
+		Serial: d.snapshot.Identity.Serial, AttestationAlgorithm: d.snapshot.Identity.AttestationAlgorithm,
+		Command: cmd, PINFresh: pinFresh,
 		Joined: joined, ConnectionState: c.connectionState,
 	}
 	if route.Run == nil {

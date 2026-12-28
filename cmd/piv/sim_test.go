@@ -18,6 +18,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 type forbiddenPhysicalFactory struct{ calls atomic.Int32 }
@@ -25,6 +26,41 @@ type forbiddenPhysicalFactory struct{ calls atomic.Int32 }
 func (f *forbiddenPhysicalFactory) NewContext() (app.CardContext, error) {
 	f.calls.Add(1)
 	return nil, errors.New("physical context called")
+}
+
+func TestVirtualCardAttestationAlgorithmFlag(t *testing.T) {
+	root := t.TempDir()
+	lab := filepath.Join(root, "cards")
+	spec := filepath.Join(root, "spec.json")
+	if err := os.WriteFile(spec, []byte(`{"model":"yubikey-5c-nfc-5.4.3","attestationAlgorithm":"p256"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	targets := app.NewTargetResolver(&forbiddenPhysicalFactory{}, nil, nil, nil)
+	cli, stdout, stderr := newTestCLI(t, targets, bytes.NewReader(nil))
+	if err := executeCLI(cli, "sim", "create", "--store", lab, "--id", "attestation",
+		"--from", spec, "--attestation-algorithm", "mldsa87"); err != nil {
+		t.Fatalf("create virtual card: %v (stdout %s, stderr %s)", err, stdout, stderr)
+	}
+
+	out := filepath.Join(root, "attestation.der")
+	cli, stdout, stderr = newTestCLI(t, targets, bytes.NewReader(nil))
+	if err := executeCLI(cli, "--sim-store", lab, "--sim-id", "attestation",
+		"cert", "export", "f9", "--format", "der", "--out", out); err != nil {
+		t.Fatalf("export attestation issuer: %v (stdout %s, stderr %s)", err, stdout, stderr)
+	}
+	der, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := piv.CertificatePublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	algorithm, err := piv.PublicKeyAlgorithm(public)
+	if err != nil || algorithm != piv.AlgMLDSA87 {
+		t.Fatalf("attestation issuer algorithm = %02X (%v), want ML-DSA-87", algorithm, err)
+	}
 }
 
 func TestVirtualCardStoreErrorContract(t *testing.T) {

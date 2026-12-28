@@ -126,6 +126,8 @@ type Profile struct {
 	MGM                  RetryLimits
 	Source               Source
 	Evidence             []Evidence
+	// AttestationAlgorithms lists supported explicit synthetic issuer choices.
+	AttestationAlgorithms []byte
 
 	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
 	// rather than 00, when more than 255 bytes remain.
@@ -139,6 +141,7 @@ type Profile struct {
 
 func (p Profile) Clone() Profile {
 	p.Evidence = slices.Clone(p.Evidence)
+	p.AttestationAlgorithms = slices.Clone(p.AttestationAlgorithms)
 	p.ATR = bytes.Clone(p.ATR)
 	p.FactoryManagementKey = bytes.Clone(p.FactoryManagementKey)
 	if p.Firmware != nil {

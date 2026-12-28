@@ -115,12 +115,17 @@ func Create(ctx context.Context, repo store.Repository, id string, spec Spec, cr
 	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
+	if spec.AttestationAlgorithm != 0 && !slices.Contains(p.AttestationAlgorithms, spec.AttestationAlgorithm) {
+		return nil, errors.New("sim: model does not support the requested attestation algorithm")
+	}
 	initial, err := initialState(ctx, p, impl, spec, creds)
 	if err != nil {
 		return nil, err
 	}
+	identity := newIdentity(spec.Serial)
+	identity.AttestationAlgorithm = spec.AttestationAlgorithm
 	s := state.Snapshot{
-		Version: state.Version, Model: p.ID, Identity: newIdentity(spec.Serial),
+		Version: state.Version, Model: p.ID, Identity: identity,
 		Initial: initial, Current: initial.Clone(),
 	}
 	data, err := s.Encode()

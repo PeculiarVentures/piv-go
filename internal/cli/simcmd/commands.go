@@ -44,7 +44,7 @@ func NewCommand() *cobra.Command {
 			})
 		},
 	}
-	var modelID, specFile string
+	var modelID, specFile, attestationAlgorithm string
 	var prompt bool
 	create := storeCommand("create", "Create a virtual card with synthetic credentials", true, func(cmd *cobra.Command, dir *store.Dir, id string) (err error) {
 		spec := sim.Spec{Model: modelID}
@@ -52,6 +52,13 @@ func NewCommand() *cobra.Command {
 			if err := readSpec(specFile, &spec); err != nil {
 				return err
 			}
+		}
+		if cmd.Flags().Changed("attestation-algorithm") {
+			algorithm, err := sim.ParseAttestationAlgorithm(attestationAlgorithm)
+			if err != nil {
+				return err
+			}
+			spec.AttestationAlgorithm = algorithm
 		}
 		var creds *sim.Credentials
 		if model, ok := sim.LookupModel(spec.Model); prompt && ok {
@@ -69,6 +76,7 @@ func NewCommand() *cobra.Command {
 	})
 	create.Flags().StringVar(&modelID, "model", "", "Model ID from piv sim models")
 	create.Flags().StringVar(&specFile, "from", "", "Read a virtual card specification from a local JSON file")
+	create.Flags().StringVar(&attestationAlgorithm, "attestation-algorithm", "", "Override the synthetic attestation CA algorithm: rsa2048, p256, p384, or mldsa87")
 	create.Flags().BoolVar(&prompt, "prompt", false, "Read synthetic credentials from stdin in place of factory defaults")
 	create.MarkFlagsOneRequired("model", "from")
 	create.MarkFlagsMutuallyExclusive("model", "from")
