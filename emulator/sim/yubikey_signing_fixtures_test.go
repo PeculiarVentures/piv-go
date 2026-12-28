@@ -23,11 +23,11 @@ type legacySigningFixture struct {
 
 func TestLegacyYubiKeySigningFixtures(t *testing.T) {
 	for _, test := range []struct {
-		image    string
+		model    string
 		fixtures []legacySigningFixture
 	}{
 		{
-			image: "neo-crypto@1",
+			model: neoModel,
 			fixtures: []legacySigningFixture{
 				{piv.SlotAuthentication, piv.AlgECCP256},
 				{piv.SlotKeyManagement, piv.AlgRSA1024},
@@ -35,7 +35,7 @@ func TestLegacyYubiKeySigningFixtures(t *testing.T) {
 			},
 		},
 		{
-			image: "yubikey4-crypto@1",
+			model: yubiKey4Model,
 			fixtures: []legacySigningFixture{
 				{piv.SlotCardAuth, piv.AlgRSA1024},
 				{piv.SlotAuthentication, piv.AlgECCP256},
@@ -44,10 +44,14 @@ func TestLegacyYubiKeySigningFixtures(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(test.image, func(t *testing.T) {
+		t.Run(test.model, func(t *testing.T) {
 			repo := store.NewMemory()
 			const id = "legacy-signing"
-			device, kit := createTestCard(t, repo, test.image, id)
+			spec := sim.Spec{Model: test.model, Slots: make(map[piv.Slot]sim.Slot, len(test.fixtures))}
+			for _, fixture := range test.fixtures {
+				spec.Slots[fixture.slot] = sim.Slot{Key: fixture.algorithm, SyntheticCertificate: true}
+			}
+			device, kit := createTestCardFromSpec(t, repo, id, spec)
 			client, rt, _ := selectTestCard(t, device)
 			adapter := rt.Adapter.(*yubikey.Adapter)
 			certificates := make(map[piv.Slot][]byte, len(test.fixtures))
@@ -71,7 +75,7 @@ func TestLegacyYubiKeySigningFixtures(t *testing.T) {
 			for _, phase := range []string{"reopen", "restore"} {
 				t.Run(phase, func(t *testing.T) {
 					if phase == "restore" {
-						if err := reopened.RestoreImage(); err != nil {
+						if err := reopened.RestoreInitial(); err != nil {
 							t.Fatal(err)
 						}
 					}

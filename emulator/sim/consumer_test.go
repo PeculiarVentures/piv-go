@@ -11,24 +11,25 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
 	"github.com/PeculiarVentures/piv-go/adapters/all"
 	"github.com/PeculiarVentures/piv-go/adapters/slots"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
+	"github.com/PeculiarVentures/piv-go/emulator/simtest"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func TestOfflinePIVConsumer(t *testing.T) {
-	for _, imageID := range []string{"fusion-public@1", "neo-public@1", "neo-public@2", "yubikey4-public@1", "yubikey4-public@2"} {
+	for _, model := range []string{fusionModel, neoModel, yubiKey4Model} {
 		for _, backend := range []string{"memory", "filesystem"} {
-			t.Run(imageID+"/"+backend, func(t *testing.T) {
+			t.Run(model+"/"+backend, func(t *testing.T) {
 				t.Parallel()
 				repo := consumerRepository(t, backend)
-				image := testImage(t, imageID)
-				if imageID == "fusion-public@1" {
-					image = populatedFusionImage(t)
+				spec := sim.Spec{
+					Model:   model,
+					Objects: map[uint][]byte{piv.ObjectCHUID: testArtifact(t, "chuid.tlv")},
+					Slots:   map[piv.Slot]sim.Slot{piv.SlotSignature: {Certificate: testArtifact(t, "certificate.der")}},
 				}
-				device, kit := createTestCardFromSpec(t, repo, "sample", image)
+				device, kit := createTestCardFromSpec(t, repo, "sample", spec)
 				client, rt, _ := selectTestCard(t, device)
 				identity, err := adapters.ReadTokenIdentity(rt)
 				if err != nil || len(identity.SerialNumber) == 0 || identity.SerialError != nil || identity.Label == "" || identity.LabelError != nil {
@@ -82,104 +83,67 @@ func TestOfflinePIVConsumer(t *testing.T) {
 
 func TestOfflinePublicObjectViews(t *testing.T) {
 	repo := store.NewMemory()
-	fusion, fusionKey := createTestCardFromSpec(t, repo, "fused", populatedFusionImage(t))
-	other, _ := createTestCardFromSpec(t, repo, "untouched", populatedFusionImage(t))
-	split, splitKey := createTestCard(t, repo, "split-public@1", "split")
-	host, err := sim.NewHost(fusion, other, split)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := host.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	readers, err := host.ListReaders()
-	if err != nil || len(readers) != 3 {
-		t.Fatalf("host readers = %v, %v", readers, err)
-	}
+	fusion, fusionKey := createTestCardFromSpec(t, repo, "fused", populatedFusionSpec(t))
+	other, _ := createTestCardFromSpec(t, repo, "untouched", populatedFusionSpec(t))
 	const main, mirror = 0x5fc10a, 0xfff30a
 	updated := iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, bytes.Repeat([]byte{0x42}, 280)))
-	for _, pair := range []struct {
-		device *sim.Device
-		kit    *sim.Credentials
-		alias  bool
-	}{{fusion, fusionKey, true}, {split, splitKey, false}} {
-		conn, err := host.Connect(pair.device.Info().ReaderName)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := host.Status(pair.device.Info().ReaderName); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := host.Connect(pair.device.Info().ReaderName); !errors.Is(err, store.ErrBusy) {
-			t.Fatalf("second connection = %v, want busy", err)
-		}
-		client := piv.NewClient(conn)
-		if err := client.Select(); err != nil {
-			t.Fatal(err)
-		}
-		previous := testReadObject(t, client, mirror)
-		if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES128, pair.kit.MGM()); err != nil {
-			t.Fatal(err)
-		}
-		if err := client.PutData(main, updated); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(testReadObject(t, client, main), updated) {
-			t.Fatal("standard view lost the write")
-		}
-		want := previous
-		if pair.alias {
-			want = updated
-		}
-		if !bytes.Equal(testReadObject(t, client, mirror), want) {
-			t.Fatalf("mirror did not follow alias=%t", pair.alias)
-		}
-		if err := client.PutData(0xfff310, updated); err != nil {
-			t.Fatal(err)
-		}
-		if pair.alias && !bytes.Equal(testReadObject(t, client, 0x5fc10f), updated) {
-			t.Fatal("retired slot 84 did not reflect the Fusion mirror write")
-		}
-		if _, err := client.GetData(0x5fc110); !iso7816.IsStatus(err, 0x6a80) {
-			t.Fatalf("neighboring retired slot 85 with alias=%t: got %v, want absent object", pair.alias, err)
-		}
-		if err := conn.Close(); err != nil {
-			t.Fatal(err)
+	conn, client := selectedCard(t, fusion)
+	if _, err := fusion.Connect(); !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("second connection = %v, want busy", err)
+	}
+	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES128, fusionKey.MGM()); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutData(main, updated); err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range []uint{main, mirror} {
+		if !bytes.Equal(testReadObject(t, client, tag), updated) {
+			t.Fatalf("%X view lost the write", tag)
 		}
 	}
-	client, _, _ := selectTestCard(t, other)
+	if err := client.PutData(0xfff310, updated); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(testReadObject(t, client, 0x5fc10f), updated) {
+		t.Fatal("retired slot 84 did not reflect the Fusion mirror write")
+	}
+	if _, err := client.GetData(0x5fc110); !iso7816.IsStatus(err, 0x6a80) {
+		t.Fatalf("neighboring retired slot 85: got %v, want absent object", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	client, _, _ = selectTestCard(t, other)
 	if bytes.Equal(testReadObject(t, client, main), updated) || bytes.Equal(testReadObject(t, client, mirror), updated) {
 		t.Fatal("one virtual card modified another")
 	}
 }
 
 func TestMalformedPINPresentationRevokesAuthorizationWithoutSpendingRetry(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), "neo-public@1", "pin-presentation")
+	spec := sim.Spec{Model: neoModel, Slots: map[piv.Slot]sim.Slot{piv.SlotAuthentication: {Key: piv.AlgECCP256}}}
+	device, kit := createTestCardFromSpec(t, store.NewMemory(), "pin-presentation", spec)
 	client, rt, conn := selectTestCard(t, device)
 	want := testPINRemaining(t, rt)
 	if err := client.VerifyPIN(kit.PIN()); err != nil {
 		t.Fatal(err)
 	}
-	status, err := client.PINStatus(piv.PINTypeCard)
-	if err != nil || !status.Verified {
-		t.Fatalf("PIN status after valid presentation = %+v, %v", status, err)
-	}
+	sign := privateOperationAPDU(piv.AlgECCP256, piv.SlotAuthentication, true, 0x81, make([]byte, 32))
+	assertAPDUStatus(t, conn, sign, iso7816.SwSuccess)
 	revision := device.Info().Revision
 	data := append([]byte(kit.PIN()), 0xff, 0xff)
 	command := (&iso7816.Command{Ins: 0x20, P2: 0x80, Data: data, Le: 256}).Bytes()
 	if reply, err := conn.Transmit(command); err != nil || !bytes.Equal(reply, []byte{0x67, 0x00}) {
 		t.Fatalf("malformed VERIFY response = %X, %v", reply, err)
 	}
-	status, err = client.PINStatus(piv.PINTypeCard)
-	if err != nil || status.Verified || status.RetriesLeft != want || device.Info().Revision != revision {
-		t.Fatalf("malformed VERIFY changed persistent state or retained authorization: %+v, %v", status, err)
+	assertAPDUStatus(t, conn, sign, iso7816.SwSecurityNotSatisfied)
+	if got := testPINRemaining(t, rt); got != want || device.Info().Revision != revision {
+		t.Fatalf("malformed VERIFY changed persistent state: remaining retries = %d, want %d", got, want)
 	}
 }
 
 func TestCopiedVirtualConnectionCannotTransmit(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), "neo-public@1", "connection-handle")
+	device, kit := createTestCard(t, store.NewMemory(), neoModel, "connection-handle")
 	client, _, conn := selectTestCard(t, device)
 	copied := *conn
 	for _, close := range []bool{false, true} {
@@ -205,20 +169,8 @@ func TestFusionPUKAndManagementRetries(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
 			repo := consumerRepository(t, backend)
-			image, err := catalog.Builtin().Image("fusion-public@1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			image.Retries.PIN = &catalog.RetryInit{Max: 5, Left: 1}
-			kit, err := sim.FactoryCredentials(image)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dev, err := sim.Create(t.Context(), repo, "recovery", image, kit)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkDeviceOnCleanup(t, dev)
+			spec := sim.Spec{Model: fusionModel, Retries: sim.Retries{PIN: &sim.Retry{Left: 1}}}
+			dev, kit := createTestCardFromSpec(t, repo, "recovery", spec)
 			client, rt, _ := selectTestCard(t, dev)
 			if err := client.VerifyPIN("864297"); !iso7816.IsStatus(err, 0x63c0) {
 				t.Fatalf("last bad PIN attempt: %v", err)
@@ -285,31 +237,23 @@ func consumerRepository(t *testing.T, backend string) store.Repository {
 	return dir
 }
 
-func createTestCard(t *testing.T, repo store.Repository, imageID, id string) (*sim.Device, *sim.Credentials) {
+func createTestCard(t *testing.T, repo store.Repository, model, id string) (*sim.Device, *sim.Credentials) {
 	t.Helper()
-	return createTestCardFromSpec(t, repo, id, testImage(t, imageID))
+	return createTestCardFromSpec(t, repo, id, sim.Spec{Model: model})
 }
 
-func testImage(t *testing.T, imageID string) catalog.ImageSpec {
+func populatedFusionSpec(t *testing.T) sim.Spec {
 	t.Helper()
-	image, err := catalog.Builtin().Image(imageID)
-	if err != nil {
-		t.Fatal(err)
+	return sim.Spec{
+		Model:   fusionModel,
+		Objects: map[uint][]byte{piv.ObjectCHUID: testArtifact(t, "chuid.tlv")},
+		Slots:   map[piv.Slot]sim.Slot{piv.SlotSignature: {Certificate: testArtifact(t, "certificate.der")}},
 	}
-	return image
 }
 
-func populatedFusionImage(t *testing.T) catalog.ImageSpec {
+func createTestCardFromSpec(t *testing.T, repo store.Repository, id string, spec sim.Spec) (*sim.Device, *sim.Credentials) {
 	t.Helper()
-	image := testImage(t, "fusion-public@1")
-	image.Cells["chuid"] = catalog.CellSpec{ArtifactID: "chuid-synthetic@1"}
-	image.Cells["slot9c-cert"] = catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-	return image
-}
-
-func createTestCardFromSpec(t *testing.T, repo store.Repository, id string, image catalog.ImageSpec) (*sim.Device, *sim.Credentials) {
-	t.Helper()
-	dev, kit := createCardFromSpec(t, repo, id, image)
+	dev, kit := createCardFromSpec(t, repo, id, spec)
 	checkProblemsOnCleanup(t, dev)
 	return dev, kit
 }
@@ -345,15 +289,8 @@ func checkProblemsOnCleanup(t *testing.T, dev *sim.Device) {
 
 func selectTestCard(t *testing.T, dev *sim.Device) (*piv.Client, *adapters.Runtime, *sim.Conn) {
 	t.Helper()
-	conn, err := dev.Connect()
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn, client := simtest.Connect(t, dev)
 	var _ piv.DirectAPDUCard = conn
-	client := piv.NewClient(conn)
-	if err := client.Select(); err != nil {
-		t.Fatal(err)
-	}
 	info := dev.Info()
 	session := adapters.NewSession(client, adapters.WithReaderName(info.ReaderName))
 	rt, err := all.NewRegistry().ResolveRuntime(session)

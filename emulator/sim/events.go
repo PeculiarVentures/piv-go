@@ -37,22 +37,30 @@ type FaultPoint string
 
 const (
 	FaultRejectBefore FaultPoint = "reject-before"
-	// FaultRefuseGenerateKey makes a Fusion GENERATE return 6A80 before changing the card.
-	FaultRefuseGenerateKey FaultPoint = "refuse-generate-key"
+	// FaultReplyStatus replaces a validated application reply and discards the handler's changes.
+	FaultReplyStatus       FaultPoint = "reply-status"
 	FaultAbortBeforeCommit FaultPoint = "abort-before-commit"
 	FaultDropAfterCommit   FaultPoint = "drop-after-commit"
 	FaultCommitUnknown     FaultPoint = "commit-unknown"
 	FaultEndFails          FaultPoint = "end-fails"
 )
 
-// Fault triggers at the numbered class match after it is injected. End faults
-// count calls on acquired transactions and require an empty Class. CommitNew
-// selects the repository outcome of a simulated unknown commit.
+// Fault triggers at the numbered class match after it is injected. Transport
+// faults count classified frames. End faults count calls on acquired
+// transactions and require an empty Class. CommitNew selects the repository
+// outcome of a simulated unknown commit.
+//
+// SW is required for FaultReplyStatus and must be a terminal ISO 7816 warning
+// or error (62xx–6Fxx, excluding 6Cxx). It must be zero for other points.
+// FaultReplyStatus counts validated application replies, including replies to
+// final PUT DATA. Early transport failures, model errors, and framing replies
+// such as chain acknowledgments, GET RESPONSE, and length corrections do not count.
 type Fault struct {
 	Class      CommandClass
 	Occurrence int
 	Point      FaultPoint
 	CommitNew  bool
+	SW         uint16
 }
 
 type pendingFault struct {
@@ -61,7 +69,7 @@ type pendingFault struct {
 }
 
 func validateFault(f Fault) error {
-	if f.Occurrence <= 0 || f.CommitNew && f.Point != FaultCommitUnknown {
+	if f.Occurrence <= 0 || f.CommitNew && f.Point != FaultCommitUnknown || f.SW != 0 && f.Point != FaultReplyStatus {
 		return ErrInvalidFault
 	}
 	switch f.Point {
@@ -69,10 +77,11 @@ func validateFault(f Fault) error {
 		if f.Class == "" {
 			return nil
 		}
-	case FaultRefuseGenerateKey:
-		if f.Class == CommandGenerateKey {
-			return nil
+	case FaultReplyStatus:
+		if f.SW < 0x6200 || f.SW >= 0x7000 || f.SW>>8 == 0x6c || f.Class == CommandPutData || f.Class == CommandGetResponse {
+			return ErrInvalidFault
 		}
+		fallthrough
 	case FaultRejectBefore, FaultAbortBeforeCommit, FaultDropAfterCommit, FaultCommitUnknown:
 		switch f.Class {
 		case CommandSelect, CommandGetData, CommandPutData, CommandPutDataFinal,
@@ -110,12 +119,31 @@ type CounterChange struct {
 	After     Counter
 }
 
+// APDUHeader is the four-byte wire header of an APDU frame. It contains no command data.
+type APDUHeader struct {
+	CLA, INS, P1, P2 byte
+}
+
+// EventReason identifies why an exchange returned ErrUnmodeled.
+type EventReason string
+
+const (
+	ReasonMalformedAPDU   EventReason = "malformed-apdu"
+	ReasonUnsupportedAPDU EventReason = "unsupported-apdu"
+	ReasonFraming         EventReason = "framing"
+	ReasonUnmodeled       EventReason = "unmodeled-command"
+	ReasonDispatch        EventReason = "dispatch"
+	ReasonStateValidation EventReason = "state-validation"
+)
+
 // Event contains safe simulator diagnostics in chronological order.
 type Event struct {
 	Sequence       uint64
 	Connection     uint64
 	Kind           string
 	Class          CommandClass
+	Header         *APDUHeader // Nil when the frame has fewer than four bytes or the event has no frame.
+	Reason         EventReason // Set when Kind is "unmodeled".
 	Selector       string
 	SW             uint16
 	Fault          FaultPoint
@@ -143,6 +171,10 @@ func (log *eventLog) copy() []Event {
 	out := make([]Event, 0, min(log.next, uint64(len(log.entries))))
 	for i := log.dropped(); i < log.next; i++ {
 		e := log.entries[i%uint64(len(log.entries))]
+		if e.Header != nil {
+			header := *e.Header
+			e.Header = &header
+		}
 		e.CounterChanges = slices.Clone(e.CounterChanges)
 		out = append(out, e)
 	}
@@ -175,10 +207,11 @@ func changedCounters(before, after profile.State) []CounterChange {
 	return changes
 }
 
-func (d *Device) markMatches(class CommandClass) {
+func (d *Device) markMatches(class CommandClass, replyStatus bool) {
 	for i := range d.faults {
 		p := &d.faults[i]
-		if p.remaining >= 0 && (p.fault.Class == class || p.fault.Class == CommandPutData && class == CommandPutDataFinal) {
+		if (p.fault.Point == FaultReplyStatus) == replyStatus && p.remaining >= 0 &&
+			(p.fault.Class == class || p.fault.Class == CommandPutData && class == CommandPutDataFinal) {
 			p.remaining--
 		}
 	}

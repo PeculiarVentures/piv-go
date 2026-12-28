@@ -52,7 +52,7 @@ func testFusionPKCS11RSAImportAdapterLifecycle(t *testing.T, target, neighbor fu
 	}
 
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, _ := selectedCard(t, device)
 	neighborFixture := newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
 	importFusionAdapterFixture(t, conn, kit, neighbor, neighborFixture)

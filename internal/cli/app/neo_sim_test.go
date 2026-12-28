@@ -8,7 +8,6 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
 	"github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -22,25 +21,17 @@ func TestYubiKeySerialPreservesBinaryZeroBytes(t *testing.T) {
 }
 
 func TestNEOOfflineModelMatchesLegacyInspection(t *testing.T) {
-	cat := catalog.Builtin()
-	image, err := cat.Image("neo-public@1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	image.Retries.PIN = &catalog.RetryInit{Max: 3, Left: 2}
-	fixture, ok := cat.Artifact(image.Cells["slot9c-cert"].ArtifactID)
-	if !ok {
-		t.Fatal("expected a catalog certificate")
-	}
+	der := mustTestCertificate(t)
 	legacy := newNEOHarness(t)
 	legacy.version = []byte{1, 0, 4}
-	legacy.objects[piv.ObjectCertDigitalSig] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, fixture.Data))
+	legacy.objects[piv.ObjectCertDigitalSig] = iso7816.EncodeTLV(0x53, iso7816.EncodeTLV(0x70, der))
 
-	credentials, err := sim.FactoryCredentials(image)
-	if err != nil {
-		t.Fatal(err)
+	spec := sim.Spec{
+		Model:   "yubikey-neo-3.4.9",
+		Slots:   map[piv.Slot]sim.Slot{piv.SlotSignature: {Certificate: der}},
+		Retries: sim.Retries{PIN: &sim.Retry{Max: 3, Left: 2}},
 	}
-	device, err := sim.Create(t.Context(), store.NewMemory(), "neo-inspection", image, credentials)
+	device, err := sim.Create(t.Context(), store.NewMemory(), "neo-inspection", spec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

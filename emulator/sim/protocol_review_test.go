@@ -12,31 +12,60 @@ import (
 )
 
 func TestPINChangeUpdatesSessionStatus(t *testing.T) {
-	for _, image := range []string{"neo-public@1", "fusion-public@1"} {
-		t.Run(image, func(t *testing.T) {
-			d, kit := createCard(t, store.NewMemory(), image)
+	for _, model := range []string{neoModel, fusionModel} {
+		t.Run(model, func(t *testing.T) {
+			spec := sim.Spec{Model: model}
+			if model == neoModel {
+				spec.Slots = map[piv.Slot]sim.Slot{piv.SlotAuthentication: {Key: piv.AlgECCP256}}
+			}
+			d, kit := createCardFromSpec(t, store.NewMemory(), "card", spec)
 			conn, client := selectedCard(t, d)
 			max := d.Info().Counters["pin"].Limit
-			assertPINSession(t, client, false, max)
+			sign := privateOperationAPDU(piv.AlgECCP256, piv.SlotAuthentication, true, 0x81, make([]byte, 32))
+			assertAuthorized := func(authorized bool, remaining int) {
+				t.Helper()
+				if model == fusionModel {
+					if authorized {
+						remaining = -1
+					}
+					assertPINSession(t, client, authorized, remaining)
+					return
+				}
+				assertPINSession(t, client, false, remaining)
+				want := uint16(iso7816.SwSecurityNotSatisfied)
+				if authorized {
+					want = iso7816.SwSuccess
+				}
+				assertAPDUStatus(t, conn, sign, want)
+			}
+			assertAuthorized(false, max)
 			const newPIN = "591437"
 			if err := client.ChangePIN(kit.PIN(), newPIN); err != nil {
 				t.Fatal(err)
 			}
-			assertPINSession(t, client, true, -1)
+			fusion := model == fusionModel
+			assertAuthorized(fusion, max)
+			if err := client.VerifyPIN(newPIN); err != nil {
+				t.Fatal(err)
+			}
+			assertAuthorized(true, max)
 			revision := d.Info().Revision
 
 			invalid := bytes.Repeat([]byte{0xff}, 8)
 			assertAPDUStatus(t, conn, &iso7816.Command{Ins: 0x20, P2: 0x80, Data: invalid, Le: -1}, 0x6a80)
-			assertPINSession(t, client, true, -1)
+			assertAuthorized(fusion, max)
+			if err := client.VerifyPIN(newPIN); err != nil {
+				t.Fatal(err)
+			}
 			assertAPDUStatus(t, conn, &iso7816.Command{Ins: 0x24, P2: 0x80, Data: append(reference(newPIN), invalid...), Le: -1}, 0x6a80)
-			assertPINSession(t, client, true, -1)
+			assertAuthorized(true, max)
 			if info := d.Info(); info.Revision != revision || info.Counters["pin"].Left != max {
 				t.Fatalf("malformed PIN command changed persistent state: %+v", info)
 			}
 			if err := client.ChangePIN(kit.PIN(), "438625"); !iso7816.IsStatus(err, 0x63c0|uint16(max-1)) {
 				t.Fatalf("wrong old PIN returned %v", err)
 			}
-			assertPINSession(t, client, false, max-1)
+			assertAuthorized(false, max-1)
 			if d.Info().Revision != revision+1 {
 				t.Fatal("wrong old PIN should persist exactly one attempt")
 			}
@@ -54,7 +83,7 @@ func TestPINResetPreservesAuthorizationOnSuccessAndFormatError(t *testing.T) {
 			label = "given-verified"
 		}
 		t.Run(label, func(t *testing.T) {
-			d, kit := createCard(t, store.NewMemory(), "fusion-public@1")
+			d, kit := createCard(t, store.NewMemory(), fusionModel)
 			conn, client := selectedCard(t, d)
 			if verified {
 				if err := client.VerifyPIN(kit.PIN()); err != nil {
@@ -98,18 +127,17 @@ func TestPINResetPreservesAuthorizationOnSuccessAndFormatError(t *testing.T) {
 	}
 }
 
-func TestPublicObjectAbsenceIsProfileSpecific(t *testing.T) {
+func TestPublicObjectAbsenceIsModelSpecific(t *testing.T) {
 	for _, tc := range []struct {
-		image string
+		model string
 		cccSW uint16
 		keySW uint16
 	}{
-		{"fusion-public@1", 0x6a80, 0x6a80},
-		{"split-public@1", 0x6a80, 0x6a80},
-		{"neo-public@1", 0, 0x6a82},
+		{fusionModel, 0x6a80, 0x6a80},
+		{neoModel, 0, 0x6a82},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
-			d, _ := createCard(t, store.NewMemory(), tc.image)
+		t.Run(tc.model, func(t *testing.T) {
+			d, _ := createCard(t, store.NewMemory(), tc.model)
 			conn, client := selectedCard(t, d)
 			if _, err := client.GetData(piv.ObjectCertPIVAuth); !iso7816.IsStatus(err, tc.keySW) {
 				t.Fatalf("missing slot certificate returned %v", err)
@@ -136,7 +164,7 @@ func TestChainedPutDataFinalLeForms(t *testing.T) {
 		le   int
 	}{{"standard", -1}, {"client", 256}} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, kit := createCard(t, store.NewMemory(), "fusion-public@1")
+			d, kit := createCard(t, store.NewMemory(), fusionModel)
 			conn, client := selectedCard(t, d)
 			if err := client.AuthenticateManagementKey(kit.MGM()); err != nil {
 				t.Fatal(err)

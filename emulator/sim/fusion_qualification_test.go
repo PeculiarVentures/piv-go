@@ -11,7 +11,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -19,7 +18,7 @@ import (
 )
 
 func TestFusionAdminDiscovery(t *testing.T) {
-	d, _ := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion")
+	d, _ := createTestCard(t, store.NewMemory(), fusionModel, "fusion")
 	client, _, conn := selectTestCard(t, d)
 	selectPIV := iso7816.Command{
 		Ins: 0xa4, P1: 0x04, Data: []byte{0xa0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00}, Le: 256,
@@ -99,7 +98,7 @@ func TestFusionAdminDiscovery(t *testing.T) {
 func TestFusionDiscoveryKeepsReadAndWriteCoverageSeparate(t *testing.T) {
 	for _, tag := range []uint{0xfff344, 0xfff355, 0xfff356, 0x5fc104} {
 		t.Run(fmt.Sprintf("%06X", tag), func(t *testing.T) {
-			d, kit := createCard(t, store.NewMemory(), "fusion-public@1")
+			d, kit := createCard(t, store.NewMemory(), fusionModel)
 			_, client := selectedCard(t, d)
 			if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES128, kit.MGM()); err != nil {
 				t.Fatal(err)
@@ -112,12 +111,12 @@ func TestFusionDiscoveryKeepsReadAndWriteCoverageSeparate(t *testing.T) {
 			}
 		})
 	}
-	d, _ := createCard(t, store.NewMemory(), "fusion-public@1")
+	d, _ := createCard(t, store.NewMemory(), fusionModel)
 	_, client := selectedCard(t, d)
 	assertUnmodeledObject(t, d, client, 0xfff324)
 }
 
-func TestFusionReadOnlyImages(t *testing.T) {
+func TestFusionReadOnlyFixtures(t *testing.T) {
 	for _, fixture := range []struct {
 		name                      string
 		chuid, certificates       bool
@@ -128,20 +127,20 @@ func TestFusionReadOnlyImages(t *testing.T) {
 		{name: "blocked", chuid: true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			image := testImage(t, "fusion-public@1")
+			spec := sim.Spec{Model: fusionModel}
 			if fixture.chuid {
-				image.Cells["chuid"] = catalog.CellSpec{ArtifactID: "chuid-synthetic@1"}
-				image.Retries = catalog.RetrySpec{
-					PIN: &catalog.RetryInit{Max: 5, Left: fixture.pinLeft},
-					PUK: &catalog.RetryInit{Max: 5, Left: fixture.pukLeft},
-					MGM: &catalog.RetryInit{Max: 16, Left: fixture.mgmLeft},
+				spec.Objects = map[uint][]byte{piv.ObjectCHUID: testArtifact(t, "chuid.tlv")}
+				spec.Retries = sim.Retries{
+					PIN: &sim.Retry{Max: 5, Left: fixture.pinLeft},
+					PUK: &sim.Retry{Max: 5, Left: fixture.pukLeft},
+					MGM: &sim.Retry{Max: 16, Left: fixture.mgmLeft},
 				}
 			}
 			if fixture.certificates {
-				cert := catalog.CellSpec{ArtifactID: "certificate-synthetic@1"}
-				image.Cells["slot9a-cert"], image.Cells["slot9c-cert"] = cert, cert
+				cert := sim.Slot{Certificate: testArtifact(t, "certificate.der")}
+				spec.Slots = map[piv.Slot]sim.Slot{piv.SlotAuthentication: cert, piv.SlotSignature: cert}
 			}
-			d, kit := createTestCardFromSpec(t, store.NewMemory(), "fusion", image)
+			d, kit := createTestCardFromSpec(t, store.NewMemory(), "fusion", spec)
 			client, rt, conn := selectTestCard(t, d)
 			ident, err := adapters.ReadTokenIdentity(rt)
 			if err != nil || ident.LabelError != nil ||

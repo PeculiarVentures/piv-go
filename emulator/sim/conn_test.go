@@ -8,26 +8,24 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
-	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func createCard(t *testing.T, repo store.Repository, imageID string) (*sim.Device, *sim.Credentials) {
+func createCard(t *testing.T, repo store.Repository, model string) (*sim.Device, *sim.Credentials) {
 	t.Helper()
-	return createCardFromSpec(t, repo, "card", testImage(t, imageID))
+	return createCardFromSpec(t, repo, "card", sim.Spec{Model: model})
 }
 
-func createCardFromSpec(t *testing.T, repo store.Repository, id string, image catalog.ImageSpec) (*sim.Device, *sim.Credentials) {
+func createCardFromSpec(t *testing.T, repo store.Repository, id string, spec sim.Spec) (*sim.Device, *sim.Credentials) {
 	t.Helper()
-	kit, err := sim.FactoryCredentials(image)
+	kit, err := sim.FactoryCredentials(spec.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	device, err := sim.Create(t.Context(), repo, id, image, kit)
+	device, err := sim.Create(t.Context(), repo, id, spec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +44,7 @@ func selectedCard(t *testing.T, device *sim.Device) (*sim.Conn, *piv.Client) {
 		t.Fatal(err)
 	}
 	client := piv.NewClient(conn)
-	if device.Info().ProfileID == profile.FusionID {
+	if device.Info().Model == fusionModel {
 		// The Fusion adapter configures this through adapters.NewRuntime.
 		client = client.WithRSACommandChaining()
 	}
@@ -75,7 +73,7 @@ func TestFaultedPINPublication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repo := store.NewMemory()
-			d, _ := createCard(t, repo, "neo-public@1")
+			d, _ := createCard(t, repo, neoModel)
 			conn, client := selectedCard(t, d)
 			if err := d.InjectFault(sim.Fault{Class: sim.CommandVerify, Point: tc.point, Occurrence: 1, CommitNew: tc.publish}); err != nil {
 				t.Fatal(err)
@@ -117,20 +115,10 @@ func TestFaultedPINPublication(t *testing.T) {
 
 func TestConnectionLifecycle(t *testing.T) {
 	repo := store.NewMemory()
-	d, kit := createCard(t, repo, "neo-public@1")
-	h, err := sim.NewHost(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Close()
+	d, kit := createCard(t, repo, fusionModel)
 	conn, client := selectedCard(t, d)
-	name := d.Info().ReaderName
-	if _, err := h.Connect(name); !errors.Is(err, sim.ErrBusy) {
+	if _, err := d.Connect(); !errors.Is(err, sim.ErrBusy) {
 		t.Fatalf("second connect: %v", err)
-	}
-	status, err := h.Status(name)
-	if err != nil || status.ReaderID != d.Info().ReaderID || !bytes.Equal(status.ATR, d.Info().ATR) {
-		t.Fatalf("status while connected: %+v, %v", status, err)
 	}
 	if err := client.VerifyPIN(kit.PIN()); err != nil {
 		t.Fatal(err)
@@ -138,7 +126,7 @@ func TestConnectionLifecycle(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	carry, err := h.Connect(name)
+	carry, err := d.Connect()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,10 +164,10 @@ func TestConnectionLifecycle(t *testing.T) {
 		t.Fatalf("old connection after reinsert: %v", err)
 	}
 	fresh, _ := selectedCard(t, d)
-	if response, err := fresh.Transmit(readState); err != nil || !bytes.Equal(response, []byte{0x63, 0xC3}) {
+	if response, err := fresh.Transmit(readState); err != nil || !bytes.Equal(response, []byte{0x63, 0xC5}) {
 		t.Fatalf("new session status: %X, %v", response, err)
 	}
-	if err := d.RestoreImage(); !errors.Is(err, sim.ErrBusy) {
+	if err := d.RestoreInitial(); !errors.Is(err, sim.ErrBusy) {
 		t.Fatalf("restore during connection: %v", err)
 	}
 	if err := d.Problems(); err != nil {
@@ -216,7 +204,7 @@ func (l pausingLease) Commit(revision uint64, data []byte) (uint64, store.Public
 func TestCloseAndCancelWhileAnExchangePublishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		repo := pausingRepository{Repository: store.NewMemory(), started: make(chan struct{}), resume: make(chan struct{})}
-		d, _ := createCard(t, repo, "neo-public@1")
+		d, _ := createCard(t, repo, neoModel)
 		conn, client := selectedCard(t, d)
 		transmit := make(chan error, 1)
 		go func() { transmit <- client.VerifyPIN("999999") }()
@@ -272,7 +260,7 @@ func TestChainedWriteAndContinuation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := store.NewMemory()
-			d, kit := createCardFromSpec(t, repo, "card", populatedFusionImage(t))
+			d, kit := createCardFromSpec(t, repo, "card", populatedFusionSpec(t))
 			_, client := selectedCard(t, d)
 			const object = 0x5FC102
 			old, err := client.GetData(object)

@@ -1,4 +1,4 @@
-// Package state handles the simulator's versioned, self-contained snapshot.
+// Package state handles the simulator's versioned snapshot format.
 package state
 
 import (
@@ -6,17 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"reflect"
-	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 )
 
-const Version = 1
+const Version = 3
+
+// ErrSnapshotTooLarge identifies a snapshot that exceeds the repository size limit.
+var ErrSnapshotTooLarge = fmt.Errorf("%w: encoded simulator snapshot exceeds the size limit", store.ErrCorrupt)
 
 type Identity struct {
 	ReaderID string `json:"readerID"`
@@ -24,134 +25,75 @@ type Identity struct {
 }
 
 type Snapshot struct {
-	Version       int             `json:"stateVersion"`
-	Profile       profile.Profile `json:"profile"`
-	ImageID       string          `json:"imageID"`
-	CatalogDigest string          `json:"catalogDigest"`
-	Identity      Identity        `json:"identity"`
-	Initial       profile.State   `json:"initial"`
-	Current       profile.State   `json:"current"`
+	Version  int           `json:"stateVersion"`
+	Model    string        `json:"model"`
+	Identity Identity      `json:"identity"`
+	Initial  profile.State `json:"initial"`
+	Current  profile.State `json:"current"`
 }
 
 func (s Snapshot) Encode() ([]byte, error) {
 	data, err := json.Marshal(s)
-	if err != nil || len(data) > store.MaxStateBytes {
+	if err != nil {
 		return nil, fmt.Errorf("%w: cannot encode simulator snapshot", store.ErrCorrupt)
+	}
+	if len(data) > store.MaxStateBytes {
+		return nil, ErrSnapshotTooLarge
 	}
 	return data, nil
 }
 
-func Decode(data []byte) (Snapshot, error) {
-	var s Snapshot
+// Decode validates the persisted state against the current built-in model.
+func Decode(data []byte, lookup func(string) (profile.Profile, driver.Driver, bool)) (Snapshot, profile.Profile, driver.Driver, error) {
 	if len(data) > store.MaxStateBytes || !utf8.Valid(data) {
-		return s, invalid("snapshot schema")
+		return Snapshot{}, profile.Profile{}, nil, invalid("snapshot encoding")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	value, err := decodeValue(decoder, 0)
-	if err != nil {
-		return s, invalid("snapshot schema")
+
+	// Read the version without interpreting the state of other formats.
+	var header struct {
+		Version *int `json:"stateVersion"`
 	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return s, invalid("snapshot schema")
+	if json.Unmarshal(data, &header) != nil || header.Version == nil {
+		return Snapshot{}, profile.Profile{}, nil, invalid("snapshot header")
 	}
-	header, _ := value.(map[string]any)
-	number, ok := header["stateVersion"].(json.Number)
+	switch *header.Version {
+	case 1, 2:
+		message := fmt.Sprintf("virtual card uses legacy snapshot format version %d", *header.Version)
+		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError(message, store.ErrUnsupportedVersion, true)
+	case Version:
+	default:
+		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot uses an unsupported state version", store.ErrUnsupportedVersion, false)
+	}
+
+	var s Snapshot
+	if json.Unmarshal(data, &s) != nil {
+		return Snapshot{}, profile.Profile{}, nil, invalid("snapshot schema")
+	}
+	// A typed decode can silently discard, normalize, or default fields.
+	canonical, err := s.Encode()
+	if err != nil || !bytes.Equal(data, canonical) {
+		return Snapshot{}, profile.Profile{}, nil, invalid("snapshot encoding")
+	}
+	if s.Identity.Serial == 0 || !hexString(s.Identity.ReaderID, 16) {
+		return Snapshot{}, profile.Profile{}, nil, invalid("identity")
+	}
+	if !profile.ValidModelID(s.Model) {
+		return Snapshot{}, profile.Profile{}, nil, invalid("model ID")
+	}
+	p, impl, ok := lookup(s.Model)
 	if !ok {
-		return s, invalid("stateVersion")
+		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot model ID is unknown to this build", store.ErrUnsupportedVersion, false)
 	}
-	version, err := number.Int64()
-	if err != nil {
-		return s, invalid("stateVersion")
+	if err := driver.Validate(p, impl, s.Initial); err != nil {
+		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot initial state is incompatible with its model", store.ErrCorrupt, false)
 	}
-	if version != Version {
-		return s, fmt.Errorf("%w: simulator state version", store.ErrUnsupportedVersion)
-	}
-	definition, _ := header["profile"].(map[string]any)
-	driver, _ := definition["Driver"].(string)
-	if driver == "" {
-		return s, invalid("driver")
-	}
-	if !profile.SupportedDriver(driver) {
-		return s, fmt.Errorf("%w: simulator driver", store.ErrUnsupportedVersion)
-	}
-	if json.Unmarshal(data, &s) != nil || !matchesEncoding(value, s) {
-		return Snapshot{}, invalid("snapshot schema")
-	}
-	if s.Identity.Serial == 0 || !hexString(s.Identity.ReaderID, 16) ||
-		!profile.ValidVersionedID(s.ImageID) ||
-		strings.ContainsFunc(s.Profile.ReaderName, func(r rune) bool { return !unicode.IsPrint(r) || r == utf8.RuneError }) {
-		return Snapshot{}, invalid("identity")
-	}
-	if err := profile.ValidateInitial(s.Profile, s.Initial); err != nil {
-		return Snapshot{}, invalid("initial profile or state")
-	}
-	if err := profile.Validate(s.Profile, s.Current); err != nil {
-		return Snapshot{}, invalid("current profile or state")
+	if err := driver.Validate(p, impl, s.Current); err != nil {
+		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot current state is incompatible with its model", store.ErrCorrupt, false)
 	}
 	if s.Initial.PIN.Max != s.Current.PIN.Max || s.Initial.PUK.Max != s.Current.PUK.Max || s.Initial.MGM.Max != s.Current.MGM.Max {
-		return Snapshot{}, invalid("retry limits")
+		return Snapshot{}, profile.Profile{}, nil, invalid("retry limits")
 	}
-	return s, nil
-}
-
-// decodeValue preserves exact JSON members and rejects duplicate keys before
-// they can be collapsed by decoding into a struct or map.
-func decodeValue(decoder *json.Decoder, depth int) (any, error) {
-	if depth > 32 {
-		return nil, invalid("snapshot nesting")
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch token {
-	case json.Delim('{'):
-		fields := make(map[string]any)
-		for decoder.More() {
-			key, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			name, ok := key.(string)
-			if _, exists := fields[name]; !ok || exists {
-				return nil, invalid("object field")
-			}
-			fields[name], err = decodeValue(decoder, depth+1)
-			if err != nil {
-				return nil, err
-			}
-		}
-		_, err := decoder.Token()
-		return fields, err
-	case json.Delim('['):
-		items := make([]any, 0)
-		for decoder.More() {
-			item, err := decodeValue(decoder, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, item)
-		}
-		_, err := decoder.Token()
-		return items, err
-	default:
-		return token, nil
-	}
-}
-
-// matchesEncoding catches elements that the typed decoder silently discards
-// or defaults, such as a null cell, an omitted field, or an oversized tuple.
-// Comparing JSON values allows different whitespace and member order.
-func matchesEncoding(input any, s Snapshot) bool {
-	data, err := json.Marshal(s)
-	if err != nil {
-		return false
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var expected any
-	return decoder.Decode(&expected) == nil && reflect.DeepEqual(input, expected)
+	return s, p, impl, nil
 }
 
 func hexString(s string, size int) bool {
@@ -163,5 +105,5 @@ func hexString(s string, size int) bool {
 }
 
 func invalid(field string) error {
-	return fmt.Errorf("%w: invalid simulator %s", store.ErrCorrupt, field)
+	return simdiag.NewSnapshotError("invalid virtual card "+field, store.ErrCorrupt, false)
 }

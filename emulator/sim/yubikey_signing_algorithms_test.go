@@ -17,29 +17,24 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-const (
-	yubiKey543SigningImage = "yubikey5c-nfc-5-4-3-crypto@2"
-	yubiKey573SigningImage = "yubikey5c-nfc-5-7-3-crypto@1"
-)
-
 func TestYubiKey5SigningAlgorithms(t *testing.T) {
-	for _, profile := range []struct {
-		image      string
+	for _, tc := range []struct {
+		model      string
 		algorithms []byte
 	}{
-		{yubiKey543SigningImage, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384}},
-		{yubiKey573SigningImage, []byte{
+		{yubiKey543Model, []byte{piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384}},
+		{yubiKey573Model, []byte{
 			piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgECCP256, piv.AlgECCP384, piv.AlgRSA3072, piv.AlgRSA4096, piv.AlgEd25519,
 		}},
 	} {
-		t.Run(profile.image, func(t *testing.T) {
+		t.Run(tc.model, func(t *testing.T) {
 			repo := consumerRepository(t, "filesystem")
-			device, kit := createTestCard(t, repo, profile.image, "signing-matrix")
+			device, kit := createTestCard(t, repo, tc.model, "signing-matrix")
 			_, runtime, _ := selectTestCard(t, device)
 			adapters.WithManagementCredentials(0, kit.MGM())(runtime.Session)
 			adapter := runtime.Adapter.(*yubikey.Adapter)
-			certificates := make([][]byte, len(profile.algorithms))
-			for i, algorithm := range profile.algorithms {
+			certificates := make([][]byte, len(tc.algorithms))
+			for i, algorithm := range tc.algorithms {
 				slot := piv.Slot(0x82 + i)
 				public, err := adapter.GenerateKey(runtime.Session, slot, algorithm, piv.PinPolicyAlways, piv.TouchPolicyNever)
 				if err != nil {
@@ -59,7 +54,7 @@ func TestYubiKey5SigningAlgorithms(t *testing.T) {
 			reopened := reopenTestCard(t, repo, "signing-matrix")
 			client, runtime, _ := selectTestCard(t, reopened)
 			revision := reopened.Info().Revision
-			for i, algorithm := range profile.algorithms {
+			for i, algorithm := range tc.algorithms {
 				slot := piv.Slot(0x82 + i)
 				got, err := adapter.ReadCertificate(runtime.Session, slot)
 				if err != nil || !bytes.Equal(got, certificates[i]) {
@@ -74,7 +69,7 @@ func TestYubiKey5SigningAlgorithms(t *testing.T) {
 			if reopened.Info().Revision != revision {
 				t.Fatal("signing changed the persisted card revision")
 			}
-			if profile.image == yubiKey573SigningImage {
+			if tc.model == yubiKey573Model {
 				const slot = piv.Slot(0x82) // The first generated RSA-1024 key.
 				if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES192, kit.MGM()); err != nil {
 					t.Fatal(err)
@@ -96,7 +91,7 @@ func TestYubiKey5SigningAlgorithms(t *testing.T) {
 }
 
 func TestYubiKey543CryptoRejectsNewerAlgorithms(t *testing.T) {
-	device, kit := createTestCard(t, consumerRepository(t, "memory"), yubiKey543SigningImage, "earlier-firmware")
+	device, kit := createTestCard(t, consumerRepository(t, "memory"), yubiKey543Model, "earlier-firmware")
 	client, _, conn := selectTestCard(t, device)
 	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {
 		t.Fatal(err)

@@ -14,7 +14,7 @@ import (
 )
 
 func TestFusionRSA3072SigningTransport(t *testing.T) {
-	dev, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-rsa3072-signing")
+	dev, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-rsa3072-signing")
 	conn, client := selectedCard(t, dev)
 	target := fusionRetiredImportTargets()[1] // Slot 83.
 	fixture := newFusionRSAFixture(t, piv.AlgRSA3072, 3072)

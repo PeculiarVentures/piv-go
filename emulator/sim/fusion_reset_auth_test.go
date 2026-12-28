@@ -21,7 +21,7 @@ const (
 )
 
 func TestFusionResetSelectionPreservesManagementAuthorization(t *testing.T) {
-	device, kit := createTestCardFromSpec(t, store.NewMemory(), "fusion-reset-select", populatedFusionImage(t))
+	device, kit := createTestCardFromSpec(t, store.NewMemory(), "fusion-reset-select", populatedFusionSpec(t))
 	conn, client := selectedCard(t, device)
 	if err := conn.Begin(); err != nil {
 		t.Fatal(err)
@@ -57,16 +57,14 @@ func TestFusionResetSelectionPreservesManagementAuthorization(t *testing.T) {
 func TestFusionResetSelectionRequiresScopedManagementAuthorization(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		image       string
 		transaction bool
 		admin       bool
 	}{
-		{"without transaction", "fusion-public@1", false, true},
-		{"without admin selection", "fusion-public@1", true, false},
-		{"split profile", "split-public@1", true, true},
+		{"without transaction", false, true},
+		{"without admin selection", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), tc.image, "fusion-select-scope")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-select-scope")
 			conn, client := selectedCard(t, device)
 			if tc.transaction {
 				if err := conn.Begin(); err != nil {
@@ -95,7 +93,7 @@ func TestFusionResetSelectionRequiresScopedManagementAuthorization(t *testing.T)
 			name = "new connection"
 		}
 		t.Run(name, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), "fusion-public@1", "fusion-select-boundary")
+			device, kit := createTestCard(t, store.NewMemory(), fusionModel, "fusion-select-boundary")
 			conn, client := selectedCard(t, device)
 			if err := conn.Begin(); err != nil {
 				t.Fatal(err)
@@ -140,7 +138,7 @@ func TestFusionResetAbsentObjectClears(t *testing.T) {
 		{"PIV authentication key tag", piv.ObjectPIVAuthKey, 0x6a82, 0x6a82},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createCard(t, store.NewMemory(), "fusion-public@1")
+			device, kit := createCard(t, store.NewMemory(), fusionModel)
 			conn, client := selectedCard(t, device)
 			clear := []byte{0x53, 0}
 			before := device.Info().Revision
@@ -170,7 +168,7 @@ func TestFusionResetAbsentObjectClears(t *testing.T) {
 func TestFusionResetManagementKeyWrite(t *testing.T) {
 	const id = "fusion-reset-mgm"
 	repo := store.NewMemory()
-	device, kit := createCardFromSpec(t, repo, id, populatedFusionImage(t))
+	device, kit := createCardFromSpec(t, repo, id, populatedFusionSpec(t))
 	conn, client := selectedCard(t, device)
 	if err := conn.Begin(); err != nil {
 		t.Fatal(err)
@@ -258,31 +256,6 @@ func TestFusionResetManagementKeyWrite(t *testing.T) {
 	}
 	fusionImportAuthenticate(t, conn, key)
 	fusionImportPut(t, conn, piv.ObjectCHUID, []byte{0x53, 0}, 0x9000)
-}
-
-func TestSplitProfileDoesNotModelFusionResetWrites(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		tag   uint
-		value []byte
-	}{
-		{"management key", fusionManagementObject, fusionManagementKeyObject(piv.AlgAES128, []byte(fusionReplacementTestKey))},
-		{"CCC", piv.ObjectCCC, []byte{0x53, 0}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			device, kit := createCard(t, store.NewMemory(), "split-public@1")
-			conn, client := selectedCard(t, device)
-			selectFusionAdmin(t, conn)
-			fusionImportAuthenticate(t, conn, kit.MGM())
-			before := device.Info().Revision
-			if err := client.PutData(tc.tag, tc.value); !errors.Is(err, sim.ErrUnmodeled) {
-				t.Fatalf("split profile modeled the Fusion reset write to %X", tc.tag)
-			}
-			if device.Info().Revision != before {
-				t.Fatal("unmodeled reset write changed persistent state")
-			}
-		})
-	}
 }
 
 func fusionManagementKeyObject(algorithm byte, key []byte) []byte {

@@ -17,9 +17,13 @@ import (
 )
 
 func TestQualifiedNEOSelectKeepsPINOnce(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), "neo-crypto@2", "neo-select")
-	client, _, conn := selectTestCard(t, device)
 	const slot = piv.SlotKeyManagement
+	spec := sim.Spec{Model: neoModel, Slots: map[piv.Slot]sim.Slot{
+		slot:              {Key: piv.AlgRSA1024, SyntheticCertificate: true},
+		piv.SlotSignature: {Key: piv.AlgRSA2048, SyntheticCertificate: true},
+	}}
+	device, kit := createTestCardFromSpec(t, store.NewMemory(), "neo-select", spec)
+	client, _, conn := selectTestCard(t, device)
 	public := rsaCertificateKey(t, client, slot)
 	alwaysPublic := rsaCertificateKey(t, client, piv.SlotSignature)
 	digest := sha256.Sum256([]byte("NEO reselection test"))
@@ -88,10 +92,10 @@ func rsaCertificateKey(t *testing.T, client *piv.Client, slot piv.Slot) *rsa.Pub
 
 func TestQualifiedRSA2048ResponseFragments(t *testing.T) {
 	for _, tc := range []struct {
-		image  string
+		model  string
 		traces [][]rsaResponseFragment
 	}{
-		{"yubikey4-crypto@2", [][]rsaResponseFragment{
+		{yubiKey4Model, [][]rsaResponseFragment{
 			{{255, 0x6109}, {9, 0x9000}},
 			{{5, 0x61ff}, {255, 0x6104}, {4, 0x9000}},
 			{{16, 0x61f8}, {248, 0x9000}},
@@ -99,7 +103,7 @@ func TestQualifiedRSA2048ResponseFragments(t *testing.T) {
 			{{105, 0x619f}, {159, 0x9000}},
 			{{95, 0x61a9}, {169, 0x9000}},
 		}},
-		{"yubikey5c-nfc-5-4-3-crypto@3", [][]rsaResponseFragment{
+		{yubiKey543Model, [][]rsaResponseFragment{
 			{{255, 0x6109}, {9, 0x9000}},
 			{{3, 0x6100}, {256, 0x6105}, {5, 0x9000}},
 			{{49, 0x61d7}, {215, 0x9000}},
@@ -108,12 +112,16 @@ func TestQualifiedRSA2048ResponseFragments(t *testing.T) {
 			{{164, 0x6164}, {100, 0x9000}},
 		}},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), tc.image, "rsa-fragments")
-			client, rt, conn := selectTestCard(t, device)
+		t.Run(tc.model, func(t *testing.T) {
 			const slot = piv.SlotSignature
+			spec := sim.Spec{Model: tc.model}
+			if tc.model == yubiKey4Model {
+				spec.Slots = map[piv.Slot]sim.Slot{slot: {Key: piv.AlgRSA2048, SyntheticCertificate: true}}
+			}
+			device, kit := createTestCardFromSpec(t, store.NewMemory(), "rsa-fragments", spec)
+			client, rt, conn := selectTestCard(t, device)
 			var public *rsa.PublicKey
-			if tc.image == "yubikey4-crypto@2" {
+			if tc.model == yubiKey4Model {
 				public = rsaCertificateKey(t, client, slot)
 			} else {
 				adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
@@ -130,7 +138,7 @@ func TestQualifiedRSA2048ResponseFragments(t *testing.T) {
 				t.Fatalf("signature with unverified PIN: %v", err)
 			}
 			opts := piv.RSAPSSOptions{Hash: crypto.SHA256, MGF1Hash: crypto.SHA256, SaltLength: sha256.Size}
-			// Check every observed shape in the profile, then the start of the next cycle.
+			// Check every observed shape for the model, then the start of the next cycle.
 			for i := range len(tc.traces) + 1 {
 				want := tc.traces[i%len(tc.traces)]
 				recorder.fragments = nil

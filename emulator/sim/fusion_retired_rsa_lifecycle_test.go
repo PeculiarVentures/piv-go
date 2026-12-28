@@ -66,7 +66,7 @@ func testFusionRetiredVendorRSAImportLifecycle(t *testing.T, target, neighbor fu
 		t.Fatal(err)
 	}
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, client := selectedCard(t, device)
 	importFusionAdapterFixture(t, conn, kit, neighbor, neighborFixture)
 	importFusionAdapterFixture(t, conn, kit, target, fixture)

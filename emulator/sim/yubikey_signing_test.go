@@ -9,10 +9,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"errors"
 	"math/big"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,18 +19,18 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-const yubiKeySigningImage = "yubikey5c-nfc-5-4-3-crypto@1"
-
 func TestYubiKeyP256SigningAndCertificateSurviveReopen(t *testing.T) {
 	for _, backend := range []string{"memory", "filesystem"} {
 		t.Run(backend, func(t *testing.T) {
 			repo := consumerRepository(t, backend)
-			device, kit := createTestCard(t, repo, yubiKeySigningImage, "signing")
+			device, kit := createTestCard(t, repo, yubiKey543Model, "signing")
 			client, rt, _ := selectTestCard(t, device)
 			adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 			adapter := rt.Adapter.(*yubikey.Adapter)
@@ -89,7 +88,7 @@ func TestYubiKeyP256SigningAndCertificateSurviveReopen(t *testing.T) {
 			if err := conn.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := reopened.RestoreImage(); err != nil {
+			if err := reopened.RestoreInitial(); err != nil {
 				t.Fatal(err)
 			}
 			_, rt, _ = selectTestCard(t, reopened)
@@ -102,7 +101,7 @@ func TestYubiKeyP256SigningAndCertificateSurviveReopen(t *testing.T) {
 }
 
 func TestYubiKeyP256SigningPINPolicies(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), yubiKeySigningImage, "signing-policy")
+	device, kit := createTestCard(t, store.NewMemory(), yubiKey543Model, "signing-policy")
 	client, rt, conn := selectTestCard(t, device)
 	adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 	adapter := rt.Adapter.(*yubikey.Adapter)
@@ -172,7 +171,7 @@ func TestYubiKeyP256SigningPINPolicies(t *testing.T) {
 }
 
 func TestYubiKeyP256SigningDigestAndTouch(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), yubiKeySigningImage, "signing-digest")
+	device, kit := createTestCard(t, store.NewMemory(), yubiKey543Model, "signing-digest")
 	client, rt, conn := selectTestCard(t, device)
 	adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 	adapter := rt.Adapter.(*yubikey.Adapter)
@@ -189,9 +188,11 @@ func TestYubiKeyP256SigningDigestAndTouch(t *testing.T) {
 	if _, err := client.Authenticate(piv.AlgECCP256, slot, append(digest[:], 0)); !iso7816.IsStatus(err, 0x6a80) {
 		t.Fatalf("oversized P-256 digest: %v", err)
 	}
-	cmd := &iso7816.Command{Ins: 0x87, P1: piv.AlgECCP256, P2: byte(slot), Le: 256,
-		Data: iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x81, digest[:]))}
-	assertAPDUStatus(t, conn, cmd, 0x6a80)
+	cmd := privateOperationAPDU(piv.AlgECCP256, slot, false, 0x81, digest[:])
+	signature = privateOperationOutput(t, conn, cmd)
+	if !ecdsa.VerifyASN1(key.(*ecdsa.PublicKey), digest[:], signature) {
+		t.Fatal("signature from a request without a response placeholder did not verify")
+	}
 	for _, touch := range []byte{piv.TouchPolicyAlways, piv.TouchPolicyCached} {
 		if _, err := adapter.GenerateKey(rt.Session, slot, piv.AlgECCP256, piv.PinPolicyNever, touch); err != nil {
 			t.Fatal(err)
@@ -204,7 +205,7 @@ func TestYubiKeyP256SigningDigestAndTouch(t *testing.T) {
 
 func TestYubiKeySigningSnapshotRejectsMismatchedKey(t *testing.T) {
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, yubiKeySigningImage, "invalid-key")
+	device, kit := createTestCard(t, repo, yubiKey543Model, "invalid-key")
 	_, rt, _ := selectTestCard(t, device)
 	adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 	adapter := rt.Adapter.(*yubikey.Adapter)
@@ -224,24 +225,24 @@ func TestYubiKeySigningSnapshotRejectsMismatchedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var snapshot map[string]any
-	if err := json.Unmarshal(data, &snapshot); err != nil {
+	snapshot, _, _, err := state.Decode(data, vendors.Lookup)
+	if err != nil {
 		t.Fatal(err)
 	}
-	current := snapshot["current"].(map[string]any)
-	savedSlot := current["Slots"].(map[string]any)[strconv.Itoa(int(slot))].(map[string]any)
-	if _, ok := savedSlot["PrivateKeyPKCS8"]; !ok {
+	savedSlot := snapshot.Current.Slots[byte(slot)]
+	if len(savedSlot.PrivateKeyPKCS8) == 0 {
 		t.Fatal("snapshot does not contain generated test key material")
 	}
 	unrelated, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedSlot["PrivateKeyPKCS8"], err = x509.MarshalPKCS8PrivateKey(unrelated)
+	savedSlot.PrivateKeyPKCS8, err = x509.MarshalPKCS8PrivateKey(unrelated)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err = json.Marshal(snapshot)
+	snapshot.Current.Slots[byte(slot)] = savedSlot
+	data, err = snapshot.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +256,7 @@ func TestYubiKeySigningSnapshotRejectsMismatchedKey(t *testing.T) {
 	if opened != nil {
 		defer opened.Close()
 	}
-	if !errors.Is(err, store.ErrCorrupt) {
+	if !errors.Is(err, store.ErrCorrupt) || !strings.Contains(err.Error(), "current state") {
 		t.Fatalf("open with mismatched key and public metadata: %v", err)
 	}
 }

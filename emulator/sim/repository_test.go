@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -40,5 +41,20 @@ func TestRepositoryErrorClassificationDoesNotExposeDiagnostics(t *testing.T) {
 				t.Fatal("repository failure exposed private diagnostics")
 			}
 		})
+	}
+}
+
+func TestUnsupportedSnapshotFromRepositoryRecommendsCompatibleBuild(t *testing.T) {
+	const privatePath = "private-snapshot-path"
+	cause := errors.Join(store.ErrUnsupportedVersion, &fs.PathError{Op: "open", Path: privatePath, Err: fs.ErrPermission})
+	err := snapshotOpenError(repositoryError("load snapshot", cause))
+	if !errors.Is(err, store.ErrUnsupportedVersion) || !strings.Contains(err.Error(), "compatible or newer piv build") ||
+		!strings.Contains(err.Error(), "piv sim create") || strings.Contains(err.Error(), privatePath) {
+		t.Fatal("repository version failure did not provide safe recovery guidance")
+	}
+	message, hint := simdiag.Describe(cause)
+	if !strings.Contains(message, "unsupported version") || !strings.Contains(hint, "compatible or newer piv build") ||
+		strings.Contains(message+hint, privatePath) {
+		t.Fatal("snapshot diagnostic exposed repository details or omitted the fallback reason")
 	}
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -89,15 +88,12 @@ func TestKeyGenerateChecksFusionAfterLostResponse(t *testing.T) {
 		{name: "direct missing object statuses", fault: sim.FaultDropAfterCommit, mode: "absence statuses", connections: 2, found: true, present: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			image, err := catalog.Builtin().Image("fusion-public@1")
+			spec := sim.Spec{Model: "safenet-fusion-4.00"}
+			credentials, err := sim.NewTestCredentials(spec.Model)
 			if err != nil {
 				t.Fatal(err)
 			}
-			credentials, err := sim.NewTestCredentials(image)
-			if err != nil {
-				t.Fatal(err)
-			}
-			device, err := sim.Create(t.Context(), store.NewMemory(), "fusion-lost-generation", image, credentials)
+			device, err := sim.Create(t.Context(), store.NewMemory(), "fusion-lost-generation", spec, credentials)
 			if err != nil {
 				t.Fatal(err)
 			}

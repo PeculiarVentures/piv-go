@@ -70,7 +70,7 @@ func testFusionImportTargets(t *testing.T, targets []fusionImportTarget, newFixt
 		unrelatedMirror = 0xfff30d
 	)
 	repo := store.NewMemory()
-	dev, kit := createTestCard(t, repo, "fusion-public@1", id)
+	dev, kit := createTestCard(t, repo, fusionModel, id)
 	client, _, conn := selectTestCard(t, dev)
 	selectFusionAdmin(t, conn)
 	fusionImportAuthenticate(t, conn, kit.MGM())

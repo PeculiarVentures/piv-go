@@ -4,18 +4,19 @@ package sim
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/state"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/vendors"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
+	"github.com/PeculiarVentures/piv-go/internal/simdiag"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
@@ -24,16 +25,16 @@ var (
 	ErrClosed             = store.ErrClosed
 	ErrRemoved            = errors.New("sim: card was removed")
 	ErrUnusable           = errors.New("sim: connection is unusable")
-	ErrUnmodeled          = errors.New("sim: command is not modeled")
 	ErrTransport          = errors.New("sim: transport exchange failed")
 	ErrNoTransaction      = errors.New("sim: no transaction to end")
-	ErrProfileMismatch    = errors.New("sim: unexpected card profile")
-	ErrReaderNotFound     = errors.New("sim: reader not found")
-	ErrDuplicateReader    = errors.New("sim: duplicate reader")
+	ErrModelMismatch      = errors.New("sim: unexpected card model")
 	ErrInvalidFault       = errors.New("sim: invalid fault")
 	ErrUnusedFaults       = errors.New("sim: planned faults were not used")
 	ErrDurabilityDegraded = errors.New("sim: snapshot durability degraded")
 )
+
+// ErrUnmodeled indicates that the simulator does not model an APDU exchange.
+var ErrUnmodeled = errors.New("sim: command is not modeled")
 
 // ErrRepositoryIO identifies repository failures without a more specific
 // public classification. The underlying diagnostics are kept private.
@@ -42,8 +43,7 @@ var ErrRepositoryIO = errors.New("sim: repository I/O failure")
 // Info is a copy of the public metadata and diagnostic counters of a card.
 type Info struct {
 	ID                 string             `json:"id"`
-	ProfileID          string             `json:"profileID"`
-	ImageID            string             `json:"imageID"`
+	Model              string             `json:"model"`
 	AdapterKey         string             `json:"adapterKey"`
 	ReaderName         string             `json:"readerName"`
 	ReaderID           string             `json:"readerID"`
@@ -56,15 +56,15 @@ type Info struct {
 }
 
 type options struct {
-	expectedProfile string
+	expectedModel string
 }
 
 // Option configures the simulator before it opens a card.
 type Option func(*options)
 
-// WithExpectedProfile rejects a card from a different profile.
-func WithExpectedProfile(id string) Option {
-	return func(opts *options) { opts.expectedProfile = id }
+// WithExpectedModel rejects a card from a different model.
+func WithExpectedModel(id string) Option {
+	return func(opts *options) { opts.expectedModel = id }
 }
 
 func checkOptions(p profile.Profile, opts []Option) error {
@@ -74,8 +74,8 @@ func checkOptions(p profile.Profile, opts []Option) error {
 			opt(&cfg)
 		}
 	}
-	if cfg.expectedProfile != "" && cfg.expectedProfile != p.ID {
-		return ErrProfileMismatch
+	if cfg.expectedModel != "" && cfg.expectedModel != p.ID {
+		return ErrModelMismatch
 	}
 	return nil
 }
@@ -85,10 +85,12 @@ type Device struct {
 	gate        chan struct{}
 	lease       store.Lease
 	id          string
+	profile     profile.Profile
+	driver      driver.Driver
 	snapshot    state.Snapshot
 	revision    uint64
 	readerName  string
-	session     cardSession
+	session     driver.Session
 	active      *Conn
 	connections uint64
 	stopped     error
@@ -103,39 +105,28 @@ type Device struct {
 func (*Device) String() string   { return "sim.Device" }
 func (*Device) GoString() string { return "sim.Device" }
 
-// Create validates and publishes a new virtual card with explicit synthetic credentials.
-func Create(ctx context.Context, repo store.Repository, id string, image catalog.ImageSpec, creds *Credentials, opts ...Option) (*Device, error) {
-	p, initial, err := profile.Resolve(profile.Spec(image))
+// Create validates and publishes a new virtual card. Nil creds uses the model’s
+// factory test credentials.
+func Create(ctx context.Context, repo store.Repository, id string, spec Spec, creds *Credentials, opts ...Option) (*Device, error) {
+	p, impl, err := resolveModel(spec.Model)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	// Digest resolved public data before introducing synthetic credentials.
-	public, err := json.Marshal(struct {
-		Profile profile.Profile
-		Image   profile.State
-	}{p, initial})
+	initial, err := initialState(ctx, p, impl, spec, creds)
 	if err != nil {
-		return nil, fmt.Errorf("%w: cannot encode simulator image", store.ErrCorrupt)
-	}
-	digest := sha256.Sum256(public)
-	if err := fillCredentials(p, &initial, creds); err != nil {
-		return nil, err
-	}
-	if err := seedYubiKeySigningFixtures(p, &initial); err != nil {
-		return nil, err
-	}
-	if err := profile.ValidateInitial(p, initial); err != nil {
 		return nil, err
 	}
 	s := state.Snapshot{
-		Version: state.Version, Profile: p, ImageID: image.ID,
-		CatalogDigest: hex.EncodeToString(digest[:]), Identity: newIdentity(),
+		Version: state.Version, Model: p.ID, Identity: newIdentity(spec.Serial),
 		Initial: initial, Current: initial.Clone(),
 	}
 	data, err := s.Encode()
+	if errors.Is(err, state.ErrSnapshotTooLarge) {
+		return nil, errors.New("sim: encoded card specification exceeds the snapshot size limit")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -143,20 +134,20 @@ func Create(ctx context.Context, repo store.Repository, id string, image catalog
 	if err != nil {
 		return nil, repositoryError("create card", err)
 	}
-	d := newDevice(lease, s, 1)
+	d := newDevice(lease, p, impl, s, 1)
 	d.notePublication(publication, Event{RevisionAfter: 1})
 	return d, nil
 }
 
-// Open acquires an existing card and validates its self-contained snapshot.
+// Open acquires an existing card and validates its snapshot against the built-in model.
 func Open(ctx context.Context, repo store.Repository, id string, opts ...Option) (*Device, error) {
 	lease, err := repo.Open(ctx, id)
 	if err != nil {
-		return nil, repositoryError("open card", err)
+		return nil, snapshotOpenError(repositoryError("open card", err))
 	}
 	d, err := loadDevice(lease, opts)
 	if err != nil {
-		return nil, errors.Join(err, repositoryError("close lease", lease.Close()))
+		return nil, errors.Join(snapshotOpenError(err), repositoryError("close lease", lease.Close()))
 	}
 	return d, nil
 }
@@ -169,36 +160,43 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 	if revision == 0 {
 		return nil, fmt.Errorf("%w: invalid revision", store.ErrCorrupt)
 	}
-	s, err := state.Decode(data)
+	s, p, impl, err := state.Decode(data, vendors.Lookup)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOptions(s.Profile, opts); err != nil {
+	if err := checkOptions(p, opts); err != nil {
 		return nil, err
 	}
-	return newDevice(lease, s, revision), nil
+	return newDevice(lease, p, impl, s, revision), nil
 }
 
-func newDevice(lease store.Lease, s state.Snapshot, revision uint64) *Device {
+func snapshotOpenError(err error) error {
+	if _, hint := simdiag.Describe(err); hint != "" {
+		// Open passes simulator errors or repository errors sanitized by repositoryError.
+		return fmt.Errorf("%w (%s)", err, hint)
+	}
+	return err
+}
+
+func newDevice(lease store.Lease, p profile.Profile, impl driver.Driver, s state.Snapshot, revision uint64) *Device {
 	id := lease.ID()
 	return &Device{
-		gate: make(chan struct{}, 1), lease: lease, id: id, snapshot: s, revision: revision,
-		readerName: fmt.Sprintf("%s [%s:%s]", s.Profile.ReaderName, id, s.Identity.ReaderID),
-		session:    newCardSession(s.Profile),
+		gate: make(chan struct{}, 1), lease: lease, id: id, profile: p, driver: impl, snapshot: s, revision: revision,
+		readerName: fmt.Sprintf("%s [%s:%s]", p.ReaderName, id, s.Identity.ReaderID),
+		session:    driver.NewSession(p),
 		events:     eventLog{entries: make([]Event, 256)},
 	}
 }
 
-func newIdentity() state.Identity {
+func newIdentity(serial uint32) state.Identity {
 	var readerID [16]byte
-	var serial [4]byte
+	var generated [4]byte
 	_, _ = rand.Read(readerID[:])
-	var n uint32
-	for n == 0 {
-		_, _ = rand.Read(serial[:])
-		n = binary.BigEndian.Uint32(serial[:])
+	for serial == 0 {
+		_, _ = rand.Read(generated[:])
+		serial = binary.BigEndian.Uint32(generated[:])
 	}
-	return state.Identity{ReaderID: hex.EncodeToString(readerID[:]), Serial: n}
+	return state.Identity{ReaderID: hex.EncodeToString(readerID[:]), Serial: serial}
 }
 
 func (d *Device) lock()   { d.gate <- struct{}{} }
@@ -217,7 +215,7 @@ func (d *Device) Connect() (*Conn, error) {
 	d.connections++
 	conn := &Conn{dev: d, number: d.connections}
 	d.active = conn
-	if d.session != newCardSession(d.snapshot.Profile) {
+	if !reflect.DeepEqual(d.session, driver.NewSession(d.profile)) {
 		d.events.append(Event{Kind: "session-carried", Connection: conn.number, RevisionBefore: d.revision, RevisionAfter: d.revision})
 	}
 	return conn, nil
@@ -229,9 +227,9 @@ func (d *Device) Info() Info {
 	defer d.unlock()
 	s := d.snapshot
 	return Info{
-		ID: d.id, ProfileID: s.Profile.ID, ImageID: s.ImageID, AdapterKey: s.Profile.AdapterKey,
+		ID: d.id, Model: d.profile.ID, AdapterKey: d.profile.AdapterKey,
 		ReaderName: d.readerName, ReaderID: s.Identity.ReaderID, Serial: s.Identity.Serial,
-		ATR: slices.Clone(s.Profile.ATR), Revision: d.revision, Counters: counters(s.Current),
+		ATR: slices.Clone(d.profile.ATR), Revision: d.revision, Counters: counters(s.Current),
 		DurabilityDegraded: d.durabilityDegraded, DroppedEvents: d.events.dropped(),
 	}
 }
@@ -260,9 +258,6 @@ func (d *Device) InjectFault(fault Fault) error {
 	if d.stopped != nil {
 		return d.stopped
 	}
-	if fault.Point == FaultRefuseGenerateKey && !d.snapshot.Profile.FusionCrypto {
-		return ErrInvalidFault
-	}
 	d.faults = append(d.faults, pendingFault{fault: fault, remaining: fault.Occurrence})
 	return nil
 }
@@ -281,14 +276,16 @@ func (d *Device) Reinsert() error {
 
 func (d *Device) resetSession() {
 	if d.active != nil {
-		d.active.retire(ErrRemoved)
+		d.active.retire(ErrRemoved, driver.BoundaryReset)
+	} else {
+		d.driver.Boundary(d.profile, &d.session, driver.Boundary{Kind: driver.BoundaryReset})
 	}
-	d.session = newCardSession(d.snapshot.Profile)
+	d.session = driver.NewSession(d.profile)
 }
 
-// RestoreImage publishes the initial image and resets the session. The device
+// RestoreInitial publishes the initial state and resets the session. The device
 // must have no active connection.
-func (d *Device) RestoreImage() error {
+func (d *Device) RestoreInitial() error {
 	d.lock()
 	defer d.unlock()
 	if d.stopped != nil {
@@ -367,7 +364,7 @@ func (d *Device) stop(cause error) {
 	}
 	d.stopped = cause
 	if d.active != nil {
-		d.active.retire(cause)
+		d.active.retire(cause, driver.BoundaryDamage)
 	}
 	d.closeErr = repositoryError("close lease", d.lease.Close())
 	d.lease = nil

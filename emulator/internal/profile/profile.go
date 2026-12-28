@@ -1,34 +1,23 @@
-// Package profile defines materialized card profiles and their synthetic fixtures.
+// Package profile defines the simulator’s shared model definition and card state.
 package profile
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"slices"
 
-	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 const (
-	FusionDriver  = "safenet-fusion@1"
-	YubiKeyDriver = "yubikey@1"
+	PIV     = "piv"
+	PIVData = "piv.data"
 
-	PIV        = "piv"
-	Admin      = "admin"
-	Vendor     = "vendor"
-	OTP        = "otp"
-	Management = "management"
-
-	PIVData         = "piv.data"
-	SafeNetMetadata = "safenet.metadata"
-
-	PIV53          = "piv-53"
-	Raw            = "raw"
-	Computed       = "computed"
-	CertificateDER = "certificate-der"
-	Absent         = "absent"
-	Malformed      = "malformed"
+	PIV53    = "piv-53"
+	Raw      = "raw"
+	Computed = "computed"
+	Absent   = "absent"
 
 	MaxSnapshotBytes = 1 << 20
 )
@@ -38,11 +27,18 @@ type Source struct {
 	Ref  string
 }
 
+// Evidence records the origin and scope of a modeled behavior.
+type Evidence struct {
+	Kind     string `json:"kind"`
+	Ref      string `json:"ref"`
+	Behavior string `json:"behavior"`
+}
+
 type Version [3]byte
 
 const (
-	referenceBytes6To8 = "bytes-6-to-8"
-	referenceASCII6To8 = "ascii-6-to-8"
+	ReferenceBytes6To8 = "bytes-6-to-8"
+	ReferenceASCII6To8 = "ascii-6-to-8"
 )
 
 type RetryLimits struct {
@@ -103,10 +99,9 @@ type AbsenceRule struct {
 	Source      Source
 }
 
-// Profile is the resolved definition saved with each card.
+// Profile is the resolved built-in definition used by a virtual card.
 type Profile struct {
 	ID                   string
-	Driver               string
 	ReaderName           string
 	AdapterKey           string
 	ATR                  []byte
@@ -115,15 +110,11 @@ type Profile struct {
 	Extended             bool
 	MaxCommand           int
 	MaxResponse          int
+	ManagementAlgorithm  byte
+	FactoryManagementKey []byte
+	TracksPINFresh       bool
 	Le                   string
-	PUTDataChaining      bool
 	SelectMissingSW      uint16
-	UnselectedAdminSW    uint16
-	ManagementRejectedSW uint16
-	YubiKeyMetadataSW    uint16
-	YubiKeySerialSW      uint16
-	YubiKeyPUKStatusSW   uint16
-	OTPSerial            bool
 	Applets              []Applet
 	Cells                map[string]CellRule
 	Bindings             []Binding
@@ -132,46 +123,22 @@ type Profile struct {
 	PUK                  RetryLimits
 	MGM                  RetryLimits
 	Source               Source
-	// FusionQualifiedReads enables the Fusion wire forms added after the first snapshots.
-	FusionQualifiedReads bool `json:",omitempty"`
-	FusionLifecycle      bool `json:",omitempty"`
-	FusionCrypto         bool `json:",omitempty"`
+	Evidence             []Evidence
 
 	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
 	// rather than 00, when more than 255 bytes remain.
 	MaxContinuationResponse int  `json:",omitempty"`
 	SaturateResponseHint    bool `json:",omitempty"`
 	// Some cards report the counter on empty VERIFY even after authentication.
-	PINStatusAlwaysCounter bool   `json:",omitempty"`
-	YubiKeyOCCMetadataSW   uint16 `json:",omitempty"`
-	YubiKeyUSBMask         byte   `json:",omitempty"`
-	// A nonzero mask enables paged Management READ CONFIG and supplies both USB and NFC capability masks.
-	YubiKeyPagedConfigMask uint16 `json:",omitempty"`
-
-	// A nonempty algorithm list opts the profile into native YubiKey PIV mutations.
-	YubiKeyAlgorithms          []byte `json:",omitempty"`
-	YubiKeyDeleteKey           bool   `json:",omitempty"`
-	YubiKeyManagementAlgorithm byte   `json:",omitempty"`
-	YubiKeyQualifiedCrypto     bool   `json:",omitempty"`
-	YubiKeyX25519Agreement     bool   `json:",omitempty"`
-	YubiKeyImportAlgorithms    []byte `json:",omitempty"`
+	PINStatusAlwaysCounter bool `json:",omitempty"`
 	// PreservePINOnSelect keeps PIN Once verified across successful SELECTs.
 	PreservePINOnSelect bool `json:",omitempty"`
-	// RSA2048FirstResponseChunks lists observed lengths for the first response frame.
-	RSA2048FirstResponseChunks []int `json:",omitempty"`
-	// SigningAlgorithms lists the PIV algorithms enabled for signing.
-	SigningAlgorithms []byte `json:",omitempty"`
-	// InitialSigningKeys provisions fixture keys for legacy crypto images.
-	InitialSigningKeys map[byte]byte `json:",omitempty"`
 }
 
 func (p Profile) Clone() Profile {
+	p.Evidence = slices.Clone(p.Evidence)
 	p.ATR = bytes.Clone(p.ATR)
-	p.YubiKeyAlgorithms = bytes.Clone(p.YubiKeyAlgorithms)
-	p.YubiKeyImportAlgorithms = bytes.Clone(p.YubiKeyImportAlgorithms)
-	p.RSA2048FirstResponseChunks = append([]int(nil), p.RSA2048FirstResponseChunks...)
-	p.SigningAlgorithms = bytes.Clone(p.SigningAlgorithms)
-	p.InitialSigningKeys = maps.Clone(p.InitialSigningKeys)
+	p.FactoryManagementKey = bytes.Clone(p.FactoryManagementKey)
 	if p.Firmware != nil {
 		v := *p.Firmware
 		p.Firmware = &v
@@ -189,24 +156,6 @@ func (p Profile) Clone() Profile {
 	p.Bindings = append([]Binding(nil), p.Bindings...)
 	p.Absence = append([]AbsenceRule(nil), p.Absence...)
 	return p
-}
-
-// UsesLegacyYubiKeyCrypto reports whether lifecycle commands are enabled on a
-// qualified YubiKey NEO or YubiKey 4, which lack native PIV metadata.
-func (p Profile) UsesLegacyYubiKeyCrypto() bool {
-	return p.YubiKeyQualifiedCrypto && p.Firmware != nil && p.Firmware[0] < 5
-}
-
-func (p Profile) ImportsYubiKeyAlgorithm(algorithm byte) bool {
-	return (p.YubiKeyQualifiedCrypto && algorithm == piv.AlgECCP256) || slices.Contains(p.YubiKeyImportAlgorithms, algorithm)
-}
-
-func (p Profile) RetainsPrivateKey(algorithm byte) bool {
-	return (p.YubiKeyX25519Agreement && algorithm == piv.AlgX25519) || slices.Contains(p.SigningAlgorithms, algorithm)
-}
-
-func (p Profile) HasPrivateKeyOperations() bool {
-	return p.YubiKeyX25519Agreement || len(p.SigningAlgorithms) != 0
 }
 
 func (p Profile) Applet(name string) (Applet, bool) {
@@ -228,9 +177,8 @@ func (p Profile) Binding(address Address) (Binding, bool) {
 }
 
 type Cell struct {
-	Present   bool
-	Data      []byte
-	Malformed bool
+	Present bool
+	Data    []byte
 }
 
 type Slot struct {
@@ -244,14 +192,6 @@ type Slot struct {
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
 }
 
-func (s Slot) RestorePrivateKey() (cardcrypto.Key, error) {
-	algorithm := YubiKeyCryptoAlgorithm(s.Algorithm)
-	if s.Imported {
-		return cardcrypto.ParseImportedPKCS8(algorithm, s.PrivateKeyPKCS8)
-	}
-	return cardcrypto.ParsePKCS8(algorithm, s.PrivateKeyPKCS8)
-}
-
 type Retry struct {
 	Value   []byte
 	Max     int
@@ -259,6 +199,7 @@ type Retry struct {
 	Blocked bool
 }
 
+// State retains the built-in cards' version 3 fields.
 type State struct {
 	Cells            map[string]Cell
 	Slots            map[byte]Slot
@@ -270,6 +211,10 @@ type State struct {
 	// Native YubiKey management authentication has no retry counter.
 	ManagementAlgorithm byte   `json:",omitempty"`
 	ManagementKey       []byte `json:",omitempty"`
+
+	// A driver that uses Vendor validates its own payload before publication
+	// and on reopen. The built-in v3 models keep it empty.
+	Vendor json.RawMessage `json:",omitempty"`
 }
 
 func (s State) Clone() State {
@@ -293,6 +238,7 @@ func (s State) Clone() State {
 	s.PUK.Value = bytes.Clone(s.PUK.Value)
 	s.MGM.Value = bytes.Clone(s.MGM.Value)
 	s.ManagementKey = bytes.Clone(s.ManagementKey)
+	s.Vendor = bytes.Clone(s.Vendor)
 	return s
 }
 
@@ -311,54 +257,8 @@ func ManagementKeySize(algorithm byte) int {
 	}
 }
 
-// YubiKeyDefaultPINPolicy returns the default PIN policy for a PIV slot.
-func YubiKeyDefaultPINPolicy(reference piv.Slot) byte {
-	switch reference {
-	case piv.SlotSignature:
-		return piv.PinPolicyAlways
-	case piv.SlotCardAuth:
-		return piv.PinPolicyNever
-	default:
-		return piv.PinPolicyOnce
-	}
-}
-
-// YubiKeyCryptoAlgorithm maps a native generation identifier to a key type.
-func YubiKeyCryptoAlgorithm(algorithm byte) cardcrypto.Algorithm {
-	switch algorithm {
-	case piv.AlgRSA1024:
-		return cardcrypto.RSA1024
-	case piv.AlgRSA2048:
-		return cardcrypto.RSA2048
-	case piv.AlgRSA3072:
-		return cardcrypto.RSA3072
-	case piv.AlgRSA4096:
-		return cardcrypto.RSA4096
-	case piv.AlgECCP256:
-		return cardcrypto.ECDSAP256
-	case piv.AlgECCP384:
-		return cardcrypto.ECDSAP384
-	case piv.AlgEd25519:
-		return cardcrypto.Ed25519
-	case piv.AlgX25519:
-		return cardcrypto.X25519
-	default:
-		return ""
-	}
-}
-
-// Spec is an image composed from named cells and optional initial retry overrides.
-type Spec struct {
-	ID        string
-	ProfileID string
-	Cells     map[string]CellSpec
-	Retries   RetrySpec
-	// FusionGeneration seeds synthetic presence markers by vendor object ID.
-	FusionGeneration map[uint]FusionGenerationState
-}
-
 // FusionGenerationState tracks the independently cleared 7F48 and 7F49
-// objects. Presence is synthetic and carries no key material.
+// objects.
 type FusionGenerationState struct {
 	PrivatePresent bool
 	PublicPresent  bool
@@ -370,35 +270,7 @@ type FusionGenerationObject struct {
 	FusionGenerationState
 	Algorithm       byte   `json:",omitempty"`
 	PrivateKeyPKCS8 []byte `json:",omitempty"`
-	Imported        bool   `json:",omitempty"` // Omitted in legacy snapshots.
+	Imported        bool   `json:",omitempty"`
 	// Incomplete marks the observed failed P-384 generation state in slot 9A.
 	Incomplete bool `json:",omitempty"`
-}
-
-// CellSpec supplies either an artifact reference or bytes in the named format.
-// An omitted cell and the Absent format both initialize an absent value.
-type CellSpec struct {
-	ArtifactID string
-	Format     string
-	Data       []byte
-}
-
-// RetrySpec overrides the profile's default counters. A nil field keeps the default.
-type RetrySpec struct {
-	PIN *RetryInit
-	PUK *RetryInit
-	MGM *RetryInit
-}
-
-// RetryInit records the configured limit and the initial number of attempts left.
-type RetryInit struct {
-	Max  int
-	Left int
-}
-
-type Artifact struct {
-	ID     string
-	Format string
-	Data   []byte
-	Source Source
 }

@@ -19,20 +19,24 @@ import (
 
 func TestQualifiedYubiKeyECDH(t *testing.T) {
 	for _, test := range []struct {
-		image     string
+		model     string
 		algorithm byte
 		slot      piv.Slot
 		curve     ecdh.Curve
 		generate  bool
 	}{
-		{"neo-crypto@2", piv.AlgECCP256, piv.SlotAuthentication, ecdh.P256(), false},
-		{"yubikey4-crypto@2", piv.AlgECCP256, piv.SlotAuthentication, ecdh.P256(), false},
-		{"yubikey4-crypto@2", piv.AlgECCP384, piv.SlotKeyManagement, ecdh.P384(), false},
-		{"yubikey5c-nfc-5-4-3-crypto@3", piv.AlgECCP256, piv.SlotAuthentication, ecdh.P256(), true},
-		{"yubikey5c-nfc-5-4-3-crypto@3", piv.AlgECCP384, piv.SlotKeyManagement, ecdh.P384(), true},
+		{neoModel, piv.AlgECCP256, piv.SlotAuthentication, ecdh.P256(), false},
+		{yubiKey4Model, piv.AlgECCP256, piv.SlotAuthentication, ecdh.P256(), false},
+		{yubiKey4Model, piv.AlgECCP384, piv.SlotKeyManagement, ecdh.P384(), false},
+		{yubiKey543Model, piv.AlgECCP256, piv.SlotAuthentication, ecdh.P256(), true},
+		{yubiKey543Model, piv.AlgECCP384, piv.SlotKeyManagement, ecdh.P384(), true},
 	} {
-		t.Run(test.image+"/"+test.slot.String(), func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), test.image, "agreement")
+		t.Run(test.model+"/"+test.slot.String(), func(t *testing.T) {
+			spec := sim.Spec{Model: test.model}
+			if !test.generate {
+				spec.Slots = map[piv.Slot]sim.Slot{test.slot: {Key: test.algorithm, SyntheticCertificate: true}}
+			}
+			device, kit := createTestCardFromSpec(t, store.NewMemory(), "agreement", spec)
 			client, rt, conn := selectTestCard(t, device)
 			public := agreementTestPublicKey(t, rt, kit, test.slot, test.algorithm, test.generate)
 			peer, err := test.curve.GenerateKey(rand.Reader)
@@ -71,7 +75,7 @@ func TestQualifiedYubiKeyECDH(t *testing.T) {
 }
 
 func TestQualifiedYubiKeyECDHUsesPrivateKeyPolicies(t *testing.T) {
-	device, kit := createTestCard(t, store.NewMemory(), "yubikey5c-nfc-5-4-3-crypto@3", "agreement-policies")
+	device, kit := createTestCard(t, store.NewMemory(), yubiKey543Model, "agreement-policies")
 	client, rt, conn := selectTestCard(t, device)
 	adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 	adapter := rt.Adapter.(*yubikey.Adapter)
@@ -98,23 +102,23 @@ func TestQualifiedYubiKeyECDHUsesPrivateKeyPolicies(t *testing.T) {
 
 func TestQualifiedYubiKeyP256NegativeSigningAPDUs(t *testing.T) {
 	for _, test := range []struct {
-		image     string
-		generate  bool
-		qualified bool
-		neo       bool
+		model    string
+		generate bool
+		neo      bool
 	}{
-		{"neo-crypto@2", false, true, true},
-		{"yubikey4-crypto@2", false, true, false},
-		{"yubikey5c-nfc-5-4-3-crypto@3", true, true, false},
-		{"neo-crypto@1", false, false, true},
-		{"yubikey4-crypto@1", false, false, false},
-		{"yubikey5c-nfc-5-4-3-crypto@2", true, false, false},
+		{neoModel, false, true},
+		{yubiKey4Model, false, false},
+		{yubiKey543Model, true, false},
 	} {
-		t.Run(test.image, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), test.image, "ecdsa-negatives")
-			client, rt, conn := selectTestCard(t, device)
+		t.Run(test.model, func(t *testing.T) {
 			const slot = piv.SlotAuthentication
 			const algorithm = piv.AlgECCP256
+			spec := sim.Spec{Model: test.model}
+			if !test.generate {
+				spec.Slots = map[piv.Slot]sim.Slot{slot: {Key: algorithm, SyntheticCertificate: true}}
+			}
+			device, kit := createTestCardFromSpec(t, store.NewMemory(), "ecdsa-negatives", spec)
+			client, rt, conn := selectTestCard(t, device)
 			public := agreementTestPublicKey(t, rt, kit, slot, algorithm, test.generate)
 			if err := client.VerifyPIN(kit.PIN()); err != nil {
 				t.Fatal(err)
@@ -128,9 +132,9 @@ func TestQualifiedYubiKeyP256NegativeSigningAPDUs(t *testing.T) {
 				digest      []byte
 				accept      bool
 			}{
-				{"missing response placeholder", false, digest[:], test.qualified},
-				{"empty digest", true, nil, test.qualified},
-				{"33-byte digest", true, append(digest[:], 1), test.qualified && test.neo},
+				{"missing response placeholder", false, digest[:], true},
+				{"empty digest", true, nil, true},
+				{"33-byte digest", true, append(digest[:], 1), test.neo},
 				{"34-byte digest", true, append(digest[:], 1, 2), false},
 			} {
 				t.Run(input.name, func(t *testing.T) {
@@ -148,13 +152,6 @@ func TestQualifiedYubiKeyP256NegativeSigningAPDUs(t *testing.T) {
 						t.Fatal("ECDSA signature did not verify")
 					}
 				})
-			}
-			if !test.qualified {
-				peer, err := ecdh.P256().GenerateKey(rand.Reader)
-				if err != nil {
-					t.Fatal(err)
-				}
-				assertAPDUStatus(t, conn, privateOperationAPDU(algorithm, slot, true, 0x85, peer.PublicKey().Bytes()), 0x6a80)
 			}
 		})
 	}

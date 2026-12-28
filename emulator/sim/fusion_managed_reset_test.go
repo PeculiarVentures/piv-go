@@ -9,7 +9,6 @@ import (
 
 	"github.com/PeculiarVentures/piv-go/adapters"
 	"github.com/PeculiarVentures/piv-go/adapters/safenet"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
@@ -163,17 +162,17 @@ func fusionResetFailureTargets() []fusionImportTarget {
 
 func newFusionResetCard(t *testing.T, targets []fusionImportTarget, populated bool) *fusionResetCard {
 	t.Helper()
-	image := testImage(t, "fusion-public@1")
+	spec := sim.Spec{Model: fusionModel}
 	if populated {
-		image.Cells["chuid"] = catalog.CellSpec{ArtifactID: "chuid-synthetic@1"}
+		spec.Objects = map[uint][]byte{piv.ObjectCHUID: testArtifact(t, "chuid.tlv")}
 	}
-	factory, err := sim.FactoryCredentials(image)
+	factory, err := sim.FactoryCredentials(spec.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
 	kit := sim.NewCredentials("761092", "72649581", bytes.Repeat([]byte{0xa7}, 16))
 	repo := store.NewMemory()
-	device, err := sim.Create(t.Context(), repo, fusionResetCardID, image, kit)
+	device, err := sim.Create(t.Context(), repo, fusionResetCardID, spec, kit)
 	if err != nil {
 		t.Fatal(err)
 	}

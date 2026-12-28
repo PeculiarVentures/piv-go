@@ -21,9 +21,8 @@ import (
 )
 
 const (
-	yubiKey574CryptoImage = "yubikey5c-nfc-5-7-4-crypto@2"
-	yubiKey574Slot        = piv.Slot(0x95)
-	yubiKey574Message     = "piv-go 5.7.4 synthetic qualification"
+	yubiKey574Slot    = piv.Slot(0x95)
+	yubiKey574Message = "piv-go 5.7.4 synthetic qualification"
 )
 
 // The response sizes exclude the status word. The ECDSA signature is
@@ -44,9 +43,9 @@ func TestYubiKey574CryptoLifecycle(t *testing.T) {
 		{"x25519", piv.AlgX25519, []yubiKey574Response{{256, 37, 0x9000}}, []int{40}, []yubiKey574Response{{-1, 46, 0x9000}}},
 		{"p256", piv.AlgECCP256, nil, []int{40}, []yubiKey574Response{{-1, 79, 0x9000}}},
 	}
-	device, kit := createTestCard(t, store.NewMemory(), yubiKey574CryptoImage, "yk574-crypto")
-	if id := device.Info().ProfileID; id != "yubikey5c-nfc-5-7-4@2" {
-		t.Fatalf("profile ID = %s", id)
+	device, kit := createTestCard(t, store.NewMemory(), yubiKey574Model, "yk574-crypto")
+	if id := device.Info().Model; id != yubiKey574Model {
+		t.Fatalf("model ID = %s", id)
 	}
 	_, _, conn := selectTestCard(t, device)
 	trace := &yubiKey574Trace{t: t}
@@ -290,19 +289,19 @@ func verifyYubiKey574PrivateOperation(t *testing.T, client *piv.Client, trace *y
 	}
 }
 
-func TestYubiKey574X25519SnapshotAndPIN(t *testing.T) {
+func TestYubiKeyX25519SnapshotAndPIN(t *testing.T) {
 	for _, tc := range []struct {
-		name, image string
+		name, model string
 		importKey   bool
 	}{
-		{"version-1", yubiKey574Image, false},
-		{"generated", yubiKey574CryptoImage, false},
-		{"imported-always", yubiKey574CryptoImage, true},
+		{"earlier firmware", yubiKey573Model, false},
+		{"generated", yubiKey574Model, false},
+		{"imported-always", yubiKey574Model, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "yk574-x25519"
 			repo := store.NewMemory()
-			device, kit := createTestCard(t, repo, tc.image, id)
+			device, kit := createTestCard(t, repo, tc.model, id)
 			client, _, _ := selectTestCard(t, device)
 			if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES192, kit.MGM()); err != nil {
 				t.Fatal(err)
@@ -334,9 +333,9 @@ func TestYubiKey574X25519SnapshotAndPIN(t *testing.T) {
 			assertYubiKey574Metadata(t, client, piv.AlgX25519, origin, policy, public)
 			_, peer := yubiKey574ImportKey(t, piv.AlgX25519)
 			peerBytes := peer.(*ecdh.PublicKey).Bytes()
-			if tc.image == yubiKey574Image {
+			if tc.model == yubiKey573Model {
 				if _, err := client.CalculateSecret(yubiKey574Slot, peerBytes); !iso7816.IsStatus(err, iso7816.SwIncorrectP1P2) {
-					t.Fatalf("version 1 agreement = %v, want 6A86", err)
+					t.Fatalf("5.7.3 agreement = %v, want 6A86", err)
 				}
 				return
 			}
@@ -368,7 +367,7 @@ func TestYubiKey574X25519SnapshotAndPIN(t *testing.T) {
 }
 
 func TestYubiKey574ImportChainPreservesExistingKeyOnFailure(t *testing.T) {
-	device, kit := createCard(t, store.NewMemory(), yubiKey574CryptoImage)
+	device, kit := createCard(t, store.NewMemory(), yubiKey574Model)
 	conn, client := selectedCard(t, device)
 	_, edPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

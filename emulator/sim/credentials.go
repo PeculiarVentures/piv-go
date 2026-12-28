@@ -8,17 +8,12 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
+	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 )
 
-// ErrInvalidCredentials means that a test kit does not match the profile.
+// ErrInvalidCredentials means that a test kit does not match the model.
 var ErrInvalidCredentials = errors.New("sim: incomplete or invalid test credentials")
-
-const (
-	factoryPIN = "123456"
-	factoryPUK = "12345678"
-)
 
 // Credentials holds explicitly supplied synthetic credentials for a test card.
 type Credentials struct {
@@ -28,7 +23,7 @@ type Credentials struct {
 }
 
 // NewCredentials copies a supplied synthetic test kit. Create validates it
-// against the requested profile.
+// against the requested model.
 func NewCredentials(pin, puk string, mgm []byte) *Credentials {
 	return &Credentials{pin: pin, puk: puk, mgm: slices.Clone(mgm)}
 }
@@ -45,9 +40,9 @@ func (c Credentials) MGM() []byte { return slices.Clone(c.mgm) }
 // Format redacts the kit in human-readable diagnostics.
 func (Credentials) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "sim.Credentials(redacted)") }
 
-// NewTestCredentials generates synthetic credentials for the image's profile.
-func NewTestCredentials(image catalog.ImageSpec) (*Credentials, error) {
-	p, _, err := profile.Resolve(profile.Spec(image))
+// NewTestCredentials generates synthetic credentials for the model.
+func NewTestCredentials(model string) (*Credentials, error) {
+	p, _, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
@@ -64,21 +59,20 @@ func NewTestCredentials(image catalog.ImageSpec) (*Credentials, error) {
 
 // FactoryCredentials returns standard test values for exercising explicit
 // factory-credential paths.
-func FactoryCredentials(image catalog.ImageSpec) (*Credentials, error) {
-	p, _, err := profile.Resolve(profile.Spec(image))
+func FactoryCredentials(model string) (*Credentials, error) {
+	p, _, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
-	c := &Credentials{pin: factoryPIN}
+	return factoryCredentials(p), nil
+}
+
+func factoryCredentials(p profile.Profile) *Credentials {
+	c := &Credentials{pin: driver.FactoryPIN, mgm: slices.Clone(p.FactoryManagementKey)}
 	if p.PUK.Max != 0 {
-		c.puk = factoryPUK
+		c.puk = driver.FactoryPUK
 	}
-	if p.YubiKeyManagementAlgorithm != 0 {
-		c.mgm = []byte(yubiKeyFactoryManagementKey)
-	} else if p.MGM.Max != 0 {
-		c.mgm = []byte{1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8}
-	}
-	return c, nil
+	return c
 }
 
 func randomReference(width int) string {
@@ -101,8 +95,8 @@ func fillCredentials(p profile.Profile, s *profile.State, c *Credentials) error 
 	if p.PUK.Max != 0 {
 		s.PUK.Value = []byte(c.puk)
 	}
-	if p.YubiKeyManagementAlgorithm != 0 {
-		s.ManagementAlgorithm = p.YubiKeyManagementAlgorithm
+	if p.ManagementAlgorithm != 0 {
+		s.ManagementAlgorithm = p.ManagementAlgorithm
 		s.ManagementKey = slices.Clone(c.mgm)
 	} else if p.MGM.Max != 0 {
 		s.MGM.Value = slices.Clone(c.mgm)
@@ -111,8 +105,5 @@ func fillCredentials(p profile.Profile, s *profile.State, c *Credentials) error 
 }
 
 func managementCredentialSize(p profile.Profile) int {
-	if p.MGM.Max != 0 {
-		return 16
-	}
-	return profile.ManagementKeySize(p.YubiKeyManagementAlgorithm)
+	return len(p.FactoryManagementKey)
 }

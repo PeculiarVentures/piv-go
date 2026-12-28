@@ -14,21 +14,17 @@ import (
 	"testing"
 
 	"github.com/PeculiarVentures/piv-go/adapters"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
+	"github.com/PeculiarVentures/piv-go/piv"
 )
 
 func TestSafeNetRetiredCertificateCLILifecycle(t *testing.T) {
 	const slot, neighbor = "95", "94"
-	const neighborArtifact = "certificate-synthetic@1"
-	device := newFusionTestDevice(t, func(image *catalog.ImageSpec) {
-		image.Cells["object-1F"] = catalog.CellSpec{ArtifactID: neighborArtifact}
+	neighborDER := newFusionCertificateDER(t, newFusionImportKey(t, elliptic.P256(), 0), 10)
+	device := newFusionTestDevice(t, sim.Spec{
+		Slots: map[piv.Slot]sim.Slot{0x94: {Certificate: neighborDER}},
 	})
-	fixture, ok := catalog.Builtin().Artifact(neighborArtifact)
-	if !ok {
-		t.Fatal("missing synthetic certificate")
-	}
 	key := newFusionImportKey(t, nil, 2048)
 	seedFusionCertificateKey(t, device, slot, "rsa2048", key)
 	first := newFusionCertificateDER(t, key, 1)
@@ -88,7 +84,7 @@ func TestSafeNetRetiredCertificateCLILifecycle(t *testing.T) {
 			assertFusionCertificateExport(t, device, slot, tc.stored)
 		})
 	}
-	assertFusionCertificateExport(t, device, neighbor, fixture.Data)
+	assertFusionCertificateExport(t, device, neighbor, neighborDER)
 	if state := showFusionSlot(t, device, slot); state.FusionContainerState != adapters.SlotStatePresent || state.CertPresent || state.PublicKeySource != adapters.PublicKeySourceStoredTemplate {
 		t.Fatalf("certificate deletion left slot state %+v", state)
 	}
@@ -98,7 +94,7 @@ func TestSafeNetRetiredCertificateCLILifecycle(t *testing.T) {
 func TestSafeNetCertificateCLIRefusesUnconfirmedSharedStorage(t *testing.T) {
 	for _, slot := range []string{"82", "9c"} {
 		t.Run(slot, func(t *testing.T) {
-			device := newFusionTestDevice(t, func(image *catalog.ImageSpec) { delete(image.Cells, "label") })
+			device := newFusionTestDevice(t, sim.Spec{Objects: map[uint][]byte{0x5fff12: nil}})
 			key := newFusionImportKey(t, elliptic.P256(), 0)
 			seedFusionCertificateKey(t, device, slot, "p256", key)
 			der := newFusionCertificateDER(t, key, 1)

@@ -9,29 +9,23 @@ import (
 	"github.com/PeculiarVentures/piv-go/adapters/admin"
 	"github.com/PeculiarVentures/piv-go/adapters/slots"
 	"github.com/PeculiarVentures/piv-go/adapters/yubikey"
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-const (
-	yubiKey543Image = "yubikey5c-nfc-5-4-3-public@1"
-	yubiKey573Image = "yubikey5c-nfc-5-7-3-public@1"
-)
-
 func TestYubiKey5CredentialAndIdentityReads(t *testing.T) {
 	for _, tc := range []struct {
-		image     string
+		model     string
 		version   string
 		canDelete bool
 	}{
-		{yubiKey543Image, "5.4.3", false},
-		{yubiKey573Image, "5.7.3", true},
+		{yubiKey543Model, "5.4.3", false},
+		{yubiKey573Model, "5.7.3", true},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
-			device, kit := createTestCard(t, store.NewMemory(), tc.image, "yk5-identity")
+			device, kit := createTestCard(t, store.NewMemory(), tc.model, "yk5-identity")
 			_, rt, conn := selectTestCard(t, device)
 			trace := recordYubiKeyAPDUs(rt, conn)
 			for _, item := range []struct {
@@ -92,7 +86,7 @@ func TestYubiKey5KeyGenerationAcrossVersions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			legacy, kit := createTestCard(t, store.NewMemory(), yubiKey543Image, "old-algorithm")
+			legacy, kit := createTestCard(t, store.NewMemory(), yubiKey543Model, "old-algorithm")
 			_, rt, _ := selectTestCard(t, legacy)
 			adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 			adapter := rt.Adapter.(*yubikey.Adapter)
@@ -100,7 +94,7 @@ func TestYubiKey5KeyGenerationAcrossVersions(t *testing.T) {
 				t.Fatalf("5.4.3 algorithm = %v, want preflight rejection", err)
 			}
 
-			modern, kit := createTestCard(t, store.NewMemory(), yubiKey573Image, "new-algorithm")
+			modern, kit := createTestCard(t, store.NewMemory(), yubiKey573Model, "new-algorithm")
 			_, rt, _ = selectTestCard(t, modern)
 			adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 			adapter = rt.Adapter.(*yubikey.Adapter)
@@ -125,16 +119,16 @@ func TestYubiKey5KeyGenerationAcrossVersions(t *testing.T) {
 
 func TestYubiKey5NativeDeletionAndPersistedPublicCleanup(t *testing.T) {
 	for _, test := range []struct {
-		image   string
+		model   string
 		backend string
 	}{
-		{yubiKey543Image, "memory"},
-		{yubiKey573Image, "memory"},
-		{yubiKey573Image, "filesystem"},
+		{yubiKey543Model, "memory"},
+		{yubiKey573Model, "memory"},
+		{yubiKey573Model, "filesystem"},
 	} {
-		t.Run(test.image+"/"+test.backend, func(t *testing.T) {
+		t.Run(test.model+"/"+test.backend, func(t *testing.T) {
 			repo := consumerRepository(t, test.backend)
-			device, kit := createTestCard(t, repo, test.image, "yk5-deletion")
+			device, kit := createTestCard(t, repo, test.model, "yk5-deletion")
 			client, rt, conn := selectTestCard(t, device)
 			adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 			adapter := rt.Adapter.(*yubikey.Adapter)
@@ -142,7 +136,7 @@ func TestYubiKey5NativeDeletionAndPersistedPublicCleanup(t *testing.T) {
 			if _, err := adapter.GenerateKey(rt.Session, slot, piv.AlgECCP256, 0, 0); err != nil {
 				t.Fatal(err)
 			}
-			if test.image == yubiKey543Image {
+			if test.model == yubiKey543Model {
 				if _, err := adapter.DeleteKeyWithResult(rt.Session, slot); !errors.Is(err, yubikey.ErrKeyDeletionUnsupported) {
 					t.Fatalf("5.4.3 native deletion: %v", err)
 				}
@@ -160,14 +154,11 @@ func TestYubiKey5NativeDeletionAndPersistedPublicCleanup(t *testing.T) {
 			if _, err := adapter.GenerateKey(rt.Session, slot, piv.AlgECCP256, 0, 0); err != nil {
 				t.Fatal(err)
 			}
-			cert, ok := catalog.Builtin().Artifact("certificate-synthetic@1")
-			if !ok {
-				t.Fatal("missing synthetic certificate")
-			}
+			cert := testArtifact(t, "certificate.der")
 			if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES192, kit.MGM()); err != nil {
 				t.Fatal(err)
 			}
-			if err := client.PutCertificate(slot, cert.Data); err != nil {
+			if err := client.PutCertificate(slot, cert); err != nil {
 				t.Fatal(err)
 			}
 			if err := client.Select(); err != nil {

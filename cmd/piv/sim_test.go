@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/PeculiarVentures/piv-go/emulator/catalog"
 	"github.com/PeculiarVentures/piv-go/emulator/sim"
 	"github.com/PeculiarVentures/piv-go/emulator/store"
 	"github.com/PeculiarVentures/piv-go/internal/cli/app"
@@ -43,16 +42,18 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "corrupt.json"), []byte("{invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, version := range []string{"1", "2"} {
+		payload := []byte(`{"stateVersion":` + version + `,"profile":{"ReaderName":"private-snapshot-marker"}}`)
+		legacy, _, err := dir.Create(t.Context(), "legacy-"+version, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	unreadable := filepath.Join(root, "unreadable.json")
-	image, err := catalog.Builtin().Image("neo-public@1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentials, err := sim.FactoryCredentials(image)
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, err := sim.Create(t.Context(), dir, "unreadable", image, credentials)
+	device, err := sim.Create(t.Context(), dir, "unreadable", sim.Spec{Model: "yubikey-neo-3.4.9"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +74,15 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 		{"missing", []string{"sim", "inspect", "--store", root, "--id", "missing"}, "not-found", 5},
 		{"held", []string{"sim", "inspect", "--store", root, "--id", "held"}, "operation-refused", 6},
 		{"corrupt", []string{"sim", "inspect", "--store", root, "--id", "corrupt"}, "io-error", 8},
+		{"legacy-1", []string{"sim", "inspect", "--store", root, "--id", "legacy-1"}, "unsupported-capability", 4},
+		{"legacy-2", []string{"sim", "inspect", "--store", root, "--id", "legacy-2"}, "unsupported-capability", 4},
 		{"unreadable", []string{"sim", "inspect", "--store", root, "--id", "unreadable"}, "io-error", 8},
 		{"store-path", []string{"sim", "list", "--store", filepath.Join(root, "corrupt.json", "lab")}, "io-error", 8},
 		{"invalid-id", []string{"sim", "inspect", "--store", root, "--id", "../invalid"}, "usage-error", 1},
 		{"missing-flag", []string{"sim", "inspect", "--store", root}, "usage-error", 1},
 		{"selected-held", []string{"devices", "--sim-store", root, "--sim-id", "held"}, "operation-refused", 6},
+		{"selected-legacy-1", []string{"devices", "--sim-store", root, "--sim-id", "legacy-1"}, "unsupported-capability", 4},
+		{"selected-legacy-2", []string{"devices", "--sim-store", root, "--sim-id", "legacy-2"}, "unsupported-capability", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "unreadable" {
@@ -105,19 +110,135 @@ func TestVirtualCardStoreErrorContract(t *testing.T) {
 				if tc.name == "unreadable" && strings.Contains(stdout.String()+stderr.String(), unreadable) {
 					t.Fatal("repository error exposed the snapshot path")
 				}
+				_, version, legacy := strings.Cut(tc.name, "legacy-")
+				recreate := legacy || tc.name == "corrupt"
+				output := stdout.String() + stderr.String()
+				if strings.Contains(output, "private-snapshot-marker") {
+					t.Fatal("repository error exposed snapshot contents")
+				}
+				if legacy && (!strings.Contains(output, "legacy snapshot format version "+version) || strings.Contains(output, "compatible or newer piv build")) {
+					t.Fatal("legacy snapshot diagnostic omitted its version or recommended a build change")
+				}
 				if jsonOutput {
 					var result struct{ Error app.CLIError }
 					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Error.Code != tc.code {
 						t.Fatalf("JSON error = %s, %v, want %s", stdout, err, tc.code)
 					}
+					if recreate && !strings.Contains(result.Error.Hint, "recreate the virtual card with piv sim create") {
+						t.Fatal("JSON error omitted the recreation hint")
+					}
 				} else if stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "Error: ") {
 					t.Fatalf("human output = %q, %q", stdout, stderr)
+				} else if recreate && !strings.Contains(stderr.String(), "recreate the virtual card with piv sim create") {
+					t.Fatal("text error omitted the recreation hint")
 				}
 			}
 		})
 	}
 	if calls := physical.calls.Load(); calls != 0 {
 		t.Fatalf("store errors reached the physical backend %d times", calls)
+	}
+}
+
+func TestVirtualCardSnapshotDiagnostics(t *testing.T) {
+	const privateMarker = "private-snapshot-marker"
+	root := filepath.Join(t.TempDir(), "lab")
+	dir, err := store.OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	device, err := sim.Create(t.Context(), dir, "seed", sim.Spec{Model: "yubikey-neo-3.4.9"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := dir.Open(t.Context(), "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, saved, loadErr := lease.Load()
+	if err := errors.Join(loadErr, lease.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	encodedMarker := base64.StdEncoding.EncodeToString([]byte(privateMarker))
+	badState := func(field string) []byte {
+		t.Helper()
+		i := bytes.Index(saved, []byte(`"`+field+`":`))
+		original := []byte(`"slot9a-cert":{"Present":false,"Data":null}`)
+		if i < 0 || !bytes.Contains(saved[i:], original) {
+			t.Fatal("fixture is missing the expected cell")
+		}
+		changed := []byte(`"slot9a-cert":{"Present":false,"Data":"` + encodedMarker + `"}`)
+		return append(bytes.Clone(saved[:i]), bytes.Replace(saved[i:], original, changed, 1)...)
+	}
+	unknownModel := bytes.Replace(saved, []byte(`"model":"yubikey-neo-3.4.9"`), []byte(`"model":"`+privateMarker+`-3.4.9"`), 1)
+	if bytes.Equal(unknownModel, saved) {
+		t.Fatal("fixture is missing the expected model ID")
+	}
+	if err := os.WriteFile(filepath.Join(root, "store-version.json"), []byte(`{"version":99}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	physical := &forbiddenPhysicalFactory{}
+	targets := app.NewTargetResolver(physical, nil, nil, nil)
+	for _, tc := range []struct {
+		id, reason, code string
+		payload          []byte
+		exit             int
+		compatibleBuild  bool
+	}{
+		{"future", "unsupported state version", "unsupported-capability", []byte(`{"stateVersion":99,"marker":"` + privateMarker + `"}`), 4, true},
+		{"unknown-model", "model ID is unknown to this build", "unsupported-capability", unknownModel, 4, true},
+		{"store-version", "snapshot has an unsupported version", "unsupported-capability", nil, 4, true},
+		{"initial-state", "initial state is incompatible with its model", "io-error", badState("initial"), 8, false},
+		{"current-state", "current state is incompatible with its model", "io-error", badState("current"), 8, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if tc.payload != nil {
+				lease, _, err := dir.Create(t.Context(), tc.id, tc.payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, jsonOutput := range []bool{true, false} {
+				cli, stdout, stderr := newTestCLI(t, targets, bytes.NewReader(nil))
+				args := []string{"sim", "inspect", "--store", root, "--id", tc.id}
+				if jsonOutput {
+					args = append(args, "--json")
+				}
+				var exitErr *app.ExitError
+				if err := executeCLI(cli, args...); !errors.As(err, &exitErr) || exitErr.Code != tc.exit {
+					t.Fatalf("exit = %v, want %d", err, tc.exit)
+				}
+				output := stdout.String() + stderr.String()
+				if strings.Contains(output, root) || strings.Contains(output, privateMarker) || strings.Contains(output, encodedMarker) {
+					t.Fatal("snapshot diagnostic exposed a private path or snapshot contents")
+				}
+				message, hint := stderr.String(), stderr.String()
+				if jsonOutput {
+					var result struct{ Error app.CLIError }
+					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Error.Code != tc.code || stderr.Len() != 0 {
+						t.Fatalf("unexpected JSON error output, code %q, decode error %v", result.Error.Code, err)
+					}
+					message, hint = result.Error.Message, result.Error.Hint
+				} else if stdout.Len() != 0 || !strings.HasPrefix(message, "Error: ") {
+					t.Fatal("unexpected text error output")
+				}
+				if !strings.Contains(message, tc.reason) || !strings.Contains(hint, "recreate the virtual card with piv sim create") ||
+					strings.Contains(hint, "try a compatible or newer piv build") != tc.compatibleBuild {
+					t.Fatal("snapshot diagnostic omitted the specific reason or applicable recovery guidance")
+				}
+			}
+		})
+	}
+	if calls := physical.calls.Load(); calls != 0 {
+		t.Fatalf("snapshot errors reached the physical backend %d times", calls)
 	}
 }
 
@@ -186,14 +307,22 @@ func TestVirtualCardCLI(t *testing.T) {
 	}
 	fusion := []string{"--sim-store", storePath, "--sim-id", "fusion-a"}
 	neo := []string{"--sim-store", storePath, "--sim-id", "neo-b"}
-	check("", true, "sim", "profiles")
-	check(initialPIN+"\n"+puk+"\n"+mgm+"\n", true, "sim", "create", "--store", storePath, "--id", "fusion-a", "--image", "fusion-public@1")
-	check("", true, "sim", "create", "--store", storePath, "--id", "neo-b", "--image", "neo-public@1", "--factory")
+	check("", true, "sim", "models")
+	created, _ := check(initialPIN+"\n"+puk+"\n"+mgm+"\n", true, "sim", "create", "--store", storePath, "--id", "fusion-a", "--model", "safenet-fusion-4.00", "--prompt")
+	var card sim.Info
+	if err := json.Unmarshal([]byte(created), &card); err != nil || card.ReaderName == "" {
+		t.Fatalf("created card omitted its reader name: %s (%v)", created, err)
+	}
+	check("", true, "sim", "create", "--store", storePath, "--id", "neo-b", "--model", "yubikey-neo-3.4.9")
 	if out, _ := check("", true, "sim", "list", "--store", storePath); !strings.Contains(out, `"fusion-a"`) || !strings.Contains(out, `"neo-b"`) {
 		t.Fatalf("missing card ID: %s", out)
 	}
 	if out, diagnostics := check("", true, append(fusion, "devices")...); !strings.Contains(out, "Fusion") || !strings.Contains(diagnostics, "Emulator: fusion-a") || strings.Contains(out, "physical reader") {
 		t.Fatalf("expected explicitly marked virtual reader: %s %s", out, diagnostics)
+	}
+	check("", true, append(fusion, "pin", "status", "--reader", card.ReaderName)...)
+	if out, _ := check("", false, append(fusion, "pin", "status", "--reader", "another reader")...); !strings.Contains(out, `"reader-not-found"`) {
+		t.Fatalf("expected the explicit reader selection to be rejected: %s", out)
 	}
 	for _, selected := range [][]string{fusion, neo} {
 		check("", true, append(selected, "pin", "status")...)

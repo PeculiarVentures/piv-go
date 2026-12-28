@@ -77,7 +77,7 @@ func testFusionManagedImportLifecycle(t *testing.T, target, neighbor fusionImpor
 		t.Fatal(err)
 	}
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, client := selectedCard(t, device)
 	importFusionAdapterFixture(t, conn, kit, neighbor, neighborFixture)
 	recorder := &fusionImportRecorder{Conn: conn}
@@ -178,7 +178,7 @@ func testFusionManagedImportLifecycle(t *testing.T, target, neighbor fusionImpor
 func TestFusionManagedImportRetiredSlots(t *testing.T) {
 	const id = "fusion-managed-import-retired"
 	repo := store.NewMemory()
-	device, kit := createTestCard(t, repo, "fusion-public@1", id)
+	device, kit := createTestCard(t, repo, fusionModel, id)
 	conn, _ := selectedCard(t, device)
 	neighbor := newFusionECFixture(t, piv.AlgECCP256, elliptic.P256())
 	importFusionAdapterFixture(t, conn, kit, fusionKeyManagementImportTarget, neighbor)

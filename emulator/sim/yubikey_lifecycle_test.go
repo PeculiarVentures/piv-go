@@ -24,21 +24,25 @@ import (
 
 func TestQualifiedYubiKeyKeyCertificateLifecycle(t *testing.T) {
 	for _, tc := range []struct {
-		image  string
+		model  string
 		legacy bool
 	}{
-		{"neo-crypto@2", true},
-		{"yubikey4-crypto@2", true},
-		{"yubikey5c-nfc-5-4-3-crypto@3", false},
+		{neoModel, true},
+		{yubiKey4Model, true},
+		{yubiKey543Model, false},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
+		t.Run(tc.model, func(t *testing.T) {
 			repo := store.NewMemory()
 			const id = "key-certificate-lifecycle"
-			device, kit := createTestCard(t, repo, tc.image, id)
+			const slot = piv.SlotAuthentication
+			spec := sim.Spec{Model: tc.model}
+			if tc.legacy {
+				spec.Slots = map[piv.Slot]sim.Slot{slot: {Key: piv.AlgECCP256, SyntheticCertificate: true}}
+			}
+			device, kit := createTestCardFromSpec(t, repo, id, spec)
 			client, rt, _ := selectTestCard(t, device)
 			adapters.WithManagementCredentials(0, kit.MGM())(rt.Session)
 			adapter := rt.Adapter.(*yubikey.Adapter)
-			const slot = piv.SlotAuthentication
 			private := lifecycleP256Key(t)
 			der := lifecycleCertificate(t, private)
 			initialDER, err := client.ReadCertificate(slot)
@@ -130,7 +134,7 @@ func TestQualifiedYubiKeyKeyCertificateLifecycle(t *testing.T) {
 			if err := conn.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := device.RestoreImage(); err != nil {
+			if err := device.RestoreInitial(); err != nil {
 				t.Fatal(err)
 			}
 			_, client = selectedCard(t, device)
@@ -140,7 +144,7 @@ func TestQualifiedYubiKeyKeyCertificateLifecycle(t *testing.T) {
 					t.Fatalf("restored fixture certificate: %v", err)
 				}
 			} else if !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
-				t.Fatalf("certificate after restoring empty image: %v", err)
+				t.Fatalf("certificate after restoring initial empty slot: %v", err)
 			}
 		})
 	}
@@ -148,14 +152,14 @@ func TestQualifiedYubiKeyKeyCertificateLifecycle(t *testing.T) {
 
 func TestQualifiedLegacyYubiKeyGenerationReach(t *testing.T) {
 	for _, tc := range []struct {
-		image string
+		model string
 		neo   bool
 	}{
-		{"neo-crypto@2", true},
-		{"yubikey4-crypto@2", false},
+		{neoModel, true},
+		{yubiKey4Model, false},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
-			device, kit := createCard(t, store.NewMemory(), tc.image)
+		t.Run(tc.model, func(t *testing.T) {
+			device, kit := createCard(t, store.NewMemory(), tc.model)
 			checkDeviceOnCleanup(t, device)
 			client, rt, _ := selectTestCard(t, device)
 			adapter := rt.Adapter.(*yubikey.Adapter)
@@ -214,7 +218,7 @@ func TestQualifiedLegacyYubiKeyGenerationReach(t *testing.T) {
 }
 
 func TestQualifiedYubiKeyRejectsMalformedP256Import(t *testing.T) {
-	device, kit := createCard(t, store.NewMemory(), "yubikey5c-nfc-5-4-3-crypto@3")
+	device, kit := createCard(t, store.NewMemory(), yubiKey543Model)
 	checkDeviceOnCleanup(t, device)
 	_, client := selectedCard(t, device)
 	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {

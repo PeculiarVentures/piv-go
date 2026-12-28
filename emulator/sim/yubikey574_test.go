@@ -15,8 +15,6 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-const yubiKey574Image = "yubikey5c-nfc-5-7-4-crypto@1"
-
 var selectYubiKeyManagement = &iso7816.Command{
 	Ins: 0xa4, P1: 0x04, Le: 256, Data: []byte{0xa0, 0, 0, 5, 0x27, 0x47, 0x11, 0x17},
 }
@@ -24,14 +22,14 @@ var selectYubiKeyManagement = &iso7816.Command{
 func TestYubiKey574DeviceIdentity(t *testing.T) {
 	repo := store.NewMemory()
 	const id = "yk574-identity"
-	device, _ := createTestCard(t, repo, yubiKey574Image, id)
+	device, _ := createTestCard(t, repo, yubiKey574Model, id)
 	if err := device.Close(); err != nil {
 		t.Fatal(err)
 	}
 	device = reopenTestCard(t, repo, id)
 	cardInfo := device.Info()
-	if cardInfo.ProfileID != "yubikey5c-nfc-5-7-4@1" || !strings.HasPrefix(cardInfo.ReaderName, "YubiKey 5C NFC (emulated) [") {
-		t.Fatalf("profile and reader identity = %q, %q", cardInfo.ProfileID, cardInfo.ReaderName)
+	if cardInfo.Model != yubiKey574Model || !strings.HasPrefix(cardInfo.ReaderName, "YubiKey 5C NFC (emulated) [") {
+		t.Fatalf("model and reader identity = %q, %q", cardInfo.Model, cardInfo.ReaderName)
 	}
 	client, rt, _ := selectTestCard(t, device)
 	adapter := rt.Adapter.(*yubikey.Adapter)
@@ -94,7 +92,7 @@ func TestYubiKey574DeviceIdentity(t *testing.T) {
 }
 
 func TestYubiKey573ManagementConfigRemainsSinglePage(t *testing.T) {
-	device, _ := createTestCard(t, store.NewMemory(), yubiKey573SigningImage, "yk573-single-page")
+	device, _ := createTestCard(t, store.NewMemory(), yubiKey573Model, "yk573-single-page")
 	client, _, _ := selectTestCard(t, device)
 	assertLifecycleStatus(t, client, selectYubiKeyManagement, iso7816.SwSuccess)
 	data := assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0x1d, Le: -1}, iso7816.SwSuccess)
@@ -122,7 +120,7 @@ func TestYubiKey574RetiredSlotLifecycle(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			device, kit := createTestCard(t, store.NewMemory(), yubiKey574Image, "yk574-lifecycle")
+			device, kit := createTestCard(t, store.NewMemory(), yubiKey574Model, "yk574-lifecycle")
 			_, rt, conn := selectTestCard(t, device)
 			trace := &yubiKey574Trace{t: t}
 			client := piv.NewClient(piv.WithAPDULogger(conn, trace))
