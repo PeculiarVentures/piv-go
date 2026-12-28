@@ -34,7 +34,7 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 	route.Class = commandClass(p, cmd, route.Class)
 	rsaSign := isSigningCommand(p, cmd) && driver.IsRSAAlgorithm(cmd.P1)
 	putData := p.putDataChaining && cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff
-	importKey := len(p.importAlgorithms) != 0 && cmd.INS == piv.InsImportKey
+	importKey := (p.qualifiedCrypto || len(p.importAlgorithms) != 0) && cmd.INS == piv.InsImportKey
 	route.Chain = (rsaSign || putData || importKey) && driver.CanChainPIV(session, cmd)
 	route.HoldPIN = rsaSign
 	return route

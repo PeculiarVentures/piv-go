@@ -116,9 +116,9 @@ synthetic credentials and PKCS#8 private keys in plaintext.
 | Model | Modeled coverage |
 | --- | --- |
 | `safenet-fusion-4.00` | Admin applet v4.00, shared certificate and mirror views, AES-128 management authentication, primary slot generation, primary and retired slot import and signing, and Fusion reset |
-| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing, P-256 agreement and import |
-| `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import |
-| `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing, P-256 and P-384 agreement, P-256 import, synthetic attestation, and public object and credential workflows |
+| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing and import, and P-256 agreement |
+| `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing and import, and P-256 and P-384 agreement |
+| `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing and import, P-256 and P-384 agreement, synthetic attestation, and public object and credential workflows |
 | `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, X25519 generation, and synthetic attestation |
 | `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, X25519 agreement, import of P-256, Ed25519, X25519, RSA-3072 and RSA-4096, and synthetic attestation |
 
@@ -472,7 +472,7 @@ YubiKey 5C NFC 5.4.3 over USB.
   OTP → PIV round trip. Reinsertion and restore start a fresh session.
 - GENERAL AUTHENTICATE with a peer public point in tag `85` returns the
   P-256 shared secret on all three models and P-384 on 4.2.8 and 5.4.3.
-- P-256 import uses the existing management authentication. The two legacy
+- Private-key import uses the existing management authentication. The two legacy
   models also support generation and certificate writes, reads and clears.
   NEO uses four primary slots. YubiKey 4 includes retired slots. The SDK's
   RSA-generation guard for YubiKey 4.2.8 still applies. Native key delete
@@ -504,6 +504,40 @@ YubiKey 5C NFC 5.4.3 over USB.
   and covers one and two GET RESPONSE commands. It provides reproducible
   coverage of observed fragment patterns. NEO retains fixed fragmentation.
   The client reconstructs the same complete signature in every case.
+
+### YubiKey private-key import
+
+The qualified profiles accept the following imports through the managed SDK.
+
+| Model | RSA-1024 and RSA-2048 | P-256 | P-384 |
+| --- | --- | --- | --- |
+| NEO 3.4.9 | Four primary slots | Four primary slots | Unavailable |
+| YubiKey 4.2.8 | All 24 user slots | All 24 user slots | All 24 user slots |
+| YubiKey 5C NFC 5.4.3 | All 24 user slots | All 24 user slots | All 24 user slots |
+
+RSA import uses the SDK's chained short APDUs and the existing CRT decoder.
+ECDSA import accepts a fixed-width scalar for the selected curve. The simulator
+validates the complete key and policy fields before replacing a slot. Imported
+keys retain their public key and signing behavior after reconnecting and reopening
+the saved card. Legacy cards expose the SDK's standalone public-key object, and
+5.4.3 exposes native metadata with imported origin.
+
+The 28 December 2026 USB comparison imported RSA-1024 and RSA-2048 into
+all four NEO slots and all 24 slots on each of 4.2.8 and 5.4.3. It also
+imported P-384 into all 24 slots on 4.2.8 and 5.4.3. The SDK read the public
+key after reconnecting and verified a signature for each of the 152 imports.
+
+On NEO, after management authentication, raw import of P-384 into a primary
+slot returns `6A80`. Import into a retired slot `82–95` also returns `6A80`
+for P-256, P-384, RSA-1024 and RSA-2048.
+Intermediate RSA import frames return `9000` before the final `6A80`.
+Generation in a retired slot returns `6B00`, and P-384 generation in a primary
+slot returns `6A80`. Before management authentication, the tested commands
+return `6982` as their final status. The comparison verified the existing key
+and connection still worked after these refusals. The SDK applies its existing
+NEO slot and P-384 guards and its YubiKey 4.2.8 RSA generation guard before
+those key operations.
+[Hardware import scope and NEO response measurements](https://github.com/PeculiarVentures/piv-go/issues/95)
 
 ### Hardware-qualified YubiKey profiles
 

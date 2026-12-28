@@ -26,6 +26,7 @@ const (
 	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
 	yubiKeyAttestationDoc      = "docs/emulator.md#synthetic-yubikey-attestation"
 	yubiKeyResetDoc            = "docs/emulator.md#yubikey-piv-factory-reset"
+	yubiKeyImportDoc           = "docs/emulator.md#yubikey-private-key-import"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -71,6 +72,18 @@ func Models() []driver.Model {
 	for _, p := range definitions {
 		p.FactoryManagementKey = []byte(factoryManagementKey)
 		p.TracksPINFresh = p.hasPrivateKeyOperations()
+		if p.qualifiedCrypto {
+			p.Evidence = append(p.Evidence, profile.Evidence{
+				Kind: "hardware", Ref: yubiKeyImportDoc,
+				Behavior: "RSA-1024 and RSA-2048 import in supported user slots, and P-384 import on 4.2.8 and 5.4.3",
+			})
+		}
+		if p.ID == neoID {
+			p.Evidence = append(p.Evidence, profile.Evidence{
+				Kind: "hardware", Ref: yubiKeyImportDoc,
+				Behavior: "6A80 for unsupported P-384 and retired-slot imports, and 6B00 for retired-slot generation",
+			})
+		}
 		p.Evidence = append(p.Evidence, profile.Evidence{
 			Kind: "derived", Ref: yubiKeyResetDoc,
 			Behavior: "PIV factory reset restores credentials, retry limits, and the firmware's management algorithm while preserving attestation identity",
@@ -483,7 +496,7 @@ func (p model) usesLegacyCrypto() bool {
 }
 
 func (p parameters) importsAlgorithm(algorithm byte) bool {
-	return p.qualifiedCrypto && algorithm == piv.AlgECCP256 || slices.Contains(p.importAlgorithms, algorithm)
+	return p.qualifiedCrypto && slices.Contains(p.algorithms, algorithm) || slices.Contains(p.importAlgorithms, algorithm)
 }
 
 func (p parameters) retainsPrivateKey(algorithm byte) bool {

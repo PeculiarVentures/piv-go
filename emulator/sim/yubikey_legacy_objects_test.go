@@ -82,10 +82,10 @@ func TestLegacyYubiKeyPublicObjects(t *testing.T) {
 				}
 			}
 			if tc.neo {
-				if _, err := client.GenerateKeyPair(0x82, piv.AlgECCP256); !iso7816.IsStatus(err, iso7816.SwIncorrectP1P2) {
+				if _, err := client.GenerateKeyPair(0x82, piv.AlgECCP256); !iso7816.IsStatus(err, 0x6b00) {
 					t.Fatalf("retired private key generation: %v", err)
 				}
-				if err := client.ImportKey(0x82, piv.AlgECCP256, lifecycleP256Key(t), 0, 0); !iso7816.IsStatus(err, iso7816.SwIncorrectP1P2) {
+				if err := client.ImportKey(0x82, piv.AlgECCP256, lifecycleP256Key(t), 0, 0); !iso7816.IsStatus(err, iso7816.SwWrongData) {
 					t.Fatalf("retired private key import: %v", err)
 				}
 			}
@@ -158,7 +158,7 @@ func TestNEORetiredCertificateObjectIsSeparateFromPrivateKey(t *testing.T) {
 			if err != nil || !bytes.Equal(got, der) {
 				t.Fatalf("certificate read: %v", err)
 			}
-			if _, err := client.GenerateKeyPair(slot, piv.AlgECCP256); !iso7816.IsStatus(err, iso7816.SwIncorrectP1P2) {
+			if _, err := client.GenerateKeyPair(slot, piv.AlgECCP256); !iso7816.IsStatus(err, 0x6b00) {
 				t.Fatalf("retired key generation: %v", err)
 			}
 			if _, err := rt.Adapter.(*yubikey.Adapter).GenerateKey(rt.Session, slot, piv.AlgECCP256, 0, 0); !errors.Is(err, yubikey.ErrKeyMutationUnsupported) {
