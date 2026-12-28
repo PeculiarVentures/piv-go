@@ -25,6 +25,7 @@ const (
 	yubiKey574CapabilityMask   = 0x033f
 	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
 	yubiKeyAttestationDoc      = "docs/emulator.md#synthetic-yubikey-attestation"
+	yubiKeyResetDoc            = "docs/emulator.md#yubikey-piv-factory-reset"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -70,6 +71,16 @@ func Models() []driver.Model {
 	for _, p := range definitions {
 		p.FactoryManagementKey = []byte(factoryManagementKey)
 		p.TracksPINFresh = p.hasPrivateKeyOperations()
+		p.Evidence = append(p.Evidence, profile.Evidence{
+			Kind: "derived", Ref: yubiKeyResetDoc,
+			Behavior: "PIV factory reset restores credentials, retry limits, and the firmware's management algorithm while preserving attestation identity",
+		})
+		if p.ID == neoID || p.ID == yubiKey4ID || p.ID == yubiKey543ID {
+			p.Evidence = append(p.Evidence, profile.Evidence{
+				Kind: "hardware", Ref: yubiKeyResetDoc,
+				Behavior: "All-padding PIN and PUK attempts, guarded PIV RESET statuses, and immediate post-reset PIN status",
+			})
+		}
 		if err := validateDefinition(p); err != nil {
 			panic(fmt.Sprintf("invalid simulator model %s: %v", p.ID, err))
 		}

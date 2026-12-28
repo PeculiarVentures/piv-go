@@ -39,6 +39,12 @@ type snapshotUpgrader interface {
 	UpgradeSnapshot(profile.Profile, *profile.State, *profile.State)
 }
 
+// A model with native factory reset can restore retry limits independently
+// of the saved initial specification.
+type retryLimitsResetter interface {
+	RetryLimitsReset(profile.Profile, profile.State, profile.State) bool
+}
+
 func (s Snapshot) Encode() ([]byte, error) {
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -104,7 +110,10 @@ func Decode(data []byte, lookup func(string) (profile.Profile, driver.Driver, bo
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot current state is incompatible with its model", store.ErrCorrupt, false)
 	}
 	if s.Initial.PIN.Max != s.Current.PIN.Max || s.Initial.PUK.Max != s.Current.PUK.Max || s.Initial.MGM.Max != s.Current.MGM.Max {
-		return Snapshot{}, profile.Profile{}, nil, invalid("retry limits")
+		resetter, ok := impl.(retryLimitsResetter)
+		if !ok || !resetter.RetryLimitsReset(p, s.Initial, s.Current) {
+			return Snapshot{}, profile.Profile{}, nil, invalid("retry limits")
+		}
 	}
 	return s, p, impl, nil
 }

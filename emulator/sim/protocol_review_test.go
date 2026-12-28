@@ -52,6 +52,7 @@ func TestPINChangeUpdatesSessionStatus(t *testing.T) {
 			revision := d.Info().Revision
 
 			invalid := bytes.Repeat([]byte{0xff}, 8)
+			invalid[1] = '1' // Embedded padding stays malformed on every model.
 			assertAPDUStatus(t, conn, &iso7816.Command{Ins: 0x20, P2: 0x80, Data: invalid, Le: -1}, 0x6a80)
 			assertAuthorized(fusion, max)
 			if err := client.VerifyPIN(newPIN); err != nil {
