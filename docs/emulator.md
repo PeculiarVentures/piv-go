@@ -391,10 +391,14 @@ YubiKey 5C NFC 5.4.3 over USB.
   returns `6D00` on all three models.
   [Yubico key import reference](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/import-asym.html)
 
-  The legacy certificate comparison uses authenticated PIV PUT DATA. The
-  adapter can store a public-key template in the certificate object on these
-  models. Its higher-level certificate install path still requires independent
-  public-key evidence before replacing that template.
+  Follow-up hardware checks confirmed managed P-256 generation and
+  certificate installation in every user slot on both legacy cards.
+  The SDK stores the generated public key in `5FFF00 | slot`, independently
+  of the certificate. The simulator returns `9000` for management-authenticated
+  writes and clears and `6982` for unauthenticated writes. Reading a missing
+  standalone object or the absent attestation certificate at `5FFF01` returns
+  `6A82`. On NEO, reads of retired-slot certificate selectors `5FC10D` through
+  `5FC120` also return `6A82`. [Hardware checks](https://github.com/PeculiarVentures/piv-go/issues/92)
 - In the qualified P-256 models, a request with tag `81` and omitted
   `82`, or with an empty `81`, returns `9000`. An empty `7C` returns
   `6A80`. NEO also accepts a 33-byte digest. The traces qualify these
