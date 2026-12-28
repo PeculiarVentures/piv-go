@@ -129,6 +129,9 @@ their replies and produced no confirmed working key.
 
 ### SafeNet eToken Fusion
 
+The [Fusion PIV APDU reference](safenet-fusion-apdu.md) describes the
+physical exchanges and the SDK rules behind this model.
+
 Initial retry limits are five for PIN and PUK and sixteen for the
 management key. Supply certificates with `Spec.Slots`, provision CHUID
 with `Spec.Objects`, and configure initial retry counters with `Spec.Retries`.
