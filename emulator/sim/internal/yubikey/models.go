@@ -175,6 +175,7 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.Source = profile.Hardware(yubiKeyCryptoQualification)
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: legacyYubiKeyQualification, Behavior: "PIV and OTP selection and serial fallback, passive PIN, failed credential attempts, and certificate response framing"},
+		profile.Evidence{Kind: "hardware", Ref: legacyYubiKeyQualification, Behavior: "Empty standard PIV object reads return 6A82 for the selectors qualified for object diagnostics"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 signing, key agreement, import and certificate lifecycle on the qualified legacy card"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Missing 5FFFxx objects, management-protected standalone public-key storage, and authenticated write, readback, and clear at 5FFF02"},
 		profile.Evidence{Kind: "derived", Ref: yubiKeyCryptoQualification, Behavior: "Management-protected object storage across 5FFF00–5FFFFF"},
@@ -201,6 +202,16 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 			continue
 		}
 		p.AddPIVCell(fmt.Sprintf("piv-5fff%02x", selector), fmt.Sprintf("5FFF%02X", selector), rule, iso7816.SwFileNotFound, true, source)
+	}
+	for _, selector := range []string{
+		"5FC107", "0101", "0100", "0102", "0500", "6010", "6011", "3001", "6030", "9000",
+		"5FC103", "5FC104", "5FC106", "5FC108", "5FC109", "5FC10C", "5FC121", "5FC122", "5FC123",
+	} {
+		p.Absence = append(p.Absence, profile.AbsenceRule{
+			AID: profile.PIVAIDHex, Namespace: profile.PIVData,
+			Prefix: selector, SelectorLen: len(selector) / 2, SW: iso7816.SwFileNotFound,
+			Source: profile.Hardware(legacyYubiKeyQualification),
+		})
 	}
 	return p
 }
