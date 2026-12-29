@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,9 +20,11 @@ var yubiKey543WritableObjects = []struct {
 	tag         uint
 	pinRequired bool
 }{
-	{0x5fc103, true}, {0x5fc104, false}, {0x5fc106, false},
+	{0x5fc100, false}, {0x5fc103, true}, {0x5fc104, false}, {0x5fc106, false},
 	{0x5fc107, false}, {0x5fc108, true}, {0x5fc109, true},
-	{0x5fc121, true}, {0x5fc122, false}, {0x5fff02, false},
+	{0x5fc10c, false}, {0x5fc121, true}, {0x5fc122, false},
+	{0x5fc123, false}, {0x5fc12f, false}, {0x5fff00, false},
+	{0x5fff02, false}, {0x5fff03, false}, {0x5fff10, false}, {0x5fff11, false},
 }
 
 func TestYubiKey543ObjectWrites(t *testing.T) {
@@ -131,16 +134,19 @@ func TestYubiKey543RefusedObjectWrites(t *testing.T) {
 	})
 	client, _, _ := selectTestCard(t, dev)
 	revision := dev.Info().Revision
+	twoByteSelectors := []uint{0x0100, 0x0101, 0x0102, 0x0500, 0x3001, 0x6010, 0x6011, 0x6030, 0x9000}
 	assertRefused := func(want uint16) {
 		t.Helper()
-		for _, tag := range []uint{0x0101, 0x3001} {
+		for _, tag := range append(slices.Clone(twoByteSelectors), 0x7e, 0x7f61) {
 			assertYubiKey543Write(t, client, tag, chuid, want)
-			assertYubiKey543Read(t, client, tag, nil, iso7816.SwFileNotFound)
 			assertYubiKey543Read(t, client, piv.ObjectCHUID, chuid, iso7816.SwSuccess)
 			version := assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0xfd, Le: -1}, iso7816.SwSuccess)
 			if !bytes.Equal(version, []byte{5, 4, 3}) {
 				t.Fatalf("GET VERSION after PUT DATA %X = %X, want 050403", tag, version)
 			}
+		}
+		for _, tag := range twoByteSelectors {
+			assertYubiKey543Read(t, client, tag, nil, iso7816.SwFileNotFound)
 		}
 	}
 	assertRefused(iso7816.SwSecurityNotSatisfied)
@@ -166,9 +172,11 @@ func TestYubiKey543SeedObjects(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
 		"model": "yubikey-5c-nfc-5.4.3",
 		"objects": {
-			"5fc103": "5303010203", "5fc104": "5303010204", "5fc106": "5303010206",
+			"5fc100": "5303010200", "5fc103": "5303010203", "5fc104": "5303010204", "5fc106": "5303010206",
 			"5fc107": "5303010207", "5fc108": "5303010208", "5fc109": "5303010209",
-			"5fc121": "5303010221", "5fc122": "5303010222", "5fff02": "5303010202"
+			"5fc10c": "530301020c", "5fc121": "5303010221", "5fc122": "5303010222", "5fc123": "5303010223",
+			"5fc12f": "530301022f", "5fff00": "5303010200", "5fff02": "5303010202", "5fff03": "5303010203",
+			"5fff10": "5303010210", "5fff11": "5303010211"
 		}
 	}`), &spec); err != nil {
 		t.Fatal(err)
@@ -218,9 +226,9 @@ func TestYubiKey5ObjectSeedScope(t *testing.T) {
 		model string
 		tags  []uint
 	}{
-		{yubiKey543Model, []uint{0x0101, 0x3001, 0x5fff00, 0x5fff01, 0x5fff10}},
-		{yubiKey573Model, []uint{0x5fc103, 0x5fff02}},
-		{yubiKey574Model, []uint{0x5fc103, 0x5fff02}},
+		{yubiKey543Model, []uint{0x0101, 0x3001, 0x7e, 0x7f61, 0x5fff01}},
+		{yubiKey573Model, []uint{0x5fc103, 0x5fc10c, 0x5fff00, 0x5fff02}},
+		{yubiKey574Model, []uint{0x5fc103, 0x5fc10c, 0x5fff00, 0x5fff02}},
 	} {
 		for _, tag := range tc.tags {
 			spec := sim.Spec{Model: tc.model, Objects: map[uint][]byte{tag: {0x53, 3, 1, 2, 3}}}

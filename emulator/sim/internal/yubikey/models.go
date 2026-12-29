@@ -33,6 +33,7 @@ const (
 	yubiKey57ImportAgreement   = "docs/emulator.md#yubikey-57x-import-and-agreement"
 	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
 	yubiKeyObjectDiagnostics   = "docs/emulator.md#yubikey-5-object-diagnostics"
+	yubiKey543PutDataDoc       = "docs/emulator.md#writable-objects-on-yubikey-543"
 	yubiKeyPIVReselection      = "docs/emulator.md#yubikey-543-piv-reselection"
 	yubiKeyPINAuthorization    = "docs/emulator.md#yubikey-credential-authorization"
 	yubiKeySlotResponses       = "docs/emulator.md#yubikey-chuid-and-private-operation-responses"
@@ -339,7 +340,7 @@ func yubiKey5CProfile(id string, firmware profile.Version) model {
 func addYubiKey5ObjectDiagnostics(p *profile.Profile) {
 	source := profile.Source{Kind: "derived", Ref: yubiKeyObjectDiagnostics}
 	absent := []string{
-		"0101", "0100", "0102", "0500", "6010", "6011", "3001", "6030", "9000", "5FC10C", "5FC123",
+		"0101", "0100", "0102", "0500", "6010", "6011", "3001", "6030", "9000",
 	}
 	objects := []string{"5FC103", "5FC104", "5FC106", "5FC107", "5FC108", "5FC109", "5FC121", "5FC122", "5FFF02"}
 	if p.ID == yubiKey543ID {
@@ -348,12 +349,19 @@ func addYubiKey5ObjectDiagnostics(p *profile.Profile) {
 		for _, selector := range objects {
 			p.AddPIVCell("piv-"+strings.ToLower(selector), selector, rule, iso7816.SwFileNotFound, true, source)
 		}
-		absent = append(absent, "5FFF00", "5FFF10")
+		putDataSource := profile.Hardware(yubiKey543PutDataDoc)
+		for _, selector := range []string{"5FC100", "5FC10C", "5FC123", "5FC12F", "5FFF00", "5FFF03", "5FFF10", "5FFF11"} {
+			p.AddPIVCell("piv-"+strings.ToLower(selector), selector, rule, iso7816.SwFileNotFound, true, putDataSource)
+		}
 		p.Evidence = append(p.Evidence, profile.Evidence{
 			Kind: source.Kind, Ref: source.Ref,
-			Behavior: "Management-protected writes and clears of the qualified PIV objects, refused writes to 0101 and 3001, and absent reads at 5FFF00 and 5FFF10",
+			Behavior: "Management-protected writes and clears of the qualified PIV objects, refused writes to 0101 and 3001, and 6A82 reads when 5FFF00 and 5FFF10 are empty",
+		}, profile.Evidence{
+			Kind: putDataSource.Kind, Ref: putDataSource.Ref,
+			Behavior: "Additional qualified management-protected PUT DATA selectors, a 3066-byte limit including trailing bytes, and readback of only the declared 53 TLV",
 		})
 	} else {
+		absent = append(absent, "5FC10C", "5FC123")
 		absent = append(absent, objects...)
 	}
 	for _, selector := range absent {
