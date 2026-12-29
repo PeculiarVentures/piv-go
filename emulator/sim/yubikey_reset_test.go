@@ -194,6 +194,13 @@ func TestYubiKeyManagedResetFactoryState(t *testing.T) {
 				}
 				private := lifecycleP256Key(t)
 				digest := sha256.Sum256([]byte("key removal after PIV reset"))
+				emptySlotStatus := iso7816.SwReferencedDataNotFound
+				switch tc.model {
+				case neoModel:
+					emptySlotStatus = 0x6b00
+				case yubiKey4Model, yubiKey543Model:
+					emptySlotStatus = iso7816.SwWrongData
+				}
 				for _, slot := range slots {
 					if _, err := adapter.ReadCertificate(rt.Session, slot); !iso7816.IsStatus(err, iso7816.SwFileNotFound) {
 						t.Fatalf("certificate in %s after reset: %v", slot, err)
@@ -202,7 +209,7 @@ func TestYubiKeyManagedResetFactoryState(t *testing.T) {
 						t.Fatalf("public key in %s after reset: %v", slot, err)
 					}
 					// Private operations detect a key left behind after clearing its public objects.
-					if _, err := client.SignECDSA(piv.AlgECCP256, slot, &private.PublicKey, digest[:]); !iso7816.IsStatus(err, iso7816.SwReferencedDataNotFound) {
+					if _, err := client.SignECDSA(piv.AlgECCP256, slot, &private.PublicKey, digest[:]); !iso7816.IsStatus(err, emptySlotStatus) {
 						t.Fatalf("private key in %s after reset: %v", slot, err)
 					}
 				}
