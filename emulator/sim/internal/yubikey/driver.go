@@ -34,6 +34,12 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 		}
 	}
 	if route.Run != nil {
+		if common.ID == yubiKey543ID && route.Class == driver.CommandSelect {
+			fallback := route.Run
+			route.Run = func(x *driver.Exchange) (driver.Reply, error) {
+				return selectYubiKey543(x, fallback)
+			}
+		}
 		if (route.Class == driver.CommandVerify || route.Class == driver.CommandResetRetry) && resetBlockingCommand(cmd) {
 			route.Run = blockResetCredential
 		}
@@ -53,6 +59,22 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 	route.Chain = (rsaSign || putData || importKey) && driver.CanChainPIV(session, cmd)
 	route.HoldPIN = rsaSign
 	return route
+}
+
+func selectYubiKey543(x *driver.Exchange, fallback func(*driver.Exchange) (driver.Reply, error)) (driver.Reply, error) {
+	channel := x.Command.Channel
+	wasPIV := x.Session.Selected[channel] == profile.PIV
+	pin, mgm := x.Session.PIN, x.Session.MGM
+	reply, err := fallback(x)
+	if err == nil && wasPIV && x.Session.Selected[channel] == profile.PIV {
+		// SELECT leaves PIN Always verification available, even when an
+		// unknown AID is rejected and PIV stays active.
+		x.Session.PINFresh = x.PINFresh
+		if reply.SW == driver.SWOK {
+			x.Session.PIN, x.Session.MGM = pin, mgm
+		}
+	}
+	return reply, err
 }
 
 func readYubiKey5Data(x *driver.Exchange, fallback func(*driver.Exchange) (driver.Reply, error)) (driver.Reply, error) {
