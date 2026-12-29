@@ -39,6 +39,11 @@ func (c *cli) validateSimulatedOptions(cmd *cobra.Command) error {
 	switch {
 	case path == "piv diag apdu send":
 		return app.UsageError("raw APDU input is unavailable in virtual mode", "use a named command with synthetic data")
+	case path == "piv setup reset":
+		adapter := strings.ToLower(strings.TrimSpace(c.adapter))
+		if adapter != "" && adapter != "auto" && adapter != "yubikey" {
+			return app.UsageError("virtual factory reset requires the YubiKey adapter", "use --adapter auto or --adapter yubikey")
+		}
 	case strings.HasPrefix(path, "piv setup "):
 		return app.UnsupportedError("this operation is unavailable in virtual mode", "use piv sim restore to restore a virtual card", nil)
 	case path == "piv key import":
@@ -59,9 +64,9 @@ func (s *simExecution) resultError(err error) error {
 	return err
 }
 
-func (c *cli) useSimulatedTargets(ctx context.Context) *simExecution {
+func (c *cli) useSimulatedTargets(ctx context.Context, reset bool) *simExecution {
 	run := new(simExecution)
-	factory := simContextFactory{ctx: ctx, root: c.simStore, id: c.simID, stderr: c.stderr, run: run}
+	factory := simContextFactory{ctx: ctx, root: c.simStore, id: c.simID, reset: reset, stderr: c.stderr, run: run}
 	targets := app.NewTargetResolver(factory, nil, c.stdin, c.stderr)
 	planner := app.NewOperationPlanner(c.stdin, c.stderr)
 	c.info = app.NewInfoService(targets)
@@ -74,6 +79,7 @@ type simContextFactory struct {
 	ctx    context.Context
 	root   string
 	id     string
+	reset  bool
 	stderr io.Writer
 	run    *simExecution
 }
@@ -92,6 +98,11 @@ func (f simContextFactory) NewContext() (app.CardContext, error) {
 		return nil, simulatedOpenError(err)
 	}
 	info := device.Info()
+	if f.reset && info.AdapterKey != "yubikey" {
+		_ = device.Close()
+		_ = dir.Close()
+		return nil, app.UnsupportedError("virtual factory reset requires a YubiKey model", "use piv sim restore to restore the saved initial state", nil)
+	}
 	_, _ = fmt.Fprintf(f.stderr, "Emulator: %s (%s)\n", info.ID, info.Model)
 	return &simCardContext{reader: info.ReaderName, device: device, dir: dir, stderr: f.stderr, run: f.run}, nil
 }

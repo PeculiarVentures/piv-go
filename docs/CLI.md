@@ -63,6 +63,21 @@ piv sim restore --store "$LAB" --id fusion-a --confirm-id fusion-a
 piv sim delete --store "$LAB" --id neo-b --confirm-id neo-b
 ```
 
+On each virtual YubiKey model, `setup reset` runs the SDK's PIV factory reset.
+It clears user keys, certificates and data objects and restores factory
+credentials and retry limits. Confirm the destructive-operation prompt or use
+`--yes`. The YubiKey 5 attestation CA survives the reset.
+
+```sh
+piv --sim-store "$LAB" --sim-id neo-b setup reset --dry-run
+piv --sim-store "$LAB" --sim-id neo-b setup reset --yes
+piv sim restore --store "$LAB" --id neo-b --confirm-id neo-b
+```
+
+`sim restore` recovers the card's saved initial credentials, retry limits and
+seeded contents, including after a factory reset. Use `--adapter auto` or
+`--adapter yubikey` for virtual YubiKey factory reset.
+
 `piv sim models --json` shows the evidence for each model's behavior. Sources
 are classified as `hardware` for physical observations, `derived` for
 behaviors inferred from related measurements or documentation, and

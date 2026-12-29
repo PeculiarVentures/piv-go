@@ -493,6 +493,17 @@ configured different initial limits. A reset card can be reopened and used
 normally. `RestoreInitial` and `piv sim restore` recover the saved initial
 credentials, limits and seeded contents.
 
+The CLI exposes the managed reset through `setup reset` with both virtual
+card selectors. Use `--dry-run` to inspect the operation and confirm the
+prompt or pass `--yes` to run it.
+
+```sh
+piv --sim-store "$LAB" --sim-id "$ID" setup reset --yes
+piv sim restore --store "$LAB" --id "$ID" --confirm-id "$ID"
+```
+
+The restore command recovers the saved initial state after the reset.
+
 The 28 December 2026 USB comparison covered NEO 3.4.9, YubiKey 4.2.8 and
 YubiKey 5C NFC 5.4.3. Both all-padding presentations returned `63C2`, `63C1`,
 `6983`, then `6983` again after exhaustion. RESET returned `6985` with neither
