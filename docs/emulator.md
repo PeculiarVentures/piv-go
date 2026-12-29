@@ -116,7 +116,7 @@ synthetic credentials and PKCS#8 private keys in plaintext.
 | Model | Modeled coverage |
 | --- | --- |
 | `safenet-fusion-4.00` | Admin applet v4.00, shared certificate and mirror views, AES-128 management authentication, primary slot generation, primary and retired slot import and signing, and Fusion reset |
-| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing and import, P-256 agreement, and 3DES management-key rotation |
+| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP status 3.4.1 and serial fallback, Management selection and recovery, four primary slots, RSA and P-256 signing and import, P-256 agreement, and 3DES management-key rotation |
 | `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing and import, P-256 and P-384 agreement, and 3DES management-key rotation |
 | `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing and import, P-256 and P-384 agreement, synthetic attestation, and public object and credential workflows |
 | `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, full modeled key import, P-256/P-384/X25519 agreement, and synthetic attestation |
@@ -606,7 +606,7 @@ unblock with the new PUK.
 Both cards returned `6D00` on PIV GET SERIAL and OCC GET METADATA. For the
 serial, the adapter selects OTP, reads a four-byte number, and reselects PIV.
 The model uses the instance's synthetic serial and a synthetic OTP status
-with the observed response length and firmware prefix. The PIV SELECT response
+with the observed response length and version prefix. The PIV SELECT response
 includes the two AID components observed in the physical FCI. See the
 [Yubico OTP status format](https://docs.yubico.com/yesdk/users-manual/application-otp/otp-commands.html).
 
@@ -628,6 +628,26 @@ words were:
 | --- | --- | --- |
 | NEO | 253 / `61F8` → 248 / `9000` | 253 / `61F8` → 248 / `9000` |
 | YubiKey 4 | 254 / `61F7` → 247 / `9000` | 16 / `61FF` → 255 / `61E6` → 230 / `9000` |
+
+### YubiKey NEO applet identity and Management
+
+The NEO profile keeps device firmware `3.4.9`, OTP status `3.4.1`, and
+PIV applet version `1.0.4` distinct. OTP SELECT and STATUS use the same
+version prefix. The serial fallback selects OTP and returns to PIV without
+selecting Management.
+
+Management SELECT returns `DFU enabled - FW version 3.4.9`, and READ CONFIG
+returns `6D00`. Once Management is selected, ordinary PIV and OTP SELECTs
+return `6D00` without `Le` and `6700` with short `Le=00`. Closing and opening
+the virtual connection preserves this Management selection. Repeated
+Management SELECTs return the banner and retain the original applet.
+
+The exact raw deselect command `A4 04 00 08` restores the applet selected
+before Management. It returns `6E00` for no applet, `6D00` for PIV, and
+`9000` for OTP. A repeated deselect returns the same status for the restored
+applet. Reinserting the virtual card starts a fresh session, matching PC/SC
+card reset. Both recovery paths allow PIV and OTP selection again.
+[NEO identity and Management qualification](https://github.com/PeculiarVentures/piv-go/issues/101)
 
 ### Legacy YubiKey management-key rotation
 
@@ -677,7 +697,7 @@ or FIPS masks. Reselecting PIV clears the session's authorization. See the
 
 | Exchange | SafeNet Fusion | YubiKey NEO | YubiKey 4 |
 | --- | --- | --- | --- |
-| SELECT (`A4`) | PIV, admin on channel 1, and vendor selection on channel 2 | PIV and OTP | PIV, OTP and Management |
+| SELECT (`A4`) | PIV, admin on channel 1, and vendor selection on channel 2 | PIV, OTP, and Management with explicit deselect recovery | PIV, OTP and Management |
 | GET DATA (`CB`) | Bound public objects and mirrors, CHUID, label and admin metadata | Bound public objects and CHUID | Bound public objects and CHUID |
 | Vendor identity | SafeNet serial (`82 CA 01 04`) | PIV version (`FD`) and OTP serial fallback (`00 01 10 00`) | PIV version (`FD`), OTP serial fallback, and Management READ CONFIG (`1D`) |
 | Metadata | SafeNet admin selectors `FF8180`, `FF8181`, and `FF840B` | PIV and OCC metadata (`F7`) report unsupported | PIV and OCC metadata (`F7`) report unsupported |

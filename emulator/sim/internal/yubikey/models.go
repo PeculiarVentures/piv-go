@@ -29,6 +29,7 @@ const (
 	yubiKeyImportDoc           = "docs/emulator.md#yubikey-private-key-import"
 	yubiKeyManagementDoc       = "docs/emulator.md#legacy-yubikey-management-key-rotation"
 	yubiKey57ImportAgreement   = "docs/emulator.md#yubikey-57x-import-and-agreement"
+	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -46,6 +47,7 @@ type parameters struct {
 	pagedConfigMask            uint16
 	repeatConfigPage           bool
 	otpSerial                  bool
+	otpVersion                 profile.Version
 	putDataChaining            bool
 	algorithms                 []byte
 	deleteKey                  bool
@@ -146,6 +148,7 @@ func neoProfile() model {
 	p.pukStatusSW = 0x6a88
 	p.Firmware = &profile.Version{3, 4, 9}
 	p.PIVVersion = &profile.Version{1, 0, 4}
+	p.otpVersion = profile.Version{3, 4, 1}
 	p.Le = "ignore"
 	p.MaxResponse = 253
 	p.PIN = profile.RetryLimits{
@@ -154,7 +157,12 @@ func neoProfile() model {
 	}
 	p.PUK = p.PIN
 	p.PreservePINOnSelect = true
+	p.Applets = append(p.Applets, profile.Applet{
+		Name: managementApplet, AID: []byte(managementAID), ResetAuth: true,
+		FCI: []byte("DFU enabled - FW version 3.4.9"), Source: profile.Hardware(neoManagementDoc),
+	})
 	p.Evidence = append(p.Evidence,
+		profile.Evidence{Kind: "hardware", Ref: neoManagementDoc, Behavior: "OTP status 3.4.1, Management selection, blocked applet switches, and deselect recovery"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "PIN Once authorization survives repeated PIV SELECT and a PIV to OTP round trip"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Empty retired-slot certificate reads return 6A82"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "Authenticated writes, readbacks, and clears at 5FFF82, 5FFF95, 5FC10D, and 5FC120"},
@@ -221,8 +229,11 @@ func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.otpSerial = true
 	p.Applets[0].FCI = yubiKeyPIVFCI()
 	p.Applets[0].Source = profile.Hardware(legacyYubiKeyQualification)
-	// Match the observed ten-byte shape and firmware prefix with synthetic OTP status.
-	p.Applets = append(p.Applets, yubiKeyOTPApplet(*p.Firmware, 10, profile.Source{Kind: "derived", Ref: legacyYubiKeyQualification}))
+	if p.otpVersion == (profile.Version{}) {
+		p.otpVersion = *p.Firmware
+	}
+	// Match the observed ten-byte shape and version prefix with synthetic OTP status.
+	p.Applets = append(p.Applets, yubiKeyOTPApplet(p.otpVersion, 10, profile.Source{Kind: "derived", Ref: legacyYubiKeyQualification}))
 	p.qualifiedCrypto = true
 	p.signingAlgorithms = algorithms
 	p.algorithms = slices.Clone(algorithms)
@@ -257,6 +268,7 @@ func yubiKey5CProfile(id string, firmware profile.Version) model {
 	p.ReaderName = "YubiKey 5C NFC (emulated)"
 	p.Firmware = &firmware
 	p.PIVVersion = &firmware
+	p.otpVersion = firmware
 	p.Source = source
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "derived", Ref: yubiKeyManagerPIV, Behavior: "Firmware-specific PIV algorithm, management authentication and native deletion capability matrix"},
@@ -368,9 +380,9 @@ func yubiKeyPIVFCI() []byte {
 	))
 }
 
-func yubiKeyOTPApplet(firmware profile.Version, statusBytes int, source profile.Source) profile.Applet {
+func yubiKeyOTPApplet(version profile.Version, statusBytes int, source profile.Source) profile.Applet {
 	fci := make([]byte, statusBytes)
-	copy(fci, firmware[:])
+	copy(fci, version[:])
 	return profile.Applet{Name: otpApplet, AID: []byte(otpAID), ResetAuth: true, FCI: fci, Source: source}
 }
 
