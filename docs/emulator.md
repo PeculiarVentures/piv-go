@@ -512,6 +512,41 @@ The remaining hardware qualification covers physical 5.7.3 and 5.7.4.
 [PIV reselection qualification](https://github.com/PeculiarVentures/piv-go/issues/127) ·
 [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
 
+### YubiKey SET PIN RETRIES
+
+The NEO 3.4.9, YubiKey 4.2.8, and YubiKey 5C NFC 5.4.3 profiles support
+SET PIN RETRIES (`00 FA <PIN attempts> <PUK attempts>`). The operation
+requires both PIN verification and management-key authentication. If either
+authorization is missing, it returns `6982`.
+
+A count is in the documented range 1–255. The physical comparison included
+17 PIN attempts and 19 PUK attempts on all three cards. An empty VERIFY
+after reconnecting and failed PIN and PUK attempts saturated their retry
+status at `63CF`.
+The 5.4.3 GET METADATA response reported the exact limits and remaining counts.
+
+A successful command restores the factory PIN and PUK and sets each
+credential's maximum and remaining attempts to the requested value. The
+new limits survive reconnecting and reopening the saved card. On an
+immediate repeat without another PIN verification, NEO returns `6982`;
+4.2.8 and 5.4.3 return `9000`.
+
+`piv sim restore` recovers the saved initial credentials and limits.
+Snapshots with changed limits may require a build that supports SET PIN
+RETRIES to reopen.
+
+All three cards accepted short `Le=00`. With one command-data byte
+`00`, NEO and 4.2.8 returned `9000`, while 5.4.3 returned `6A80`
+and preserved both configured references.
+
+These responses were measured on the three corresponding physical cards.
+The 5.7.3 and 5.7.4 SET PIN RETRIES behavior awaits firmware-specific
+qualification.
+[Yubico command framing](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/set-pin-retries.html) ·
+[Yubico retry-count range](https://docs.yubico.com/yesdk/yubikey-api/Yubico.YubiKey.Piv.Commands.SetPinRetriesCommand.html) ·
+[Retry-limit qualification](https://github.com/PeculiarVentures/piv-go/issues/96) ·
+[5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
+
 ### YubiKey PIV factory reset
 
 All five YubiKey models support the SDK's managed `yubikey.Adapter.ResetToken`

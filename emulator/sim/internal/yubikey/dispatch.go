@@ -35,6 +35,8 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 		switch {
 		case cmd.INS == 0xfb:
 			return d.resetPIV(p, x)
+		case cmd.INS == 0xfa && supportsSetPINRetries(p.ID):
+			return setPINRetries(p, x), nil
 		case cmd.INS == 0xf9:
 			if len(p.AttestationAlgorithms) == 0 {
 				return driver.Status(iso7816.SwInsNotSupported), nil

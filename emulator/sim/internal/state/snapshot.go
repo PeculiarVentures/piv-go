@@ -39,8 +39,8 @@ type snapshotUpgrader interface {
 	UpgradeSnapshot(profile.Profile, *profile.State, *profile.State)
 }
 
-// A model with native factory reset can restore retry limits independently
-// of the saved initial specification.
+// A model can change retry limits independently of the saved initial
+// specification through factory reset or vendor retry configuration.
 type retryLimitsResetter interface {
 	RetryLimitsReset(profile.Profile, profile.State, profile.State) bool
 }
