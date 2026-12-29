@@ -30,6 +30,7 @@ const (
 	yubiKeyManagementDoc       = "docs/emulator.md#legacy-yubikey-management-key-rotation"
 	yubiKey57ImportAgreement   = "docs/emulator.md#yubikey-57x-import-and-agreement"
 	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
+	yubiKeyObjectDiagnostics   = "docs/emulator.md#yubikey-5-object-diagnostics"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -270,6 +271,7 @@ func yubiKey5CProfile(id string, firmware profile.Version) model {
 	p.PIVVersion = &firmware
 	p.otpVersion = firmware
 	p.Source = source
+	addYubiKey5ObjectDiagnostics(&p.Profile)
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "derived", Ref: yubiKeyManagerPIV, Behavior: "Firmware-specific PIV algorithm, management authentication and native deletion capability matrix"},
 		profile.Evidence{Kind: "derived", Ref: yubiKeyCredentialRules, Behavior: "PIN and PUK formats and retry limits"},
@@ -320,6 +322,28 @@ func yubiKey5CProfile(id string, firmware profile.Version) model {
 		addSlot(&p.Profile, slot, fmt.Sprintf("%X", cert), source)
 	}
 	return p
+}
+
+func addYubiKey5ObjectDiagnostics(p *profile.Profile) {
+	source := profile.Source{Kind: "derived", Ref: yubiKeyObjectDiagnostics}
+	if p.ID == yubiKey543ID {
+		source = profile.Hardware(yubiKeyObjectDiagnostics)
+	}
+	for _, selector := range []string{
+		"5FC107", "0101", "0100", "0102", "0500", "6010", "6011", "3001", "6030", "9000",
+		"5FC103", "5FC104", "5FC106", "5FC108", "5FC109", "5FC10C", "5FC121", "5FC122", "5FC123",
+		"5FFF02",
+	} {
+		p.Absence = append(p.Absence, profile.AbsenceRule{
+			AID: profile.PIVAIDHex, Namespace: profile.PIVData,
+			Prefix: selector, SelectorLen: len(selector) / 2, SW: iso7816.SwFileNotFound,
+			Source: source,
+		})
+	}
+	p.Evidence = append(p.Evidence, profile.Evidence{
+		Kind: source.Kind, Ref: source.Ref,
+		Behavior: "Empty standard object and 5FFF02 reads return 6A82, with PIN verification required for 5FC103, 5FC108, 5FC109, and 5FC121",
+	})
 }
 
 func yubiKey5CCryptoProfile(id string, firmware profile.Version) model {
