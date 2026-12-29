@@ -190,7 +190,7 @@ func TestQualifiedLegacyYubiKeyGenerationReach(t *testing.T) {
 				if err := rt.Session.AuthenticateManagementKey(adapter); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := client.GenerateKeyPair(0x82, piv.AlgECCP256); !iso7816.IsStatus(err, iso7816.SwIncorrectP1P2) {
+				if _, err := client.GenerateKeyPair(0x82, piv.AlgECCP256); !iso7816.IsStatus(err, 0x6b00) {
 					t.Fatalf("NEO retired slot command: %v", err)
 				}
 			} else {
