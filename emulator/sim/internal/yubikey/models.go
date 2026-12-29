@@ -26,6 +26,7 @@ const (
 	yubiKeyManagerPIV          = "https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py"
 	yubiKeyAttestationDoc      = "docs/emulator.md#synthetic-yubikey-attestation"
 	yubiKeyResetDoc            = "docs/emulator.md#yubikey-piv-factory-reset"
+	yubiKeyRetryLimitsDoc      = "docs/emulator.md#yubikey-set-pin-retries"
 	yubiKeyImportDoc           = "docs/emulator.md#yubikey-private-key-import"
 	yubiKeyManagementDoc       = "docs/emulator.md#legacy-yubikey-management-key-rotation"
 	yubiKey57ImportAgreement   = "docs/emulator.md#yubikey-57x-import-and-agreement"
@@ -100,6 +101,9 @@ func Models() []driver.Model {
 			p.Evidence = append(p.Evidence, profile.Evidence{
 				Kind: "hardware", Ref: yubiKeyResetDoc,
 				Behavior: "All-padding PIN and PUK attempts, guarded PIV RESET statuses, and immediate post-reset PIN status",
+			}, profile.Evidence{
+				Kind: "hardware", Ref: yubiKeyRetryLimitsDoc,
+				Behavior: "SET PIN RETRIES authorization, factory credentials, persistent retry limits, and firmware-specific immediate-repeat status",
 			})
 		}
 		if p.usesLegacyCrypto() {
@@ -155,7 +159,7 @@ func neoProfile() model {
 	p.Le = "ignore"
 	p.MaxResponse = 253
 	p.PIN = profile.RetryLimits{
-		Min: 1, Max: 15, Default: 3, BlockedSW: 0x6983,
+		Min: 1, Max: 127, Default: 3, BlockedSW: 0x6983,
 		Source: profile.Hardware(legacyYubiKeyQualification), BlockOnLastFailure: true,
 	}
 	p.PUK = p.PIN
@@ -192,7 +196,7 @@ func yubiKey4Profile() model {
 	p.usbMask = 0x3f
 	p.repeatConfigPage = true
 	p.PIN = profile.RetryLimits{
-		Min: 1, Max: 15, Default: 3, BlockedSW: 0x6983,
+		Min: 1, Max: 255, Default: 3, BlockedSW: 0x6983,
 		Source: profile.Hardware(legacyYubiKeyQualification), BlockOnLastFailure: true,
 	}
 	p.PUK = p.PIN
@@ -431,7 +435,7 @@ func validateDefinition(p model) error {
 			return errors.New("model signing algorithm is unsupported")
 		}
 	}
-	if (!native || p.usesLegacyCrypto()) && (p.PIN.Max > 15 || p.PUK.Max > 15) {
+	if !native && (p.PIN.Max > 15 || p.PUK.Max > 15) {
 		return errors.New("model retry limits are invalid")
 	}
 	if native {

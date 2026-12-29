@@ -58,8 +58,11 @@ func (d Driver) resetPIV(p model, x *driver.Exchange) (driver.Reply, error) {
 	return driver.Status(driver.SWOK), nil
 }
 
-// RetryLimitsReset recognizes factory retry limits after a PIV reset of a
-// card whose saved initial specification used different limits.
+// RetryLimitsReset recognizes limits changed by PIV reset or SET PIN RETRIES.
+// State validation already checks both counters against the model's limits.
 func (Driver) RetryLimitsReset(p profile.Profile, initial, current profile.State) bool {
+	if supportsSetPINRetries(p.ID) {
+		return initial.MGM.Max == current.MGM.Max
+	}
 	return current.PIN.Max == p.PIN.Default && current.PUK.Max == p.PUK.Default && initial.MGM.Max == current.MGM.Max
 }
