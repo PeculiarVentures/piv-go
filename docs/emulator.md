@@ -468,6 +468,26 @@ factory reset. After PIV reset, a newly generated key can be attested against
 the original `5FFF01` certificate with the same F9 algorithm and signing key.
 Hardware attestation trust remains outside the simulator's scope.
 
+### YubiKey 5 object diagnostics
+
+The 5.4.3 profile returns `6A82` for empty standard objects at `5FC107`,
+`0101`, `0100`, `0102`, `0500`, `6010`, `6011`, `3001`, `6030`, `9000`,
+`5FC104`, `5FC106`, `5FC10C`, `5FC122`, and `5FC123`. The existing CHUID
+object at `5FC102` also returns `6A82` when empty. Reads of `5FC103`,
+`5FC108`, `5FC109`, and `5FC121` return `6982` before PIN verification and
+`6A82` afterward when empty. An empty vendor object at `5FFF02` returns
+`6A82` before and after PIN verification. These responses preserve the connection
+for subsequent reads.
+
+The physical YubiKey 5C NFC 5.4.3 comparison covered all 21 selectors before
+and after PIN verification. PIV GET VERSION succeeded after every probe,
+and the PIN retry count was preserved. The 5.7.3 and 5.7.4 profiles use
+the same behavior as derived coverage until the corresponding firmware
+is measured. The CLI's `diag object list --json` completes on all three
+profiles without PIN verification and reports populated certificates.
+[Object diagnostics qualification](https://github.com/PeculiarVentures/piv-go/issues/107) ·
+[5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
+
 ### YubiKey PIV factory reset
 
 All five YubiKey models support the SDK's managed `yubikey.Adapter.ResetToken`

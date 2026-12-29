@@ -37,11 +37,10 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 		if (route.Class == driver.CommandVerify || route.Class == driver.CommandResetRetry) && resetBlockingCommand(cmd) {
 			route.Run = blockResetCredential
 		}
-		if len(p.AttestationAlgorithms) != 0 && route.Class == driver.CommandGetData {
-			selector, _, ok := driver.ParseSelector(cmd.Data, 0x5c)
-			address := driver.AppletAddress(common, profile.PIV, profile.PIVData, selector)
-			if binding, bound := common.Binding(address); ok && bound && binding.Property == "attestation-certificate" {
-				route.Run = readAttestationCertificate
+		if p.Firmware != nil && p.Firmware[0] == 5 && route.Class == driver.CommandGetData {
+			fallback := route.Run
+			route.Run = func(x *driver.Exchange) (driver.Reply, error) {
+				return readYubiKey5Data(x, fallback)
 			}
 		}
 		return route
@@ -54,6 +53,23 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 	route.Chain = (rsaSign || putData || importKey) && driver.CanChainPIV(session, cmd)
 	route.HoldPIN = rsaSign
 	return route
+}
+
+func readYubiKey5Data(x *driver.Exchange, fallback func(*driver.Exchange) (driver.Reply, error)) (driver.Reply, error) {
+	selector, rest, ok := driver.ParseSelector(x.Command.Data, 0x5c)
+	address := driver.AppletAddress(x.Profile, profile.PIV, profile.PIVData, selector)
+	if binding, bound := x.Profile.Binding(address); ok && bound && binding.Property == "attestation-certificate" {
+		return readAttestationCertificate(x)
+	}
+	if ok && len(rest) == 0 {
+		switch address.Selector {
+		case "5FC103", "5FC108", "5FC109", "5FC121":
+			if !x.Session.PIN {
+				return driver.Status(driver.SWSecurityStatus), nil
+			}
+		}
+	}
+	return fallback(x)
 }
 
 func commandClass(p model, cmd apdu.Command, fallback driver.Class) driver.Class {

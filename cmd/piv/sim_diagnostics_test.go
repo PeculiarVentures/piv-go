@@ -18,12 +18,15 @@ import (
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
-func TestVirtualLegacyYubiKeyObjectListJSON(t *testing.T) {
+func TestVirtualYubiKeyObjectListJSON(t *testing.T) {
 	certificate, err := os.ReadFile("../../emulator/internal/profile/artifacts/certificate.der")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, model := range []string{"yubikey-neo-3.4.9", "yubikey-4-4.2.8"} {
+	for _, model := range []string{
+		"yubikey-neo-3.4.9", "yubikey-4-4.2.8", "yubikey-5c-nfc-5.4.3",
+		"yubikey-5c-nfc-5.7.3", "yubikey-5c-nfc-5.7.4",
+	} {
 		t.Run(model, func(t *testing.T) {
 			storePath := filepath.Join(t.TempDir(), "cards")
 			repo, err := store.OpenDir(storePath)
