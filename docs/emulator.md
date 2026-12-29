@@ -520,8 +520,11 @@ an incorrect PUK, including when the PUK becomes blocked or was already
 blocked. YubiKey 4.2.8 also preserves it after an incorrect PIN VERIFY,
 including after PIN exhaustion and a subsequent blocked response.
 On 4.2.8 and 5.4.3, a successful PIN change or PIN unblock preserves
-previously verified authorization. NEO clears authorization after either
-successful operation. These session transitions were measured with
+previously verified authorization. These two models also preserve it when
+CHANGE PIN rejects an incorrect current PIN, including after PIN exhaustion.
+On 5.4.3, an incorrect PIN VERIFY clears authorization. NEO clears
+authorization after a successful PIN change or unblock and after CHANGE
+PIN rejects the current PIN. These session transitions were measured with
 disposable signing keys on the corresponding physical cards.
 
 The operation still updates the presented credential's retry count and

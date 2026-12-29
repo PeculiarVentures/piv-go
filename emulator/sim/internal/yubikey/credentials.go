@@ -19,7 +19,7 @@ func retainCredentialPINAuthorization(x *driver.Exchange, fallback func(*driver.
 			x.Session.PIN = true
 		}
 	case 0x24:
-		if x.Command.P2 == 0x80 && reply.SW == driver.SWOK &&
+		if x.Command.P2 == 0x80 && (reply.SW == driver.SWOK || credentialRefusal) &&
 			(x.Profile.ID == yubiKey4ID || x.Profile.ID == yubiKey543ID) {
 			x.Session.PIN = true
 		}
