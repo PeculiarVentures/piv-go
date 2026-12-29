@@ -136,7 +136,7 @@ func (c *cli) execute(cmd *cobra.Command, action func(context.Context, app.Globa
 		defer func() {
 			c.info, c.mutations, c.diag = previousInfo, previousMutations, previousDiag
 		}()
-		simulation = c.useSimulatedTargets(ctx)
+		simulation = c.useSimulatedTargets(ctx, cmd.CommandPath() == "piv setup reset")
 	}
 	response, err := action(ctx, global)
 	if simulation != nil {
