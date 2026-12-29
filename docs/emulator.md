@@ -539,6 +539,13 @@ NEO slot and P-384 guards and its YubiKey 4.2.8 RSA generation guard before
 those key operations.
 [Hardware import scope and NEO response measurements](https://github.com/PeculiarVentures/piv-go/issues/95)
 
+The simulator rejects malformed import payloads with `6A80` and preserves
+the existing slot. During physical-card review, some malformed tag or length
+requests on NEO 3.4.9 were rejected and left the previous private key unusable.
+Some incomplete requests returned success on physical cards. Follow-up
+qualification will establish the status and slot state for each tested firmware.
+[Malformed import qualification](https://github.com/PeculiarVentures/piv-go/issues/113)
+
 ### Hardware-qualified YubiKey profiles
 
 The USB CCID comparisons on 15 December 2026 used the same synthetic CHUID and
