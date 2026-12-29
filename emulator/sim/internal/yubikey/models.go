@@ -31,6 +31,7 @@ const (
 	yubiKey57ImportAgreement   = "docs/emulator.md#yubikey-57x-import-and-agreement"
 	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
 	yubiKeyObjectDiagnostics   = "docs/emulator.md#yubikey-5-object-diagnostics"
+	yubiKeyPIVReselection      = "docs/emulator.md#yubikey-543-piv-reselection"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -374,6 +375,7 @@ func yubiKey543Profile() model {
 	p.rsa2048FirstResponseChunks = []int{255, 3, 49, 241, 45, 164}
 	p.Evidence = append(p.Evidence,
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "PIV, OTP and Management read-only identity, serial and credential metadata"},
+		profile.Evidence{Kind: "hardware", Ref: yubiKeyPIVReselection, Behavior: "PIN Once and management authorization survive repeated PIV SELECT and clear after switching through OTP or Management"},
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Identical READ CONFIG pages 0 and 1 with or without short Le=00 on 5.4.3"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 import, P-256 and P-384 key agreement, and observed RSA-2048 response fragment sizes"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyAttestationDoc, Behavior: "RSA-2048 F9 metadata and matching attestation certificate, generated-key attestation, and 6A80 for empty and imported slots on 5.4.3"},

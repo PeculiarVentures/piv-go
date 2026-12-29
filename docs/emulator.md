@@ -488,6 +488,24 @@ profiles without PIN verification and reports populated certificates.
 [Object diagnostics qualification](https://github.com/PeculiarVentures/piv-go/issues/107) ·
 [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
 
+### YubiKey 5.4.3 PIV reselection
+
+On the 5.4.3 profile, selecting PIV while PIV is already selected preserves
+PIN Once and management-key authorization. Switching through OTP or
+Management or resetting the card clears both authorizations.
+
+On a physical YubiKey 5C NFC 5.4.3 over USB, both the 9-byte AID
+`A00000030800001000` and the 11-byte AID `A000000308000010000100` preserved
+authorization on repeat SELECT with and without `Le=00`. In separate sessions,
+PIN verification allowed a P-256 signature with a PIN Once key and a read of
+populated object `5FC109`. Management-key authentication allowed a CHUID
+write and readback. Switching through OTP or Management and resetting the
+PC/SC session made all three operations return `6982` on return to PIV.
+
+The remaining hardware qualification covers physical 5.7.3 and 5.7.4.
+[PIV reselection qualification](https://github.com/PeculiarVentures/piv-go/issues/127) ·
+[5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
+
 ### YubiKey PIV factory reset
 
 All five YubiKey models support the SDK's managed `yubikey.Adapter.ResetToken`
