@@ -19,6 +19,12 @@ type Driver interface {
 	ValidateState(profile.Profile, profile.State) error
 }
 
+// CommandClassAcceptor permits an exact vendor command whose CLA is outside
+// the simulator's common ISO 7816 class coding.
+type CommandClassAcceptor interface {
+	AcceptCommandClass(profile.Profile, apdu.Command) bool
+}
+
 // Model binds an immutable driver configuration to a card definition.
 type Model struct {
 	Profile profile.Profile

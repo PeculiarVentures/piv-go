@@ -17,6 +17,22 @@ func (Driver) Boundary(profile.Profile, *driver.Session, driver.Boundary) byte {
 func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.Command) driver.Route {
 	p := model{Profile: common, parameters: d.parameters}
 	route := driver.PIVRoute(common, session, cmd)
+	if common.ID == neoID {
+		if isNEODeselect(cmd) {
+			return driver.Route{Class: driver.CommandSelect, Run: deselectNEOManagement}
+		}
+		if route.Run != nil && route.Class == driver.CommandSelect {
+			management, _ := common.Applet(managementApplet)
+			if cmd.Channel == management.Channel && driver.MatchApplet(management, cmd.Data) {
+				route.Run = selectNEOManagement
+				return route
+			}
+			if session.Selected[cmd.Channel] == managementApplet {
+				route.Run = rejectNEOManagementSelect
+				return route
+			}
+		}
+	}
 	if route.Run != nil {
 		if (route.Class == driver.CommandVerify || route.Class == driver.CommandResetRetry) && resetBlockingCommand(cmd) {
 			route.Run = blockResetCredential

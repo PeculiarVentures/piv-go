@@ -71,7 +71,7 @@ YubiKey management key metadata
   @ apdu metadata sw=6D00 revision=3->3
 select YubiKey OTP
   > 00A4040007A000000527200100
-  < 030409000000000000009000
+  < 030401000000000000009000
   @ apdu select sw=9000 revision=3->3
 YubiKey OTP serial
   > 00011000

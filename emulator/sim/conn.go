@@ -182,7 +182,11 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e, ReasonMalformedAPDU)
 	}
-	if !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+	supportedClass := cmd.SupportedClass()
+	if acceptor, ok := d.driver.(driver.CommandClassAcceptor); !supportedClass && ok {
+		supportedClass = acceptor.AcceptCommandClass(p, cmd)
+	}
+	if !supportedClass || cmd.Extended && !p.Extended {
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e, ReasonUnsupportedAPDU)
 	}

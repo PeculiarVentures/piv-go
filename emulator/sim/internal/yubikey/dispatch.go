@@ -18,6 +18,9 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 		return driver.Reply{}, driver.ErrUnmodeled
 	}
 	applet := session.Selected[cmd.Channel]
+	if p.ID == neoID && applet == managementApplet && !cmd.HasLe && (cmd.INS == 0xfd || cmd.INS == 0x03) && len(cmd.Data) == 0 {
+		return driver.Status(iso7816.SwInsNotSupported), nil
+	}
 	if applet == profile.PIV && cmd.INS == 0x87 && p.hasPrivateKeyOperations() {
 		if cmd.P2 != byte(piv.SlotManagement) {
 			return runPrivateOperation(p, x)
@@ -67,9 +70,12 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 		return driver.Reply{Data: binary.BigEndian.AppendUint32(nil, serial), SW: driver.SWOK}, nil
 	}
 	if native && applet == otpApplet && cmd.INS == 0x03 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe {
-		return driver.Reply{Data: []byte{p.Firmware[0], p.Firmware[1], p.Firmware[2], 0, 0, 0}, SW: driver.SWOK}, nil
+		return driver.Reply{Data: []byte{p.otpVersion[0], p.otpVersion[1], p.otpVersion[2], 0, 0, 0}, SW: driver.SWOK}, nil
 	}
 	if applet == managementApplet && cmd.INS == 0x1d && cmd.P2 == 0x00 && (!cmd.HasLe || !cmd.Extended && cmd.Le == 256) {
+		if p.ID == neoID {
+			return driver.Status(iso7816.SwInsNotSupported), nil
+		}
 		if p.pagedConfigMask != 0 && cmd.P1 <= 1 {
 			return readPagedConfig(p, serial, cmd.P1), nil
 		}
