@@ -115,8 +115,7 @@ func applyYubiKey543SelectionBoundary(t *testing.T, device *sim.Device, client *
 	return client
 }
 
-// PIN Always freshness still belongs to the immediately following command.
-func TestYubiKey543ReselectConsumesPINAlwaysFreshness(t *testing.T) {
+func TestYubiKey543SelectPreservesPINAlwaysWhilePIVIsSelected(t *testing.T) {
 	device, kit := createTestCard(t, store.NewMemory(), yubiKey543Model, "reselect-pin-always")
 	client, runtime, _ := selectTestCard(t, device)
 	adapters.WithManagementCredentials(0, kit.MGM())(runtime.Session)
@@ -124,19 +123,46 @@ func TestYubiKey543ReselectConsumesPINAlwaysFreshness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.VerifyPIN(kit.PIN()); err != nil {
-		t.Fatal(err)
-	}
-	client = applyYubiKey543SelectionBoundary(t, device, client, "PIV")
 	digest := sha256.Sum256([]byte("PIN Always SELECT boundary"))
 	key := public.(*ecdsa.PublicKey)
-	if _, err := client.SignECDSA(piv.AlgECCP256, piv.SlotSignature, key, digest[:]); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
-		t.Fatalf("SELECT retained PIN Always freshness: %v", err)
+	type step struct {
+		command *iso7816.Command
+		status  uint16
 	}
-	if err := client.VerifyPIN(kit.PIN()); err != nil {
-		t.Fatal(err)
+	selectPIV := step{&iso7816.Command{
+		Ins: 0xa4, P1: 4, Data: []byte{0xa0, 0, 0, 3, 8, 0, 0, 0x10, 0, 1, 0}, Le: 256,
+	}, iso7816.SwSuccess}
+	selectUnknown := step{&iso7816.Command{
+		Ins: 0xa4, P1: 4, Data: []byte{0xa0, 0, 0, 0, 0}, Le: 256,
+	}, iso7816.SwFileNotFound}
+	getVersion := step{&iso7816.Command{Ins: 0xfd, Le: 256}, iso7816.SwSuccess}
+	for _, tc := range []struct {
+		name                  string
+		steps                 []step
+		firstSignatureAllowed bool
+	}{
+		{"reselect PIV", []step{selectPIV}, true},
+		{"reselect PIV twice", []step{selectPIV, selectPIV}, true},
+		{"select unknown AID", []step{selectUnknown}, true},
+		{"get version then reselect PIV", []step{getVersion, selectPIV}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := client.VerifyPIN(kit.PIN()); err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range tc.steps {
+				assertLifecycleStatus(t, client, action.command, action.status)
+			}
+			if tc.firstSignatureAllowed {
+				assertP256Signature(t, client, piv.SlotSignature, key, digest)
+			} else if _, err := client.SignECDSA(piv.AlgECCP256, piv.SlotSignature, key, digest[:]); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+				t.Fatalf("signature after consumed PIN Always verification: %v", err)
+			}
+			if _, err := client.SignECDSA(piv.AlgECCP256, piv.SlotSignature, key, digest[:]); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+				t.Fatalf("second signature without new PIN verification: %v", err)
+			}
+		})
 	}
-	assertP256Signature(t, client, piv.SlotSignature, key, digest)
 }
 
 // Other firmware retains its existing selection behavior pending qualification.

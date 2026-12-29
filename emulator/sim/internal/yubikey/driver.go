@@ -66,8 +66,13 @@ func selectYubiKey543(x *driver.Exchange, fallback func(*driver.Exchange) (drive
 	wasPIV := x.Session.Selected[channel] == profile.PIV
 	pin, mgm := x.Session.PIN, x.Session.MGM
 	reply, err := fallback(x)
-	if err == nil && reply.SW == driver.SWOK && wasPIV && x.Session.Selected[channel] == profile.PIV {
-		x.Session.PIN, x.Session.MGM = pin, mgm
+	if err == nil && wasPIV && x.Session.Selected[channel] == profile.PIV {
+		// SELECT leaves PIN Always verification available, even when an
+		// unknown AID is rejected and PIV stays active.
+		x.Session.PINFresh = x.PINFresh
+		if reply.SW == driver.SWOK {
+			x.Session.PIN, x.Session.MGM = pin, mgm
+		}
 	}
 	return reply, err
 }

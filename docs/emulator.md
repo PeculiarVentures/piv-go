@@ -502,6 +502,12 @@ populated object `5FC109`. Management-key authentication allowed a CHUID
 write and readback. Switching through OTP or Management and resetting the
 PC/SC session made all three operations return `6982` on return to PIV.
 
+For a PIN Always key on the same firmware, VERIFY allowed one signature
+after one or two repeated PIV SELECTs or a SELECT of an unknown AID that
+left PIV active. A second signature returned `6982`. GET VERSION consumed
+the pending verification, so a subsequent PIV SELECT followed by signing
+also returned `6982`.
+
 The remaining hardware qualification covers physical 5.7.3 and 5.7.4.
 [PIV reselection qualification](https://github.com/PeculiarVentures/piv-go/issues/127) ·
 [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
