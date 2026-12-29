@@ -116,8 +116,8 @@ synthetic credentials and PKCS#8 private keys in plaintext.
 | Model | Modeled coverage |
 | --- | --- |
 | `safenet-fusion-4.00` | Admin applet v4.00, shared certificate and mirror views, AES-128 management authentication, primary slot generation, primary and retired slot import and signing, and Fusion reset |
-| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing and import, and P-256 agreement |
-| `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing and import, and P-256 and P-384 agreement |
+| `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing and import, P-256 agreement, and 3DES management-key rotation |
+| `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing and import, P-256 and P-384 agreement, and 3DES management-key rotation |
 | `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing and import, P-256 and P-384 agreement, synthetic attestation, and public object and credential workflows |
 | `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, X25519 generation, and synthetic attestation |
 | `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, X25519 agreement, import of P-256, Ed25519, X25519, RSA-3072 and RSA-4096, and synthetic attestation |
@@ -585,6 +585,31 @@ words were:
 | --- | --- | --- |
 | NEO | 253 / `61F8` → 248 / `9000` | 253 / `61F8` → 248 / `9000` |
 | YubiKey 4 | 254 / `61F7` → 247 / `9000` | 16 / `61FF` → 255 / `61E6` → 230 / `9000` |
+
+### Legacy YubiKey management-key rotation
+
+The NEO 3.4.9 and YubiKey 4.2.8 profiles support the managed SDK's 3DES
+management-key rotation. SET MANAGEMENT KEY uses `00 FF FF FF` with the
+algorithm byte and the 24-byte key in tag `9B`. The current management key
+must be authenticated before replacement. A successful rotation persists
+the new key, so it can authenticate after reopening the card. The previous
+key is rejected. Refused commands preserve the current key.
+
+These profiles accept 3DES management keys. The SDK applies its firmware
+guard before an AES rotation, and the simulator also rejects raw AES
+replacements. The modeled rotation uses `P2=FF`.
+The 29 December 2026 USB comparison confirmed `6982` for a valid
+unauthenticated rotation on both cards. AES replacement, an invalid tag,
+incorrect key length, empty data, and `P2=00` returned `6A80` before and
+after management authentication. Both cards accepted short `Le=00` and
+`Le=01` and retained management authorization after a successful rotation
+or a malformed replacement. The new key authenticated after reconnecting,
+and the previous key returned `6982`.
+
+An AES GENERAL AUTHENTICATE challenge returned `6B00` on NEO and `6A80`
+on 4.2.8. These algorithm refusals preserved management authorization.
+A wrong 3DES challenge answer returned `6982` and cleared it.
+[Management-key rotation scope](https://github.com/PeculiarVentures/piv-go/issues/97)
 
 ### YubiKey 4 credential refusals
 

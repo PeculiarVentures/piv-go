@@ -27,6 +27,7 @@ const (
 	yubiKeyAttestationDoc      = "docs/emulator.md#synthetic-yubikey-attestation"
 	yubiKeyResetDoc            = "docs/emulator.md#yubikey-piv-factory-reset"
 	yubiKeyImportDoc           = "docs/emulator.md#yubikey-private-key-import"
+	yubiKeyManagementDoc       = "docs/emulator.md#legacy-yubikey-management-key-rotation"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -92,6 +93,12 @@ func Models() []driver.Model {
 			p.Evidence = append(p.Evidence, profile.Evidence{
 				Kind: "hardware", Ref: yubiKeyResetDoc,
 				Behavior: "All-padding PIN and PUK attempts, guarded PIV RESET statuses, and immediate post-reset PIN status",
+			})
+		}
+		if p.usesLegacyCrypto() {
+			p.Evidence = append(p.Evidence, profile.Evidence{
+				Kind: "hardware", Ref: yubiKeyManagementDoc,
+				Behavior: "3DES management-key rotation through the managed SDK",
 			})
 		}
 		if err := validateDefinition(p); err != nil {

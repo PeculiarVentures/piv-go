@@ -18,7 +18,13 @@ import (
 const factoryManagementKey = "\x01\x02\x03\x04\x05\x06\x07\x08" +
 	"\x01\x02\x03\x04\x05\x06\x07\x08" + "\x01\x02\x03\x04\x05\x06\x07\x08"
 
-func authenticateManagement(state *profile.State, session *driver.Session, challenge *[]byte, cmd apdu.Command) (driver.Reply, error) {
+func authenticateManagement(p model, state *profile.State, session *driver.Session, challenge *[]byte, cmd apdu.Command) (driver.Reply, error) {
+	if p.usesLegacyCrypto() && (cmd.P1 == piv.AlgAES128 || cmd.P1 == piv.AlgAES192 || cmd.P1 == piv.AlgAES256) {
+		if p.ID == neoID {
+			return driver.Status(0x6b00), nil
+		}
+		return driver.Status(driver.SWWrongData), nil
+	}
 	pending := *challenge
 	*challenge = nil
 	session.MGM = false
@@ -63,26 +69,36 @@ func authenticateManagement(state *profile.State, session *driver.Session, chall
 	return driver.Status(driver.SWOK), nil
 }
 
-func setManagementKey(state *profile.State, session *driver.Session, challenge *[]byte, cmd apdu.Command) (driver.Reply, error) {
-	if cmd.P2 != 0xff {
-		return driver.Status(iso7816.SwIncorrectP1P2), nil
-	}
-	if !session.MGM {
-		return driver.Status(driver.SWSecurityStatus), nil
-	}
-	if cmd.HasLe || len(cmd.Data) == 0 {
-		return driver.Status(driver.SWWrongLength), nil
+func setManagementKey(p model, state *profile.State, session *driver.Session, challenge *[]byte, cmd apdu.Command) (driver.Reply, error) {
+	legacy := p.usesLegacyCrypto()
+	if !legacy {
+		if cmd.P2 != 0xff {
+			return driver.Status(iso7816.SwIncorrectP1P2), nil
+		}
+		if !session.MGM {
+			return driver.Status(driver.SWSecurityStatus), nil
+		}
+		if cmd.HasLe || len(cmd.Data) == 0 {
+			return driver.Status(driver.SWWrongLength), nil
+		}
+	} else if cmd.P2 != 0xff || len(cmd.Data) == 0 {
+		return driver.Status(driver.SWWrongData), nil
 	}
 	algorithm := cmd.Data[0]
 	size := profile.ManagementKeySize(algorithm)
 	key, ok := profile.FixedTLV(cmd.Data[1:], byte(piv.SlotManagement))
-	if !ok || size == 0 || len(key) != size {
+	if !ok || size == 0 || len(key) != size || legacy && algorithm != piv.Alg3DES {
 		return driver.Status(driver.SWWrongData), nil
+	}
+	if !session.MGM {
+		return driver.Status(driver.SWSecurityStatus), nil
 	}
 
 	state.ManagementAlgorithm = algorithm
 	state.ManagementKey = bytes.Clone(key)
-	session.MGM = false
+	if !legacy {
+		session.MGM = false
+	}
 	*challenge = nil
 	return driver.Status(driver.SWOK), nil
 }
