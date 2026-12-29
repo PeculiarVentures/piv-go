@@ -52,6 +52,12 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 		case cmd.INS == 0xff && cmd.P1 == 0xff:
 			return setManagementKey(p, state, session, x.Challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
+			if p.ID == yubiKey543ID && refusesYubiKey543ObjectWrite(cmd.Data) {
+				if !session.MGM {
+					return driver.Status(driver.SWSecurityStatus), nil
+				}
+				return driver.Status(driver.SWWrongData), nil
+			}
 			return driver.WritePublicData(p.Profile, state, session, cmd)
 		case cmd.INS == 0x47:
 			return generateKey(p, state, session, cmd)
@@ -109,6 +115,15 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 	default:
 		return driver.Reply{}, driver.ErrUnmodeled
 	}
+}
+
+func refusesYubiKey543ObjectWrite(data []byte) bool {
+	selector, _, ok := driver.ParseSelector(data, 0x5c)
+	if !ok || len(selector) != 2 {
+		return false
+	}
+	tag := binary.BigEndian.Uint16(selector)
+	return tag == 0x0101 || tag == 0x3001
 }
 
 func readConfig(serial uint32, usbMask byte, version *profile.Version) driver.Reply {

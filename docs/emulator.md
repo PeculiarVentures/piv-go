@@ -488,6 +488,36 @@ profiles without PIN verification and reports populated certificates.
 [Object diagnostics qualification](https://github.com/PeculiarVentures/piv-go/issues/107) ·
 [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
 
+#### Writable objects on YubiKey 5.4.3
+
+The 5.4.3 profile supports `PUT DATA` at `5FC103`, `5FC104`, `5FC106`,
+`5FC107`, `5FC108`, `5FC109`, `5FC121`, `5FC122`, and `5FFF02`. On a physical
+YubiKey 5C NFC with this firmware, writes of `53 03 01 02 03` returned `9000`
+after management-key authentication and `6982` without it, including with
+only PIN verification. The bytes read back unchanged after reconnecting.
+Reads of populated `5FC103`, `5FC108`, `5FC109`, and `5FC121` return `6982`
+before PIN verification and `9000` afterward. With management-key authentication
+alone, `53 00` returned `9000` and cleared each object. A subsequent read
+returns `6A82` once any required PIN verification is done.
+
+Writes to `0101` and `3001` return `6982` before management-key authentication
+and `6A80` afterward. Both selectors still return `6A82` on reads, as do
+`5FFF00` and `5FFF10`. PIV GET VERSION succeeds after the refused writes.
+[5.4.3 object write qualification](https://github.com/PeculiarVentures/piv-go/issues/128)
+
+Seed the writable objects with `sim.Spec.Objects` in Go or the `objects`
+map in a JSON specification passed to `piv sim create --from`. Include the
+complete `53` TLV in each value. Earlier 5.4.3 version 3 snapshots open with
+these objects empty. The example seeds one PIN-protected object and one object
+that can be read without PIN verification.
+
+```json
+{
+  "model": "yubikey-5c-nfc-5.4.3",
+  "objects": {"5fc103": "5303010203", "5fff02": "5303010202"}
+}
+```
+
 ### YubiKey 5.4.3 PIV reselection
 
 On the 5.4.3 profile, selecting PIV while PIV is already selected preserves

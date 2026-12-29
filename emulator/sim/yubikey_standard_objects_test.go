@@ -121,14 +121,16 @@ func TestYubiKey543EmptyVendorObjectRead(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		command := iso7816.Command{Ins: 0xcb, P1: 0x3f, P2: 0xff, Data: []byte{0x5c, 3, 0x5f, 0xff, 2}, Le: 256}
-		reply, err := conn.Transmit(command.Bytes())
-		if err != nil || !bytes.Equal(reply, []byte{0x6a, 0x82}) {
-			t.Fatalf("GET DATA 5FFF02 verified=%t = %X (%v), want 6A82", verified, reply, err)
-		}
-		got, err := client.ReadCertificate(piv.SlotSignature)
-		if err != nil || !bytes.Equal(got, certificate) {
-			t.Fatalf("certificate after vendor read: %v", err)
+		for _, tag := range []uint{0x5fff00, 0x5fff02, 0x5fff10} {
+			command := iso7816.Command{Ins: 0xcb, P1: 0x3f, P2: 0xff, Data: iso7816.EncodeTLV(0x5c, iso7816.EncodeTag(tag)), Le: 256}
+			reply, err := conn.Transmit(command.Bytes())
+			if err != nil || !bytes.Equal(reply, []byte{0x6a, 0x82}) {
+				t.Fatalf("GET DATA %X verified=%t = %X (%v), want 6A82", tag, verified, reply, err)
+			}
+			got, err := client.ReadCertificate(piv.SlotSignature)
+			if err != nil || !bytes.Equal(got, certificate) {
+				t.Fatalf("certificate after reading %X: %v", tag, err)
+			}
 		}
 	}
 }
