@@ -28,6 +28,7 @@ const (
 	yubiKeyResetDoc            = "docs/emulator.md#yubikey-piv-factory-reset"
 	yubiKeyImportDoc           = "docs/emulator.md#yubikey-private-key-import"
 	yubiKeyManagementDoc       = "docs/emulator.md#legacy-yubikey-management-key-rotation"
+	yubiKey57ImportAgreement   = "docs/emulator.md#yubikey-57x-import-and-agreement"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -49,6 +50,7 @@ type parameters struct {
 	algorithms                 []byte
 	deleteKey                  bool
 	qualifiedCrypto            bool
+	ecdhAgreement              bool
 	x25519Agreement            bool
 	importAlgorithms           []byte
 	signingAlgorithms          []byte
@@ -315,6 +317,15 @@ func yubiKey5CCryptoProfile(id string, firmware profile.Version) model {
 			p.signingAlgorithms = append(p.signingAlgorithms, algorithm)
 		}
 	}
+	if firmware[0] == 5 && firmware[1] == 7 {
+		p.importAlgorithms = slices.Clone(p.algorithms)
+		p.ecdhAgreement = true
+		p.x25519Agreement = true
+		p.Evidence = append(p.Evidence, profile.Evidence{
+			Kind: "derived", Ref: yubiKey57ImportAgreement,
+			Behavior: "Complete import matrix and P-256, P-384, and X25519 agreement pending firmware-specific hardware qualification",
+		})
+	}
 	p.Source = profile.Source{Kind: "derived", Ref: "https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html"}
 	return p
 }
@@ -345,8 +356,6 @@ func yubiKey574Profile() model {
 		profile.Evidence{Kind: "hardware", Ref: yubiKey574Qualification, Behavior: "Slot 95 RSA-3072, RSA-4096 and Ed25519 signing, X25519 agreement, qualified imports and native deletion"},
 		profile.Evidence{Kind: "derived", Ref: yubiKey574Qualification, Behavior: "Slot 95 crypto qualification informs the other modeled user slots"},
 	)
-	p.x25519Agreement = true
-	p.importAlgorithms = []byte{piv.AlgECCP256, piv.AlgEd25519, piv.AlgX25519, piv.AlgRSA3072, piv.AlgRSA4096}
 	return p
 }
 
@@ -467,16 +476,18 @@ func validateQualifiedCrypto(p model) error {
 }
 
 func validateImportAndAgreement(p model) error {
-	if !p.x25519Agreement && len(p.importAlgorithms) == 0 {
+	if !p.ecdhAgreement && !p.x25519Agreement && len(p.importAlgorithms) == 0 {
 		return nil
 	}
-	if p.pagedConfigMask == 0 || p.x25519Agreement && !slices.Contains(p.algorithms, piv.AlgX25519) ||
+	if p.Firmware == nil || (*p.Firmware != (profile.Version{5, 7, 3}) && *p.Firmware != (profile.Version{5, 7, 4})) ||
+		p.ecdhAgreement && (!slices.Contains(p.algorithms, piv.AlgECCP256) || !slices.Contains(p.algorithms, piv.AlgECCP384)) ||
+		p.x25519Agreement && !slices.Contains(p.algorithms, piv.AlgX25519) ||
 		!validAlgorithms(p.importAlgorithms) {
 		return errors.New("model has unsupported YubiKey import or agreement capabilities")
 	}
 	for _, algorithm := range p.importAlgorithms {
 		switch algorithm {
-		case piv.AlgECCP256, piv.AlgEd25519, piv.AlgX25519, piv.AlgRSA3072, piv.AlgRSA4096:
+		case piv.AlgECCP256, piv.AlgECCP384, piv.AlgEd25519, piv.AlgX25519, piv.AlgRSA1024, piv.AlgRSA2048, piv.AlgRSA3072, piv.AlgRSA4096:
 			if slices.Contains(p.algorithms, algorithm) && p.retainsPrivateKey(algorithm) {
 				continue
 			}
