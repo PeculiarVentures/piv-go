@@ -3,6 +3,7 @@ package yubikey
 import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
 func supportsSetPINRetries(id string) bool {
@@ -10,19 +11,29 @@ func supportsSetPINRetries(id string) bool {
 }
 
 func setPINRetries(p model, x *driver.Exchange) driver.Reply {
+	if p.ID == yubiKey543ID && len(x.Command.Data) == 1 {
+		return driver.Status(driver.SWWrongData)
+	}
 	if !x.Session.PIN || !x.Session.MGM {
 		return driver.Status(driver.SWSecurityStatus)
 	}
-	if len(x.Command.Data) != 0 && !p.usesLegacyCrypto() {
-		return driver.Status(driver.SWWrongData)
-	}
 	pin, puk := int(x.Command.P1), int(x.Command.P2)
-	if pin < p.PIN.Min || pin > p.PIN.Max || puk < p.PUK.Min || puk > p.PUK.Max {
+	validPIN := pin >= p.PIN.Min && pin <= p.PIN.Max
+	validPUK := puk >= p.PUK.Min && puk <= p.PUK.Max
+	if p.ID == neoID {
+		x.Session.PIN = false
+		if !validPIN {
+			return driver.Status(iso7816.SwUnknown)
+		}
+	} else if !validPIN || !validPUK {
 		return driver.Status(driver.SWWrongData)
 	}
 	x.State.PIN = profile.Retry{Value: []byte(driver.FactoryPIN), Max: pin, Left: pin}
+	// NEO updates PIN before validating the requested PUK limit.
+	if !validPUK {
+		return driver.Status(iso7816.SwUnknown)
+	}
 	x.State.PUK = profile.Retry{Value: []byte(driver.FactoryPUK), Max: puk, Left: puk}
-	x.Session.PIN = p.ID != neoID
 	x.Session.PINFresh = false
 	return driver.Status(driver.SWOK)
 }

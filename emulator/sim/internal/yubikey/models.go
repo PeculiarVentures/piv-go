@@ -159,7 +159,7 @@ func neoProfile() model {
 	p.Le = "ignore"
 	p.MaxResponse = 253
 	p.PIN = profile.RetryLimits{
-		Min: 1, Max: 255, Default: 3, BlockedSW: 0x6983,
+		Min: 1, Max: 127, Default: 3, BlockedSW: 0x6983,
 		Source: profile.Hardware(legacyYubiKeyQualification), BlockOnLastFailure: true,
 	}
 	p.PUK = p.PIN

@@ -516,14 +516,16 @@ The remaining hardware qualification covers physical 5.7.3 and 5.7.4.
 
 The NEO 3.4.9, YubiKey 4.2.8, and YubiKey 5C NFC 5.4.3 profiles support
 SET PIN RETRIES (`00 FA <PIN attempts> <PUK attempts>`). The operation
-requires both PIN verification and management-key authentication. If either
-authorization is missing, it returns `6982`.
+requires both PIN verification and management-key authentication for a
+well-formed request. If either authorization is missing, it returns `6982`.
 
-A count is in the documented range 1–255. The physical comparison included
+The NEO profile accepts retry limits from 1 through 127, including in
+`sim.Spec.Retries`. The 4.2.8 and 5.4.3 profiles support the documented
+positive range from 1 through 255. The physical comparison included
 17 PIN attempts and 19 PUK attempts on all three cards. An empty VERIFY
 after reconnecting and failed PIN and PUK attempts saturated their retry
-status at `63CF`.
-The 5.4.3 GET METADATA response reported the exact limits and remaining counts.
+status at `63CF`. The 5.4.3 GET METADATA response reported the exact limits
+and remaining counts.
 
 A successful command restores the factory PIN and PUK and sets each
 credential's maximum and remaining attempts to the requested value. The
@@ -531,13 +533,23 @@ new limits survive reconnecting and reopening the saved card. On an
 immediate repeat without another PIN verification, NEO returns `6982`;
 4.2.8 and 5.4.3 return `9000`.
 
+On a physical NEO, an invalid PIN retry limit (`0`, `128`, or `255` in the
+comparison) returned `6F00` and preserved both credentials and counters.
+With a valid PIN limit and an invalid PUK limit, the card returned `6F00`
+after restoring the factory PIN and applying its requested limit. The PUK
+and its counter were preserved. The new PIN and limit survived
+reconnecting. Both authorized error paths clear PIN verification.
+
 `piv sim restore` recovers the saved initial credentials and limits.
 Snapshots with changed limits may require a build that supports SET PIN
 RETRIES to reopen.
 
 All three cards accepted short `Le=00`. With one command-data byte
-`00`, NEO and 4.2.8 returned `9000`, while 5.4.3 returned `6A80`
-and preserved both configured references.
+`00`, NEO and 4.2.8 returned `9000`. The 5.4.3 card returned `6A80`
+before checking authorization and preserved both configured references.
+With 2, 3, 8, or 16 command-data bytes, 5.4.3 returned `6982` without
+authorization and `9000` with both authorizations. Zero retry limits on
+4.2.8 and 5.4.3 remain pending separate simulator support.
 
 These responses were measured on the three corresponding physical cards.
 The 5.7.3 and 5.7.4 SET PIN RETRIES behavior awaits firmware-specific
