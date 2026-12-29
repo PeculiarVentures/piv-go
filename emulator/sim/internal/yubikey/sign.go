@@ -1,6 +1,7 @@
 package yubikey
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 
@@ -36,29 +37,53 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 	if !ok || !p.retainsPrivateKey(cmd.P1) {
 		return resp, nil
 	}
+	inner, templateOK := profile.FixedTLV(cmd.Data, 0x7c)
+	hasPlaceholder := len(inner) >= 2 && inner[0] == 0x82 && inner[1] == 0
+	if hasPlaceholder {
+		inner = inner[2:]
+	}
+	yubiKey5ECDH := p.Firmware != nil && p.Firmware[0] == 5 &&
+		(cmd.P1 == piv.AlgECCP256 || cmd.P1 == piv.AlgECCP384)
+	if yubiKey5ECDH && !hasPlaceholder && bytes.HasSuffix(inner, []byte{0x82, 0}) {
+		peer := inner[:len(inner)-2]
+		if _, ok := profile.FixedTLV(peer, 0x85); ok {
+			inner = peer
+		}
+	}
+	_, peerTemplate := profile.FixedTLV(inner, 0x85)
+	agreement := yubiKey5ECDH && templateOK && peerTemplate
 	if slot.PrivateKey != "present" {
 		resp.SW = iso7816.SwReferencedDataNotFound
+		switch p.ID {
+		case neoID:
+			resp.SW = 0x6b00
+		case yubiKey4ID, yubiKey543ID:
+			resp.SW = driver.SWWrongData
+		default:
+			if agreement {
+				resp.SW = driver.SWWrongData
+			}
+		}
 		return resp, nil
 	}
 	if slot.Algorithm != cmd.P1 {
+		if agreement {
+			resp.SW = driver.SWWrongData
+		}
 		return resp, nil
 	}
 	if legacyX25519MetadataOnly(p, slot) {
 		return resp, nil
 	}
 
-	// The dynamic authentication template contains a response placeholder
-	// and either a signing challenge or an ECDH peer public key.
+	// The dynamic authentication template contains a signing challenge or
+	// an ECDH peer public key, with a response placeholder where required.
 	resp.SW = driver.SWWrongData
-	inner, ok := profile.FixedTLV(cmd.Data, 0x7c)
-	if !ok {
+	if !templateOK {
 		return resp, nil
 	}
 	qualifiedP256 := p.qualifiedCrypto && cmd.P1 == piv.AlgECCP256
-	hasPlaceholder := len(inner) >= 2 && inner[0] == 0x82 && inner[1] == 0
-	if hasPlaceholder {
-		inner = inner[2:]
-	} else if !qualifiedP256 {
+	if !hasPlaceholder && !qualifiedP256 && !agreement {
 		return resp, nil
 	}
 	var maxDigest int
@@ -72,7 +97,7 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 		maxDigest = 48
 	}
 	inputTag := byte(0x81)
-	if cmd.P1 == piv.AlgX25519 || (p.qualifiedCrypto || p.ecdhAgreement) && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
+	if cmd.P1 == piv.AlgX25519 || (p.qualifiedCrypto || p.ecdhAgreement) && maxDigest != 0 && (hasPlaceholder || agreement) && len(inner) != 0 && inner[0] == 0x85 {
 		inputTag = 0x85
 	}
 	input, ok := profile.FixedTLV(inner, inputTag)

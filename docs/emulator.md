@@ -603,6 +603,28 @@ YubiKey 5C NFC 5.4.3 over USB.
   coverage of observed fragment patterns. NEO retains fixed fragmentation.
   The client reconstructs the same complete signature in every case.
 
+### YubiKey CHUID and private operation responses
+
+NEO 3.4.9 and YubiKey 4.2.8 accept CHUID writes to `5FC102` after
+management-key authentication and return `6982` without it. The stored value
+can be read after reconnecting. An authenticated `53 00` clears the object,
+and a subsequent read returns `6A82`.
+
+The USB comparison checked empty-slot signing before and after PIN verification.
+P-256, RSA-1024, and RSA-2048 requests returned `6B00` in all four NEO slots.
+The same algorithms and P-384 returned `6A80` in all 24 user slots on
+4.2.8 and 5.4.3. PIV GET VERSION succeeded after each refusal.
+
+On physical 5.4.3, P-256 and P-384 agreement returned `9000` with the empty
+response field `82` before the peer field `85`, after it, or omitted.
+All three forms produced the independent host's agreement result.
+An empty supported slot or a request whose algorithm differed from the stored
+key returned `6A80`, and a subsequent valid agreement still succeeded.
+The 5.7.3 and 5.7.4 profiles apply these P-256/P-384 agreement responses as
+derived coverage pending measurements on the exact firmware.
+[Object and slot response qualification](https://github.com/PeculiarVentures/piv-go/issues/110) ·
+[5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
+
 ### YubiKey private-key import
 
 The qualified profiles accept the following imports through the managed SDK.

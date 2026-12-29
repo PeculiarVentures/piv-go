@@ -32,6 +32,7 @@ const (
 	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
 	yubiKeyObjectDiagnostics   = "docs/emulator.md#yubikey-5-object-diagnostics"
 	yubiKeyPIVReselection      = "docs/emulator.md#yubikey-543-piv-reselection"
+	yubiKeySlotResponses       = "docs/emulator.md#yubikey-chuid-and-private-operation-responses"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
 	otpApplet        = "otp"
@@ -144,7 +145,7 @@ func publicKeyCellID(slot byte) string {
 }
 
 func neoProfile() model {
-	p := commonYubiKeyProfile(profile.Hardware(yubiKeyCryptoQualification), false)
+	p := commonYubiKeyProfile(profile.Hardware(yubiKeyCryptoQualification), true)
 	p.ID = neoID
 	p.ReaderName = "YubiKey NEO (emulated)"
 	p.pukStatusSW = 0x6a88
@@ -179,7 +180,7 @@ func neoProfile() model {
 }
 
 func yubiKey4Profile() model {
-	p := commonYubiKeyProfile(profile.Hardware(yubiKeyCryptoQualification), false)
+	p := commonYubiKeyProfile(profile.Hardware(yubiKeyCryptoQualification), true)
 	p.ID = yubiKey4ID
 	p.ReaderName = "YubiKey 4 (emulated)"
 	p.pukStatusSW = 0x6a80
@@ -218,6 +219,7 @@ func yubiKey4Profile() model {
 func legacyYubiKeyCrypto(p model, algorithms []byte) model {
 	p.Source = profile.Hardware(yubiKeyCryptoQualification)
 	p.Evidence = append(p.Evidence,
+		profile.Evidence{Kind: "hardware", Ref: yubiKeySlotResponses, Behavior: "Management-protected CHUID writes, readback and clear, and model-specific empty-slot signing responses"},
 		profile.Evidence{Kind: "hardware", Ref: legacyYubiKeyQualification, Behavior: "PIV and OTP selection and serial fallback, passive PIN, failed credential attempts, and certificate response framing"},
 		profile.Evidence{Kind: "hardware", Ref: legacyYubiKeyQualification, Behavior: "Empty standard PIV object reads return 6A82 for the selectors qualified for object diagnostics"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyCryptoQualification, Behavior: "P-256 signing, key agreement, import and certificate lifecycle on the qualified legacy card"},
@@ -361,6 +363,9 @@ func yubiKey5CCryptoProfile(id string, firmware profile.Version) model {
 		p.Evidence = append(p.Evidence, profile.Evidence{
 			Kind: "derived", Ref: yubiKey57ImportAgreement,
 			Behavior: "Complete import matrix and P-256, P-384, and X25519 agreement pending firmware-specific hardware qualification",
+		}, profile.Evidence{
+			Kind: "derived", Ref: yubiKeySlotResponses,
+			Behavior: "P-256 and P-384 agreement accepts optional or trailing empty response fields and returns 6A80 for empty slots or mismatched algorithms",
 		})
 	}
 	p.Source = profile.Source{Kind: "derived", Ref: "https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html"}
@@ -374,6 +379,7 @@ func yubiKey543Profile() model {
 	p.repeatConfigPage = true
 	p.rsa2048FirstResponseChunks = []int{255, 3, 49, 241, 45, 164}
 	p.Evidence = append(p.Evidence,
+		profile.Evidence{Kind: "hardware", Ref: yubiKeySlotResponses, Behavior: "Empty-slot signing returns 6A80, P-256 and P-384 agreement accepts optional or trailing empty response fields, and empty or mismatched agreement returns 6A80"},
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "PIV, OTP and Management read-only identity, serial and credential metadata"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyPIVReselection, Behavior: "PIN Once and management authorization survive repeated PIV SELECT and clear after switching through OTP or Management"},
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "Identical READ CONFIG pages 0 and 1 with or without short Le=00 on 5.4.3"},

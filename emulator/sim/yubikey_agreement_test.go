@@ -66,7 +66,14 @@ func TestQualifiedYubiKeyECDH(t *testing.T) {
 			for _, invalid := range [][]byte{nil, point[:len(point)-1], offCurve} {
 				assertAPDUStatus(t, conn, privateOperationAPDU(test.algorithm, test.slot, true, 0x85, invalid), 0x6a80)
 			}
-			assertAPDUStatus(t, conn, privateOperationAPDU(test.algorithm, test.slot, false, 0x85, point), 0x6a80)
+			withoutPlaceholder := privateOperationAPDU(test.algorithm, test.slot, false, 0x85, point)
+			if test.model == yubiKey543Model {
+				if got := privateOperationOutput(t, conn, withoutPlaceholder); !bytes.Equal(got, want) {
+					t.Fatal("ECDH without a response placeholder differs from the host secret")
+				}
+			} else {
+				assertAPDUStatus(t, conn, withoutPlaceholder, 0x6a80)
+			}
 			if device.Info().Revision != revision {
 				t.Fatal("ECDH changed the persisted card state")
 			}
