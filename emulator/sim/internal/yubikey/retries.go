@@ -21,10 +21,10 @@ func setPINRetries(p model, x *driver.Exchange) driver.Reply {
 	validPIN := pin >= p.PIN.Min && pin <= p.PIN.Max
 	validPUK := puk >= p.PUK.Min && puk <= p.PUK.Max
 	if p.ID == neoID {
-		x.Session.PIN = false
 		if !validPIN {
 			return driver.Status(iso7816.SwUnknown)
 		}
+		x.Session.PIN = false
 	} else if !validPIN || !validPUK {
 		return driver.Status(driver.SWWrongData)
 	}

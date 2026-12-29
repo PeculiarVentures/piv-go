@@ -535,10 +535,12 @@ immediate repeat without another PIN verification, NEO returns `6982`;
 
 On a physical NEO, an invalid PIN retry limit (`0`, `128`, or `255` in the
 comparison) returned `6F00` and preserved both credentials and counters.
+PIN verification remained valid for PIN Once operations and an immediate
+retry with valid limits. A PIN Always signature required fresh verification.
 With a valid PIN limit and an invalid PUK limit, the card returned `6F00`
-after restoring the factory PIN and applying its requested limit. The PUK
-and its counter were preserved. The new PIN and limit survived
-reconnecting. Both authorized error paths clear PIN verification.
+after restoring the factory PIN and applying its requested limit, clearing
+PIN verification. The PUK and its counter were preserved. The new PIN and
+limit survived reconnecting.
 
 `piv sim restore` recovers the saved initial credentials and limits.
 Snapshots with changed limits may require a build that supports SET PIN

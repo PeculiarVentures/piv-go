@@ -242,24 +242,21 @@ func TestNEOSetPINRetriesAppliesPINBeforeCheckingPUK(t *testing.T) {
 				assertLifecycleStatus(t, client, command, iso7816.SwUnknown)
 				after := device.Info()
 				wantPIN, wantRevision := before.Counters["pin"], before.Revision
-				expectedPIN := kit.PIN()
 				if partial {
 					wantPIN.Limit, wantPIN.Left = 7, 7
 					wantRevision++
-					factory, err := sim.FactoryCredentials(neoModel)
-					if err != nil {
-						t.Fatal(err)
-					}
-					expectedPIN = factory.PIN()
 				}
 				if after.Revision != wantRevision || after.Counters["pin"] != wantPIN ||
 					after.Counters["puk"] != before.Counters["puk"] {
 					t.Fatalf("counters after rejected request: PIN %+v, PUK %+v, revision %d", after.Counters["pin"], after.Counters["puk"], after.Revision)
 				}
-				status, err := client.PINStatus(piv.PINTypeCard)
-				if err != nil || status.Verified || status.RetriesLeft != wantPIN.Left {
-					t.Fatalf("PIN status after 6F00 = %+v (%v), want unverified with %d attempts", status, err, wantPIN.Left)
+				repeat := &iso7816.Command{Ins: 0xfa, P1: 4, P2: 5, Le: -1}
+				if !partial {
+					assertLifecycleStatus(t, client, repeat, iso7816.SwSuccess)
+					assertConfiguredRetryCounters(t, device, 4, 5)
+					return
 				}
+				assertLifecycleStatus(t, client, repeat, iso7816.SwSecurityNotSatisfied)
 				if err := device.Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -269,7 +266,11 @@ func TestNEOSetPINRetriesAppliesPINBeforeCheckingPUK(t *testing.T) {
 				if reopened.Revision != wantRevision || !reflect.DeepEqual(reopened.Counters, after.Counters) {
 					t.Fatal("reopened counters differ from the applied state")
 				}
-				if err := client.VerifyPIN(expectedPIN); err != nil {
+				factory, err := sim.FactoryCredentials(neoModel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := client.VerifyPIN(factory.PIN()); err != nil {
 					t.Fatalf("PIN after reopening: %v", err)
 				}
 				if err := client.ChangePUK(kit.PUK(), kit.PUK()); err != nil {
