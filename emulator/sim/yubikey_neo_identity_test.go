@@ -95,6 +95,34 @@ func TestNEOManagementDeselectAndConnectionState(t *testing.T) {
 	}
 }
 
+func TestNEOManagementDeselectPreservesManagementAuthorization(t *testing.T) {
+	device, kit := createCard(t, store.NewMemory(), neoModel)
+	_, client := selectedCard(t, device)
+	const tag = 0x5fff9a
+	value, err := piv.EncodePublicKeyObject(piv.AlgECCP256, lifecycleP256Key(t).Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {
+		t.Fatal(err)
+	}
+	assertLifecycleStatus(t, client, selectYubiKeyManagement, iso7816.SwSuccess)
+	deselect := &iso7816.Command{Cla: 0xa4, Ins: 0x04, P2: 0x08, Le: -1}
+	assertLifecycleStatus(t, client, deselect, iso7816.SwInsNotSupported)
+	if err := client.PutData(tag, value); err != nil {
+		t.Fatalf("write after Management deselect: %v", err)
+	}
+	if err := client.Select(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutData(tag, []byte{0x53, 0}); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+		t.Fatalf("write after explicit PIV selection: %v", err)
+	}
+	if got, err := client.GetData(tag); err != nil || !bytes.Equal(got, value) {
+		t.Fatalf("written object after rejected clear: %X (%v)", got, err)
+	}
+}
+
 func TestNEOManagementReinsertReturnsToPIV(t *testing.T) {
 	device, _ := createCard(t, store.NewMemory(), neoModel)
 	conn, client := selectedCard(t, device)

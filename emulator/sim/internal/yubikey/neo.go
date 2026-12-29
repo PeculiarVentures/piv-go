@@ -27,7 +27,6 @@ func selectNEOManagement(x *driver.Exchange) (driver.Reply, error) {
 		x.Session.Vendor = neoManagementSession{previousApplet: x.Session.Selected[0]}
 	}
 	x.Session.Selected[0] = managementApplet
-	x.Session.MGM = false
 	*x.Challenge = nil
 	return driver.Reply{Data: app.FCI, SW: driver.SWOK}, nil
 }
@@ -37,7 +36,6 @@ func deselectNEOManagement(x *driver.Exchange) (driver.Reply, error) {
 		previous, _ := x.Session.Vendor.(neoManagementSession)
 		x.Session.Selected[0] = previous.previousApplet
 		x.Session.Vendor = nil
-		x.Session.MGM = false
 		*x.Challenge = nil
 	}
 	switch x.Session.Selected[0] {
