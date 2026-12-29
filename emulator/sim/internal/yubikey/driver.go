@@ -43,6 +43,13 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 		if (route.Class == driver.CommandVerify || route.Class == driver.CommandResetRetry) && resetBlockingCommand(cmd) {
 			route.Run = blockResetCredential
 		}
+		if (common.ID == neoID || common.ID == yubiKey4ID || common.ID == yubiKey543ID) &&
+			(route.Class == driver.CommandVerify || route.Class == driver.CommandChangeRef || route.Class == driver.CommandResetRetry) {
+			fallback := route.Run
+			route.Run = func(x *driver.Exchange) (driver.Reply, error) {
+				return retainCredentialPINAuthorization(x, fallback)
+			}
+		}
 		if p.Firmware != nil && p.Firmware[0] == 5 && route.Class == driver.CommandGetData {
 			fallback := route.Run
 			route.Run = func(x *driver.Exchange) (driver.Reply, error) {

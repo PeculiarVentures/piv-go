@@ -33,6 +33,7 @@ const (
 	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
 	yubiKeyObjectDiagnostics   = "docs/emulator.md#yubikey-5-object-diagnostics"
 	yubiKeyPIVReselection      = "docs/emulator.md#yubikey-543-piv-reselection"
+	yubiKeyPINAuthorization    = "docs/emulator.md#yubikey-credential-authorization"
 	yubiKeySlotResponses       = "docs/emulator.md#yubikey-chuid-and-private-operation-responses"
 	yubiKeyCredentialRules     = "https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html"
 
@@ -104,6 +105,9 @@ func Models() []driver.Model {
 			}, profile.Evidence{
 				Kind: "hardware", Ref: yubiKeyRetryLimitsDoc,
 				Behavior: "SET PIN RETRIES authorization, factory credentials, persistent retry limits, and firmware-specific immediate-repeat status",
+			}, profile.Evidence{
+				Kind: "hardware", Ref: yubiKeyPINAuthorization,
+				Behavior: "Firmware-specific PIN Once authorization after credential changes and failed PIN or PUK presentations",
 			})
 		}
 		if p.usesLegacyCrypto() {

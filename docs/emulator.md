@@ -512,6 +512,32 @@ The remaining hardware qualification covers physical 5.7.3 and 5.7.4.
 [PIV reselection qualification](https://github.com/PeculiarVentures/piv-go/issues/127) ·
 [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
 
+### YubiKey credential authorization
+
+The NEO 3.4.9, YubiKey 4.2.8, and YubiKey 5C NFC 5.4.3 profiles preserve
+previously verified PIN Once authorization after a PIN unblock request with
+an incorrect PUK, including when the PUK becomes blocked or was already
+blocked. YubiKey 4.2.8 also preserves it after an incorrect PIN VERIFY,
+including after PIN exhaustion and a subsequent blocked response.
+On 4.2.8 and 5.4.3, a successful PIN change or PIN unblock preserves
+previously verified authorization. These two models also preserve it when
+CHANGE PIN rejects an incorrect current PIN, including after PIN exhaustion.
+On 5.4.3, an incorrect PIN VERIFY clears authorization. NEO clears
+authorization after a successful PIN change or unblock and after CHANGE
+PIN rejects the current PIN. These session transitions were measured with
+disposable signing keys on the corresponding physical cards.
+
+The operation still updates the presented credential's retry count and
+applies a successful credential change. The three-attempt comparison
+returned `63C2`, `63C1`, then `6983` for successive wrong presentations.
+All-padding credential attempts used by the managed reset follow the same
+firmware-specific PIN Once transitions. A session that has not verified
+the PIN retains its existing authorization state. Each measured operation
+consumes a pending PIN Always verification. A PC/SC session reset clears
+authorization, and a blocked PIN or PUK presentation still returns `6983`.
+The 5.7.x profiles await separate firmware-specific qualification.
+[Credential authorization qualification](https://github.com/PeculiarVentures/piv-go/issues/138)
+
 ### YubiKey SET PIN RETRIES
 
 The NEO 3.4.9, YubiKey 4.2.8, and YubiKey 5C NFC 5.4.3 profiles support
@@ -844,11 +870,11 @@ for the nine two-byte selectors in `piv.KnownObjects()`, so
 `diag object list` shows them as absent. An unrecognized selector still
 returns a simulator error. See the [Fusion reset traces](safenet-fusion.md#simulator-reset-behavior).
 
-A successful VERIFY establishes session authorization. A rejected PIN
-presentation clears it. On YubiKey, a successful CHANGE PIN or RESET
-RETRY clears authorization under PIN Once. The empty VERIFY probe
-preserves PIN Once authorization and consumes any pending PIN Always
-authorization.
+A successful VERIFY establishes session authorization. The qualified
+YubiKey profiles apply the firmware-specific
+[credential authorization transitions](#yubikey-credential-authorization).
+The empty VERIFY probe preserves PIN Once authorization and consumes any
+pending PIN Always authorization.
 
 Chained PUT DATA accepts both the standard final APDU with no `Le` and the
 form emitted by the PIV client with `Le`. [NIST SP 800-73-5 Part 2, §§3.2–3.3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73pt2-5.pdf#page=23).
