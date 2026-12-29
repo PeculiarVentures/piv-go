@@ -131,9 +131,18 @@ func validSlot(p model, slot profile.Slot) bool {
 	if err != nil {
 		return false
 	}
+	if legacyX25519MetadataOnly(p, slot) {
+		return true
+	}
 	if !p.retainsPrivateKey(slot.Algorithm) {
 		return slot.PrivateKeyPKCS8 == nil
 	}
 	key, err := restorePrivateKey(slot)
 	return err == nil && piv.PublicKeysEqual(key.Public(), public)
+}
+
+// Earlier 5.7.3 snapshots stored X25519 public metadata before agreement was
+// modeled. Keep that slot readable until a new key supplies private material.
+func legacyX25519MetadataOnly(p model, slot profile.Slot) bool {
+	return p.ID == yubiKey573ID && slot.Algorithm == piv.AlgX25519 && !slot.Imported && slot.PrivateKeyPKCS8 == nil
 }

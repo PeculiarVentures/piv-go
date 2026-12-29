@@ -43,6 +43,9 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 	if slot.Algorithm != cmd.P1 {
 		return resp, nil
 	}
+	if legacyX25519MetadataOnly(p, slot) {
+		return resp, nil
+	}
 
 	// The dynamic authentication template contains a response placeholder
 	// and either a signing challenge or an ECDH peer public key.
@@ -69,7 +72,7 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 		maxDigest = 48
 	}
 	inputTag := byte(0x81)
-	if cmd.P1 == piv.AlgX25519 || p.qualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
+	if cmd.P1 == piv.AlgX25519 || (p.qualifiedCrypto || p.ecdhAgreement) && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
 		inputTag = 0x85
 	}
 	input, ok := profile.FixedTLV(inner, inputTag)

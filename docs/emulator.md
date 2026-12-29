@@ -119,8 +119,8 @@ synthetic credentials and PKCS#8 private keys in plaintext.
 | `yubikey-neo-3.4.9` | PIV applet 1.0.4, OTP serial fallback, four primary slots, RSA and P-256 signing and import, P-256 agreement, and 3DES management-key rotation |
 | `yubikey-4-4.2.8` | PIV, OTP and Management, primary and retired slots, RSA and ECDSA signing and import, P-256 and P-384 agreement, and 3DES management-key rotation |
 | `yubikey-5c-nfc-5.4.3` | Native metadata and serial, RSA and ECDSA signing and import, P-256 and P-384 agreement, synthetic attestation, and public object and credential workflows |
-| `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, X25519 generation, and synthetic attestation |
-| `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, X25519 agreement, import of P-256, Ed25519, X25519, RSA-3072 and RSA-4096, and synthetic attestation |
+| `yubikey-5c-nfc-5.7.3` | Native deletion, RSA through 4096 bits, ECDSA and Ed25519 signing, full modeled key import, P-256/P-384/X25519 agreement, and synthetic attestation |
+| `yubikey-5c-nfc-5.7.4` | Paged Management configuration, extended generation and native deletion, full modeled key import, P-256/P-384/X25519 agreement, and synthetic attestation |
 
 `piv sim models --json`, `sim.Models`, and `sim.LookupModel` list the
 behavior sources and their scope. `hardware` marks direct measurements.
@@ -315,6 +315,49 @@ primary and twenty retired user slots. The native delete command clears the
 key metadata and preserves the certificate and any separate public object
 for the SDK to clean up. The simulator uses its own object and transport
 limits. [Yubico GET METADATA format](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/metadata.html)
+
+### YubiKey 5.7.x import and agreement
+
+Both 5.7.x profiles accept imports of RSA-1024, RSA-2048, RSA-3072,
+RSA-4096, P-256, P-384, Ed25519, and X25519 into the four primary and
+twenty retired user slots. They use the SDK's existing short command chains
+for larger RSA imports. Native metadata reports the imported public key,
+origin, and slot policies after reconnecting and reopening the card.
+
+Generated and imported P-256, P-384, and X25519 keys support key agreement
+through GENERAL AUTHENTICATE. P-256 and P-384 use the peer point in tag
+`85`, and the shared secret comes from the existing curve implementation.
+The private operation enforces the slot's PIN policy and touch requirement.
+Invalid peer encodings return `6A80` and preserve the key. The modeled
+`Never`, `Once`, and `Always` PIN policies apply to agreement as they do
+to signing.
+[Yubico key-agreement APDU](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-key-agree.html)
+
+The newly enabled imports, P-256/P-384 agreement on both profiles, and
+X25519 agreement on 5.7.3 are derived from Yubico's command formats and
+the existing 5.4.3 and 5.7.4 implementations. They await physical-card
+qualification on each exact firmware. The existing 5.7.4 captures below
+cover a subset of these operations. Additional 5.7.4 captures are tracked
+in the shared hardware checklist.
+[Import and agreement qualification](https://github.com/PeculiarVentures/piv-go/issues/98) · [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
+
+The 5.7.3 modern algorithm matrix follows YubiKey Manager's 5.7 minimum
+version check. The technical manual lists the added import algorithms under
+5.7.4, so exact 5.7.3 support still needs to be measured.
+[YubiKey Manager version check](https://github.com/Yubico/yubikey-manager/blob/5.9.2/yubikit/piv.py#L589-L596) · [Yubico import algorithm matrix](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-piv.html#import-a-key)
+
+On the Enhanced PIN preview (`6.0.0.alpha.8`, PIV `0.0.1`), all eight
+imports succeeded in slots `9A` and `95`, with matching public keys after
+reconnecting. Generated and imported P-256, P-384, and X25519 keys agreed
+with the host peer in both slots. The agreement requests returned `6982`
+before PIN verification after a PC/SC session reset, then succeeded under
+PIN Once. RSA and Ed25519 signatures from the imported keys also verified.
+Both test slots were empty after cleanup.
+
+Earlier 5.7.3 snapshots can contain generated X25519 slots with public
+metadata and no saved private key. Those snapshots still open and expose
+the original metadata. Agreement on such a slot retains its previous
+`6A86` response. Generate or import a replacement X25519 key to use agreement.
 
 ### Hardware-qualified YubiKey 5.7.4
 

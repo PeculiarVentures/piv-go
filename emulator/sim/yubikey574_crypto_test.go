@@ -294,7 +294,7 @@ func TestYubiKeyX25519SnapshotAndPIN(t *testing.T) {
 		name, model string
 		importKey   bool
 	}{
-		{"earlier firmware", yubiKey573Model, false},
+		{"5.7.3 generated", yubiKey573Model, false},
 		{"generated", yubiKey574Model, false},
 		{"imported-always", yubiKey574Model, true},
 	} {
@@ -333,12 +333,6 @@ func TestYubiKeyX25519SnapshotAndPIN(t *testing.T) {
 			assertYubiKey574Metadata(t, client, piv.AlgX25519, origin, policy, public)
 			_, peer := yubiKey574ImportKey(t, piv.AlgX25519)
 			peerBytes := peer.(*ecdh.PublicKey).Bytes()
-			if tc.model == yubiKey573Model {
-				if _, err := client.CalculateSecret(yubiKey574Slot, peerBytes); !iso7816.IsStatus(err, iso7816.SwIncorrectP1P2) {
-					t.Fatalf("5.7.3 agreement = %v, want 6A86", err)
-				}
-				return
-			}
 			if _, err := client.CalculateSecret(yubiKey574Slot, peerBytes); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
 				t.Fatalf("agreement before VERIFY = %v, want 6982", err)
 			}
