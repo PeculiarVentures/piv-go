@@ -468,6 +468,8 @@ The 5.7.x simulator signing behavior is derived from the measured
 On the 4.2.8 simulator, the touch-aware management rotation accepts `P2=FE`
 and persists the touch requirement with the new key. Earlier snapshots
 omit this optional policy and reopen with the default no-touch requirement.
+Snapshots containing the new management touch policy require a build that
+supports that field.
 No-touch rotation (`P2=FF`) restores that default requirement.
 On the physical 4.2.8 card, SET MANAGEMENT KEY returned `9000` immediately,
 as did the subsequent authentication challenge (`81`). The valid challenge
