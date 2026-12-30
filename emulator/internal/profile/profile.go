@@ -88,6 +88,8 @@ type CellRule struct {
 	Format  string
 	WrapDER bool
 	MaxSize int
+	// Sparse cells are omitted from saved state when absent.
+	Sparse bool
 }
 
 type AbsenceRule struct {
@@ -124,6 +126,8 @@ type Profile struct {
 	MGM                  RetryLimits
 	Source               Source
 	Evidence             []Evidence
+	// AttestationAlgorithms lists supported explicit synthetic issuer choices.
+	AttestationAlgorithms []byte
 
 	// A zero continuation limit uses MaxResponse. Saturation advertises FF,
 	// rather than 00, when more than 255 bytes remain.
@@ -137,6 +141,7 @@ type Profile struct {
 
 func (p Profile) Clone() Profile {
 	p.Evidence = slices.Clone(p.Evidence)
+	p.AttestationAlgorithms = slices.Clone(p.AttestationAlgorithms)
 	p.ATR = bytes.Clone(p.ATR)
 	p.FactoryManagementKey = bytes.Clone(p.FactoryManagementKey)
 	if p.Firmware != nil {
@@ -209,12 +214,22 @@ type State struct {
 	FusionGeneration map[uint]FusionGenerationObject `json:",omitempty"`
 
 	// Native YubiKey management authentication has no retry counter.
-	ManagementAlgorithm byte   `json:",omitempty"`
-	ManagementKey       []byte `json:",omitempty"`
+	ManagementAlgorithm   byte   `json:",omitempty"`
+	ManagementKey         []byte `json:",omitempty"`
+	ManagementTouchPolicy byte   `json:",omitempty"`
 
 	// A driver that uses Vendor validates its own payload before publication
 	// and on reopen. The built-in v3 models keep it empty.
 	Vendor json.RawMessage `json:",omitempty"`
+}
+
+// SetCell records a cell in the state's writable map, omitting absent sparse cells.
+func (s *State) SetCell(id string, rule CellRule, cell Cell) {
+	if rule.Sparse && !cell.Present {
+		delete(s.Cells, id)
+		return
+	}
+	s.Cells[id] = cell
 }
 
 func (s State) Clone() State {

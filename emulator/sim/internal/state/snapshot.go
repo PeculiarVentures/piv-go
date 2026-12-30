@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -20,8 +21,9 @@ const Version = 3
 var ErrSnapshotTooLarge = fmt.Errorf("%w: encoded simulator snapshot exceeds the size limit", store.ErrCorrupt)
 
 type Identity struct {
-	ReaderID string `json:"readerID"`
-	Serial   uint32 `json:"serial"`
+	ReaderID             string `json:"readerID"`
+	Serial               uint32 `json:"serial"`
+	AttestationAlgorithm byte   `json:"attestationAlgorithm,omitempty"`
 }
 
 type Snapshot struct {
@@ -30,6 +32,17 @@ type Snapshot struct {
 	Identity Identity      `json:"identity"`
 	Initial  profile.State `json:"initial"`
 	Current  profile.State `json:"current"`
+}
+
+// A driver can fill newly introduced state in an older snapshot of its model.
+type snapshotUpgrader interface {
+	UpgradeSnapshot(profile.Profile, *profile.State, *profile.State)
+}
+
+// A model can change retry limits independently of the saved initial
+// specification through factory reset or vendor retry configuration.
+type retryLimitsResetter interface {
+	RetryLimitsReset(profile.Profile, profile.State, profile.State) bool
 }
 
 func (s Snapshot) Encode() ([]byte, error) {
@@ -84,6 +97,12 @@ func Decode(data []byte, lookup func(string) (profile.Profile, driver.Driver, bo
 	if !ok {
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot model ID is unknown to this build", store.ErrUnsupportedVersion, false)
 	}
+	if s.Identity.AttestationAlgorithm != 0 && !slices.Contains(p.AttestationAlgorithms, s.Identity.AttestationAlgorithm) {
+		return Snapshot{}, profile.Profile{}, nil, invalid("attestation algorithm")
+	}
+	if upgrader, ok := impl.(snapshotUpgrader); ok {
+		upgrader.UpgradeSnapshot(p, &s.Initial, &s.Current)
+	}
 	if err := driver.Validate(p, impl, s.Initial); err != nil {
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot initial state is incompatible with its model", store.ErrCorrupt, false)
 	}
@@ -91,7 +110,10 @@ func Decode(data []byte, lookup func(string) (profile.Profile, driver.Driver, bo
 		return Snapshot{}, profile.Profile{}, nil, simdiag.NewSnapshotError("virtual card snapshot current state is incompatible with its model", store.ErrCorrupt, false)
 	}
 	if s.Initial.PIN.Max != s.Current.PIN.Max || s.Initial.PUK.Max != s.Current.PUK.Max || s.Initial.MGM.Max != s.Current.MGM.Max {
-		return Snapshot{}, profile.Profile{}, nil, invalid("retry limits")
+		resetter, ok := impl.(retryLimitsResetter)
+		if !ok || !resetter.RetryLimitsReset(p, s.Initial, s.Current) {
+			return Snapshot{}, profile.Profile{}, nil, invalid("retry limits")
+		}
 	}
 	return s, p, impl, nil
 }

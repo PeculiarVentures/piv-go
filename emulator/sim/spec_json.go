@@ -21,12 +21,28 @@ var specAlgorithms = map[string]byte{
 	"ed25519": piv.AlgEd25519, "x25519": piv.AlgX25519,
 }
 
+var specAttestationAlgorithms = map[string]byte{
+	"rsa2048": piv.AlgRSA2048, "p256": piv.AlgECCP256, "p384": piv.AlgECCP384,
+	"mldsa87": piv.AlgMLDSA87,
+}
+
+// ParseAttestationAlgorithm resolves a supported synthetic issuer name.
+// The supported names are rsa2048, p256, p384, and mldsa87.
+func ParseAttestationAlgorithm(name string) (byte, error) {
+	algorithm := specAttestationAlgorithms[name]
+	if algorithm == 0 {
+		return 0, errors.New("sim: unknown attestation algorithm (supported: rsa2048, p256, p384, mldsa87)")
+	}
+	return algorithm, nil
+}
+
 type specJSON struct {
-	Model   string              `json:"model"`
-	Serial  uint32              `json:"serial,omitempty"`
-	Slots   map[string]slotJSON `json:"slots,omitempty"`
-	Objects map[string]string   `json:"objects,omitempty"`
-	Retries *retriesJSON        `json:"retries,omitempty"`
+	Model                string              `json:"model"`
+	Serial               uint32              `json:"serial,omitempty"`
+	AttestationAlgorithm string              `json:"attestationAlgorithm,omitempty"`
+	Slots                map[string]slotJSON `json:"slots,omitempty"`
+	Objects              map[string]string   `json:"objects,omitempty"`
+	Retries              *retriesJSON        `json:"retries,omitempty"`
 }
 
 type slotJSON struct {
@@ -44,6 +60,17 @@ type retriesJSON struct {
 // MarshalJSON encodes a card specification using hex references and payloads.
 func (s Spec) MarshalJSON() ([]byte, error) {
 	wire := specJSON{Model: s.Model, Serial: s.Serial}
+	if s.AttestationAlgorithm != 0 {
+		for name, algorithm := range specAttestationAlgorithms {
+			if algorithm == s.AttestationAlgorithm {
+				wire.AttestationAlgorithm = name
+				break
+			}
+		}
+		if wire.AttestationAlgorithm == "" {
+			return nil, fmt.Errorf("sim: unknown attestation algorithm %02X", s.AttestationAlgorithm)
+		}
+	}
 	if len(s.Slots) != 0 {
 		wire.Slots = make(map[string]slotJSON, len(s.Slots))
 	}
@@ -97,6 +124,14 @@ func (s *Spec) UnmarshalJSON(data []byte) error {
 			return decodeSpecValue(raw, "model", &spec.Model)
 		case "serial":
 			return decodeSpecValue(raw, "serial", &spec.Serial)
+		case "attestationAlgorithm":
+			var name string
+			if err := decodeSpecValue(raw, "attestation algorithm", &name); err != nil {
+				return err
+			}
+			algorithm, err := ParseAttestationAlgorithm(name)
+			spec.AttestationAlgorithm = algorithm
+			return err
 		case "slots":
 			return decodeSlots(raw, &spec)
 		case "objects":

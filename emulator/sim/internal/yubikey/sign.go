@@ -1,8 +1,10 @@
 package yubikey
 
 import (
+	"bytes"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -19,7 +21,7 @@ func isSigningCommand(p model, cmd apdu.Command) bool {
 
 func runPrivateOperation(p model, x *driver.Exchange) (driver.Reply, error) {
 	cmd := x.Command
-	reply, err := authenticateSlot(p, x.State, cmd, x.Session.PIN, x.PINFresh)
+	reply, err := authenticateSlot(p, x)
 	chunks := p.rsa2048FirstResponseChunks
 	if len(chunks) != 0 && reply.SW == driver.SWOK && cmd.P1 == piv.AlgRSA2048 && cmd.Channel == 0 && isSigningCommand(p, cmd) {
 		// Round-robin through the first-fragment sizes from the hardware traces.
@@ -30,32 +32,61 @@ func runPrivateOperation(p model, x *driver.Exchange) (driver.Reply, error) {
 	return reply, err
 }
 
-func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerified, pinFresh bool) (driver.Reply, error) {
+func authenticateSlot(p model, x *driver.Exchange) (driver.Reply, error) {
+	state, cmd := x.State, x.Command
+	pinVerified, pinFresh := x.Session.PIN, x.PINFresh
 	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
 	slot, ok := state.Slots[cmd.P2]
 	if !ok || !p.retainsPrivateKey(cmd.P1) {
 		return resp, nil
 	}
-	if slot.PrivateKey != "present" {
-		resp.SW = iso7816.SwReferencedDataNotFound
-		return resp, nil
-	}
-	if slot.Algorithm != cmd.P1 {
-		return resp, nil
-	}
-
-	// The dynamic authentication template contains a response placeholder
-	// and either a signing challenge or an ECDH peer public key.
-	resp.SW = driver.SWWrongData
-	inner, ok := profile.FixedTLV(cmd.Data, 0x7c)
-	if !ok {
-		return resp, nil
-	}
-	qualifiedP256 := p.qualifiedCrypto && cmd.P1 == piv.AlgECCP256
+	inner, templateOK := profile.FixedTLV(cmd.Data, 0x7c)
 	hasPlaceholder := len(inner) >= 2 && inner[0] == 0x82 && inner[1] == 0
 	if hasPlaceholder {
 		inner = inner[2:]
-	} else if !qualifiedP256 {
+	}
+	yubiKey5ECDH := p.Firmware != nil && p.Firmware[0] == 5 &&
+		(cmd.P1 == piv.AlgECCP256 || cmd.P1 == piv.AlgECCP384)
+	if yubiKey5ECDH && !hasPlaceholder && bytes.HasSuffix(inner, []byte{0x82, 0}) {
+		peer := inner[:len(inner)-2]
+		if _, ok := profile.FixedTLV(peer, 0x85); ok {
+			inner = peer
+		}
+	}
+	_, peerTemplate := profile.FixedTLV(inner, 0x85)
+	agreement := yubiKey5ECDH && templateOK && peerTemplate
+	if slot.PrivateKey != "present" {
+		resp.SW = iso7816.SwReferencedDataNotFound
+		switch p.ID {
+		case neoID:
+			resp.SW = 0x6b00
+		case yubiKey4ID, yubiKey543ID:
+			resp.SW = driver.SWWrongData
+		default:
+			if agreement {
+				resp.SW = driver.SWWrongData
+			}
+		}
+		return resp, nil
+	}
+	if slot.Algorithm != cmd.P1 {
+		if agreement {
+			resp.SW = driver.SWWrongData
+		}
+		return resp, nil
+	}
+	if legacyX25519MetadataOnly(p, slot) {
+		return resp, nil
+	}
+
+	// The dynamic authentication template contains a signing challenge or
+	// an ECDH peer public key, with a response placeholder where required.
+	resp.SW = driver.SWWrongData
+	if !templateOK {
+		return resp, nil
+	}
+	qualifiedP256 := p.qualifiedCrypto && cmd.P1 == piv.AlgECCP256
+	if !hasPlaceholder && !qualifiedP256 && !agreement {
 		return resp, nil
 	}
 	var maxDigest int
@@ -69,7 +100,7 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 		maxDigest = 48
 	}
 	inputTag := byte(0x81)
-	if cmd.P1 == piv.AlgX25519 || p.qualifiedCrypto && maxDigest != 0 && hasPlaceholder && len(inner) != 0 && inner[0] == 0x85 {
+	if cmd.P1 == piv.AlgX25519 || (p.qualifiedCrypto || p.ecdhAgreement) && maxDigest != 0 && (hasPlaceholder || agreement) && len(inner) != 0 && inner[0] == 0x85 {
 		inputTag = 0x85
 	}
 	input, ok := profile.FixedTLV(inner, inputTag)
@@ -91,7 +122,15 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 	pinAllowed := slot.PINPolicy == piv.PinPolicyNever ||
 		slot.PINPolicy == piv.PinPolicyOnce && pinVerified ||
 		slot.PINPolicy == piv.PinPolicyAlways && pinFresh
-	if !pinAllowed || slot.TouchPolicy != piv.TouchPolicyNever {
+	if !authorizeSlotTouch(p, x, slot) {
+		if slot.PINPolicy == piv.PinPolicyAlways {
+			// A touch timeout leaves the pending verification available on retry.
+			x.Session.PINFresh = pinFresh
+		}
+		resp.SW = driver.SWSecurityStatus
+		return resp, nil
+	}
+	if !pinAllowed {
 		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
@@ -114,7 +153,24 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 	if err != nil {
 		return driver.Reply{}, err
 	}
+	if p.ID == neoID && inputTag == 0x81 && slot.PINPolicy != piv.PinPolicyAlways {
+		x.Session.PINFresh = pinFresh
+	}
 	resp.SW = driver.SWOK
 	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))
 	return resp, nil
+}
+
+func authorizeSlotTouch(p model, x *driver.Exchange, slot profile.Slot) bool {
+	if p.ID == neoID || slot.TouchPolicy == piv.TouchPolicyNever {
+		return true
+	}
+	if p.ID == yubiKey4ID && slot.TouchPolicy == piv.TouchPolicyCached || x.Touch == nil {
+		return false
+	}
+	request := driver.TouchRequest{Reference: x.Command.P2, Policy: slot.TouchPolicy}
+	if slot.TouchPolicy == piv.TouchPolicyCached {
+		request.CacheFor = 15 * time.Second
+	}
+	return x.Touch(request)
 }

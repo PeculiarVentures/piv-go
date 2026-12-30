@@ -41,6 +41,7 @@ type cli struct {
 	verbose        bool
 	simStore       string
 	simID          string
+	simTouch       bool
 	simRequested   bool
 	simulating     bool
 }
@@ -92,6 +93,7 @@ func (c *cli) rootCommand() *cobra.Command {
 	root.PersistentFlags().StringVar(&c.color, "color", "", "Color policy: auto, always, or never")
 	root.PersistentFlags().StringVar(&c.simStore, "sim-store", "", "Use the simulator store at this directory")
 	root.PersistentFlags().StringVar(&c.simID, "sim-id", "", "Select a virtual card by ID (requires --sim-store)")
+	root.PersistentFlags().BoolVar(&c.simTouch, "sim-touch", false, "Supply a simulated touch when the selected virtual card requests one")
 
 	root.AddCommand(
 		c.newDevicesCommand(),
@@ -116,7 +118,7 @@ func (c *cli) rootCommand() *cobra.Command {
 func (c *cli) execute(cmd *cobra.Command, action func(context.Context, app.GlobalOptions) (app.Response, error)) error {
 	// A preceding flag missing its value can swallow a simulator selector.
 	// Still require a valid virtual selection before any card command runs.
-	c.simulating = c.simRequested || flagChanged(cmd, "sim-store") || flagChanged(cmd, "sim-id")
+	c.simulating = c.simRequested || flagChanged(cmd, "sim-store") || flagChanged(cmd, "sim-id") || flagChanged(cmd, "sim-touch")
 	defer func() { c.simulating = false }()
 	global, err := c.resolveGlobalOptions(cmd)
 	if err != nil {
@@ -136,7 +138,7 @@ func (c *cli) execute(cmd *cobra.Command, action func(context.Context, app.Globa
 		defer func() {
 			c.info, c.mutations, c.diag = previousInfo, previousMutations, previousDiag
 		}()
-		simulation = c.useSimulatedTargets(ctx)
+		simulation = c.useSimulatedTargets(ctx, cmd.CommandPath() == "piv setup reset")
 	}
 	response, err := action(ctx, global)
 	if simulation != nil {

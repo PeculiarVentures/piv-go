@@ -4,6 +4,7 @@ package driver
 import (
 	"crypto"
 	"errors"
+	"time"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -17,6 +18,12 @@ type Driver interface {
 	NewState(profile.Profile, *profile.State)
 	Provision(profile.Profile, *profile.State, piv.Slot, byte) (crypto.PublicKey, error)
 	ValidateState(profile.Profile, profile.State) error
+}
+
+// CommandClassAcceptor permits an exact vendor command whose CLA is outside
+// the simulator's common ISO 7816 class coding.
+type CommandClassAcceptor interface {
+	AcceptCommandClass(profile.Profile, apdu.Command) bool
 }
 
 // Model binds an immutable driver configuration to a card definition.
@@ -38,15 +45,24 @@ type Route struct {
 // Exchange holds staged changes. Reference fields in the input are read-only
 // until replaced or copied, since the engine can discard the exchange.
 type Exchange struct {
-	Profile         profile.Profile
-	State           *profile.State
-	Session         *Session
-	Challenge       *[]byte
-	Serial          uint32
-	Command         apdu.Command
-	PINFresh        bool
-	Joined          bool
-	ConnectionState any
+	Profile              profile.Profile
+	State                *profile.State
+	Session              *Session
+	Challenge            *[]byte
+	Serial               uint32
+	AttestationAlgorithm byte
+	Command              apdu.Command
+	PINFresh             bool
+	Joined               bool
+	ConnectionState      any
+	Touch                func(TouchRequest) bool
+}
+
+// TouchRequest identifies a user-presence check performed by a vendor handler.
+type TouchRequest struct {
+	Reference byte
+	Policy    byte
+	CacheFor  time.Duration
 }
 
 type Reply struct {
@@ -55,6 +71,7 @@ type Reply struct {
 	Selector           string
 	Drop               bool
 	FirstResponseLimit int
+	ClearTouch         bool
 }
 
 type Session struct {

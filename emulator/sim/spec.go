@@ -26,11 +26,14 @@ import (
 // a random serial. Unspecified slots and objects use the model's defaults.
 // Supply credentials separately to Create.
 type Spec struct {
-	Model   string
-	Serial  uint32
-	Slots   map[piv.Slot]Slot
-	Objects map[uint][]byte
-	Retries Retries
+	Model  string
+	Serial uint32
+	// AttestationAlgorithm selects a synthetic attestation issuer. Zero uses
+	// the model default. Supported choices depend on the model.
+	AttestationAlgorithm byte
+	Slots                map[piv.Slot]Slot
+	Objects              map[uint][]byte
+	Retries              Retries
 }
 
 // Slot seeds a private key, a certificate, or a generated key and its
@@ -143,11 +146,12 @@ func setInitialCell(p profile.Profile, state *profile.State, seeded map[string]b
 	if seeded[binding.Cell] {
 		return fmt.Errorf("sim: object %s shares storage with an already seeded object", binding.Address.Selector)
 	}
-	if err := profile.ValidateCell(p.Cells[binding.Cell], cell); err != nil {
+	rule := p.Cells[binding.Cell]
+	if err := profile.ValidateCell(rule, cell); err != nil {
 		return fmt.Errorf("sim: object %s: %w", binding.Address.Selector, err)
 	}
 	cell.Data = bytes.Clone(cell.Data)
-	state.Cells[binding.Cell] = cell
+	state.SetCell(binding.Cell, rule, cell)
 	seeded[binding.Cell] = true
 	return nil
 }

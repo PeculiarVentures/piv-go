@@ -36,6 +36,12 @@ func generateKey(p model, state *profile.State, session *driver.Session, cmd apd
 	reference := piv.Slot(cmd.P2)
 	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
 	if _, ok := state.Slots[cmd.P2]; cmd.P1 != 0 || !ok {
+		if p.ID == neoID && cmd.P1 == 0 && piv.IsRetiredSlot(reference) {
+			resp.SW = 0x6b00
+			if !session.MGM {
+				resp.SW = driver.SWSecurityStatus
+			}
+		}
 		return resp, nil
 	}
 	if !session.MGM {
@@ -43,9 +49,12 @@ func generateKey(p model, state *profile.State, session *driver.Session, cmd apd
 		return resp, nil
 	}
 	algorithm, pinPolicy, touchPolicy, ok := generationParameters(reference, cmd.Data)
-	if !ok || !slices.Contains(p.algorithms, algorithm) {
+	if !ok || !slices.Contains(p.algorithms, algorithm) || p.ID == yubiKey4ID && touchPolicy == piv.TouchPolicyCached {
 		resp.SW = driver.SWWrongData
 		return resp, nil
+	}
+	if p.ID == neoID {
+		touchPolicy = piv.TouchPolicyNever
 	}
 	key, err := cardcrypto.Generate(cryptoAlgorithm(algorithm))
 	if err != nil {
@@ -65,6 +74,12 @@ func importKey(p model, state *profile.State, session *driver.Session, cmd apdu.
 	reference := piv.Slot(cmd.P2)
 	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: reference.String()}
 	if _, ok := state.Slots[cmd.P2]; !p.importsAlgorithm(cmd.P1) || !ok {
+		if p.ID == neoID && (ok && cmd.P1 == piv.AlgECCP384 || piv.IsRetiredSlot(reference)) {
+			resp.SW = driver.SWWrongData
+			if !session.MGM {
+				resp.SW = driver.SWSecurityStatus
+			}
+		}
 		return resp, nil
 	}
 	if !session.MGM {
@@ -81,6 +96,9 @@ func importKey(p model, state *profile.State, session *driver.Session, cmd apdu.
 		return resp, nil
 	}
 	pin, touch := keyPolicies(reference, fields)
+	if p.ID == yubiKey4ID && touch == piv.TouchPolicyCached {
+		return resp, nil
+	}
 	slot := profile.Slot{Algorithm: cmd.P1, PINPolicy: pin, TouchPolicy: touch, Imported: true}
 	if _, err := installKey(p, state, reference, slot, key); err != nil {
 		return driver.Reply{}, err
@@ -95,10 +113,16 @@ func importData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]byte, boo
 	switch algorithm {
 	case piv.AlgECCP256:
 		tag = 0x06
+	case piv.AlgECCP384:
+		tag, tlvSize = 0x06, 2+48
 	case piv.AlgEd25519:
 		tag = 0x07
 	case piv.AlgX25519:
 		tag = 0x08
+	case piv.AlgRSA1024:
+		tag, count, tlvSize = 0x01, 5, 2+64
+	case piv.AlgRSA2048:
+		tag, count, tlvSize = 0x01, 5, 3+128
 	case piv.AlgRSA3072:
 		tag, count, tlvSize = 0x01, 5, 3+192
 	case piv.AlgRSA4096:
@@ -124,8 +148,8 @@ func importData(algorithm byte, data []byte) (cardcrypto.Key, map[uint]byte, boo
 	var key cardcrypto.Key
 	var err error
 	switch algorithm {
-	case piv.AlgECCP256:
-		key, err = cardcrypto.ImportP256(parts[0])
+	case piv.AlgECCP256, piv.AlgECCP384:
+		key, err = cardcrypto.ImportECDSA(cryptoAlgorithm(algorithm), parts[0])
 	case piv.AlgEd25519:
 		key, err = cardcrypto.ImportEd25519(parts[0])
 	case piv.AlgX25519:

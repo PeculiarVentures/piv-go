@@ -182,7 +182,11 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e, ReasonMalformedAPDU)
 	}
-	if !cmd.SupportedClass() || cmd.Extended && !p.Extended {
+	supportedClass := cmd.SupportedClass()
+	if acceptor, ok := d.driver.(driver.CommandClassAcceptor); !supportedClass && ok {
+		supportedClass = acceptor.AcceptCommandClass(p, cmd)
+	}
+	if !supportedClass || cmd.Extended && !p.Extended {
 		e.Class = CommandVendor
 		return nil, c.unmodeled(&e, ReasonUnsupportedAPDU)
 	}
@@ -241,8 +245,10 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 	challenge := slices.Clone(c.challenge)
 	exchange := driver.Exchange{
 		Profile: p, State: &next, Session: &session, Challenge: &challenge,
-		Serial: d.snapshot.Identity.Serial, Command: cmd, PINFresh: pinFresh,
+		Serial: d.snapshot.Identity.Serial, AttestationAlgorithm: d.snapshot.Identity.AttestationAlgorithm,
+		Command: cmd, PINFresh: pinFresh,
 		Joined: joined, ConnectionState: c.connectionState,
+		Touch: d.touch.authorize,
 	}
 	if route.Run == nil {
 		return nil, c.unmodeled(&e, ReasonUnmodeled)
@@ -296,6 +302,9 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		d.session = session
 		c.challenge = challenge
 		c.connectionState = exchange.ConnectionState
+		if out.ClearTouch {
+			d.touch.clear()
+		}
 		if fault.Point == FaultDropAfterCommit {
 			e.Fault = fault.Point
 			c.damage()

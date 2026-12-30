@@ -23,6 +23,34 @@ func (d Driver) NewState(common profile.Profile, s *profile.State) {
 	}
 }
 
+// UpgradeSnapshot fills absent standalone cells in snapshots that predate
+// legacy YubiKey standalone storage. Both states must have the old layout.
+func (d Driver) UpgradeSnapshot(common profile.Profile, initial, current *profile.State) {
+	p := model{Profile: common, parameters: d.parameters}
+	if !p.usesLegacyCrypto() {
+		return
+	}
+	slots := userSlots(p)
+	// The v0.11.0 layout held CHUID and one certificate cell per user slot.
+	oldCellCount := 1 + len(slots)
+	if len(initial.Cells) != oldCellCount || len(current.Cells) != oldCellCount {
+		return
+	}
+	for _, slot := range slots {
+		id := publicKeyCellID(slot)
+		_, initialHasCell := initial.Cells[id]
+		_, currentHasCell := current.Cells[id]
+		if initialHasCell || currentHasCell {
+			return
+		}
+	}
+	for _, slot := range slots {
+		id := publicKeyCellID(slot)
+		initial.Cells[id] = profile.Cell{}
+		current.Cells[id] = profile.Cell{}
+	}
+}
+
 func (d Driver) Provision(common profile.Profile, s *profile.State, slot piv.Slot, algorithm byte) (crypto.PublicKey, error) {
 	p := model{Profile: common, parameters: d.parameters}
 	if _, ok := s.Slots[byte(slot)]; !ok || !slices.Contains(p.algorithms, algorithm) {
@@ -54,6 +82,9 @@ func (d Driver) ValidateState(common profile.Profile, s profile.State) error {
 	}
 	if len(s.FusionGeneration) != 0 {
 		return errors.New("state.FusionGeneration has an invalid object")
+	}
+	if s.ManagementTouchPolicy != 0 && (!p.supportsManagementTouch() || s.ManagementTouchPolicy != piv.TouchPolicyAlways) {
+		return errors.New("state management touch policy is invalid")
 	}
 	if len(p.algorithms) != 0 {
 		size := profile.ManagementKeySize(s.ManagementAlgorithm)
@@ -103,9 +134,18 @@ func validSlot(p model, slot profile.Slot) bool {
 	if err != nil {
 		return false
 	}
+	if legacyX25519MetadataOnly(p, slot) {
+		return true
+	}
 	if !p.retainsPrivateKey(slot.Algorithm) {
 		return slot.PrivateKeyPKCS8 == nil
 	}
 	key, err := restorePrivateKey(slot)
 	return err == nil && piv.PublicKeysEqual(key.Public(), public)
+}
+
+// Earlier 5.7.3 snapshots stored X25519 public metadata before agreement was
+// modeled. Keep that slot readable until a new key supplies private material.
+func legacyX25519MetadataOnly(p model, slot profile.Slot) bool {
+	return p.ID == yubiKey573ID && slot.Algorithm == piv.AlgX25519 && !slot.Imported && slot.PrivateKeyPKCS8 == nil
 }

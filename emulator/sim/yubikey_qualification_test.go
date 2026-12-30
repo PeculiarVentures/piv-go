@@ -66,12 +66,12 @@ func TestQualifiedYubiKeyPublicAPDUs(t *testing.T) {
 		sw   uint16
 	}
 	for _, tc := range []struct {
-		model    string
-		firmware []byte
-		normal   []frame
-		short    []frame
+		model      string
+		otpVersion []byte
+		normal     []frame
+		short      []frame
 	}{
-		{neoModel, []byte{3, 4, 9}, []frame{{253, 0x61f8}, {248, 0x9000}}, []frame{{253, 0x61f8}, {248, 0x9000}}},
+		{neoModel, []byte{3, 4, 1}, []frame{{253, 0x61f8}, {248, 0x9000}}, []frame{{253, 0x61f8}, {248, 0x9000}}},
 		{yubiKey4Model, []byte{4, 2, 8}, []frame{{254, 0x61f7}, {247, 0x9000}}, []frame{{16, 0x61ff}, {255, 0x61e6}, {230, 0x9000}}},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
@@ -98,8 +98,8 @@ func TestQualifiedYubiKeyPublicAPDUs(t *testing.T) {
 			}
 			transmit([]byte{0, 0xf7, 0, 0x96}, 0x6d00)
 			transmit([]byte{0, 0xf8, 0, 0, 0}, 0x6d00)
-			if got := transmit(selectOTP, 0x9000); len(got) != 10 || !bytes.HasPrefix(got, tc.firmware) {
-				t.Fatalf("OTP SELECT response = %X, want ten bytes with firmware prefix %X", got, tc.firmware)
+			if got := transmit(selectOTP, 0x9000); len(got) != 10 || !bytes.HasPrefix(got, tc.otpVersion) {
+				t.Fatalf("OTP SELECT response = %X, want ten bytes with OTP version prefix %X", got, tc.otpVersion)
 			}
 
 			trace := recordYubiKeyAPDUs(rt, conn)

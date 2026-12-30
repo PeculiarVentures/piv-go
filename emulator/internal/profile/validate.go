@@ -19,9 +19,9 @@ func ValidModelID(id string) bool { return modelID.MatchString(id) }
 
 // NewState allocates the common card cells before the driver initializes its state.
 func NewState(p Profile) State {
-	state := State{Cells: make(map[string]Cell, len(p.Cells)), Slots: make(map[byte]Slot)}
-	for id := range p.Cells {
-		state.Cells[id] = Cell{}
+	state := State{Cells: make(map[string]Cell), Slots: make(map[byte]Slot)}
+	for id, rule := range p.Cells {
+		state.SetCell(id, rule, Cell{})
 	}
 	return state
 }
@@ -90,22 +90,30 @@ func (l RetryLimits) ValidReference(value []byte) bool {
 }
 
 func validateCells(p Profile, s State) error {
-	if len(s.Cells) != len(p.Cells) {
-		return errors.New("state cells do not match model")
-	}
+	known := 0
 	total := 0
 	for id, rule := range p.Cells {
 		cell, ok := s.Cells[id]
 		if !ok {
+			if rule.Sparse {
+				continue
+			}
 			return errors.New("state.Cells is missing a defined cell")
+		}
+		if rule.Sparse && !cell.Present {
+			return fmt.Errorf("state.Cells[%s]: absent sparse cell must be omitted", id)
 		}
 		if err := ValidateCell(rule, cell); err != nil {
 			return fmt.Errorf("state.Cells[%s]: %w", id, err)
 		}
+		known++
 		total += len(cell.Data)
 		if total > MaxSnapshotBytes/2 {
 			return errors.New("state.Cells exceeds snapshot size limit")
 		}
+	}
+	if known != len(s.Cells) {
+		return errors.New("state cells do not match model")
 	}
 	return nil
 }
@@ -134,24 +142,34 @@ func ValidPIV53(data []byte) bool {
 // FixedTLV accepts a single TLV with the given one-byte tag and canonical
 // definite lengths up to 65535. The returned value borrows the input bytes.
 func FixedTLV(data []byte, tag byte) ([]byte, bool) {
-	if len(data) < 2 || data[0] != tag {
+	value, rest, ok := FixedTLVPrefix(data, tag)
+	if !ok || len(rest) != 0 {
 		return nil, false
 	}
-	switch length := data[1]; {
-	case length < 0x80:
-		if len(data)-2 == int(length) {
-			return data[2:], true
-		}
-	case length == 0x81:
-		if len(data) >= 3 && data[2] >= 0x80 && len(data)-3 == int(data[2]) {
-			return data[3:], true
-		}
-	case length == 0x82:
-		if len(data) >= 4 && data[2] != 0 && len(data)-4 == int(binary.BigEndian.Uint16(data[2:4])) {
-			return data[4:], true
-		}
+	return value, true
+}
+
+// FixedTLVPrefix accepts the same encodings as FixedTLV but also returns
+// any bytes following the TLV. Both slices borrow the input bytes.
+func FixedTLVPrefix(data []byte, tag byte) (value, rest []byte, ok bool) {
+	if len(data) < 2 || data[0] != tag {
+		return nil, nil, false
 	}
-	return nil, false
+	offset, length := 2, int(data[1])
+	switch {
+	case length < 0x80:
+	case length == 0x81 && len(data) >= 3 && data[2] >= 0x80:
+		offset, length = 3, int(data[2])
+	case length == 0x82 && len(data) >= 4 && data[2] != 0:
+		offset, length = 4, int(binary.BigEndian.Uint16(data[2:4]))
+	default:
+		return nil, nil, false
+	}
+	if len(data)-offset < length {
+		return nil, nil, false
+	}
+	end := offset + length
+	return data[offset:end], data[end:], true
 }
 
 // ValidateDefinition validates the common portions of a built-in model.
