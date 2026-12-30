@@ -47,7 +47,7 @@ func (d Driver) Route(common profile.Profile, session *driver.Session, cmd apdu.
 			(route.Class == driver.CommandVerify || route.Class == driver.CommandChangeRef || route.Class == driver.CommandResetRetry) {
 			fallback := route.Run
 			route.Run = func(x *driver.Exchange) (driver.Reply, error) {
-				return retainCredentialPINAuthorization(x, fallback)
+				return credentialCommand(x, fallback)
 			}
 		}
 		if p.Firmware != nil && p.Firmware[0] == 5 && route.Class == driver.CommandGetData {

@@ -20,7 +20,7 @@ func isSigningCommand(p model, cmd apdu.Command) bool {
 
 func runPrivateOperation(p model, x *driver.Exchange) (driver.Reply, error) {
 	cmd := x.Command
-	reply, err := authenticateSlot(p, x.State, cmd, x.Session.PIN, x.PINFresh)
+	reply, err := authenticateSlot(p, x)
 	chunks := p.rsa2048FirstResponseChunks
 	if len(chunks) != 0 && reply.SW == driver.SWOK && cmd.P1 == piv.AlgRSA2048 && cmd.Channel == 0 && isSigningCommand(p, cmd) {
 		// Round-robin through the first-fragment sizes from the hardware traces.
@@ -31,7 +31,9 @@ func runPrivateOperation(p model, x *driver.Exchange) (driver.Reply, error) {
 	return reply, err
 }
 
-func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerified, pinFresh bool) (driver.Reply, error) {
+func authenticateSlot(p model, x *driver.Exchange) (driver.Reply, error) {
+	state, cmd := x.State, x.Command
+	pinVerified, pinFresh := x.Session.PIN, x.PINFresh
 	resp := driver.Reply{SW: iso7816.SwIncorrectP1P2, Selector: piv.Slot(cmd.P2).String()}
 	slot, ok := state.Slots[cmd.P2]
 	if !ok || !p.retainsPrivateKey(cmd.P1) {
@@ -141,6 +143,9 @@ func authenticateSlot(p model, state *profile.State, cmd apdu.Command, pinVerifi
 	}
 	if err != nil {
 		return driver.Reply{}, err
+	}
+	if p.ID == neoID && inputTag == 0x81 && slot.PINPolicy != piv.PinPolicyAlways {
+		x.Session.PINFresh = pinFresh
 	}
 	resp.SW = driver.SWOK
 	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))

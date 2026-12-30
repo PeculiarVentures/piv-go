@@ -594,6 +594,39 @@ authorization, and a blocked PIN or PUK presentation still returns `6983`.
 The 5.7.x profiles await separate firmware-specific qualification.
 [Credential authorization qualification](https://github.com/PeculiarVentures/piv-go/issues/138)
 
+The three qualified firmwares return `6A80` for short APDUs containing
+three data bytes in PIN VERIFY, CHANGE PIN, or PIN unblock. These refusals
+preserve credential values and retry counters. CHANGE PIN and unblock
+preserve PIN Once authorization on all three models. Short VERIFY preserves
+it on NEO and 4.2.8 and clears it on 5.4.3. Each refusal consumes pending
+PIN Always verification. A 16-byte all-`FF` CHANGE PIN request spends a PIN
+attempt, returning `63C2` from the factory counter. It clears PIN Once
+authorization on NEO and preserves it on 4.2.8 and 5.4.3. The stored PIN
+remains usable.
+
+On 5.4.3, short CHANGE PIN and PIN unblock requests with a correctly padded
+three-, four-, or five-digit replacement PIN return `6A80`. They preserve
+credential values, retry counters and existing PIN Once authorization.
+The measured VERIFY forms with `P2=00`, either empty or containing eight
+padded PIN bytes and without `Le`, return `6A88` on NEO and 5.4.3 and
+`6A80` on 4.2.8. They preserve PIN Once authorization and retry counts,
+consume PIN Always verification, and leave the connection usable. Empty
+PUK VERIFY (`00 20 00 81`) returns `6A88` on 5.4.3 without spending an attempt.
+
+On NEO, a successful P-256 signature with a PIN Once or PIN Never key
+preserves pending PIN Always verification. The following PIN Always
+signature succeeds once, and another returns `6982`. PIN Never signing
+without prior VERIFY cannot establish authorization. GET VERSION and
+GET RESPONSE consume the pending verification. An RSA-2048 PIN Once
+signature requiring GET RESPONSE therefore leaves the next PIN Always
+signature unauthorized.
+
+The 5.4.3 GET METADATA forms without `Le` and with short `Le=00` return
+identical metadata for PIN, PUK, populated key slots `9A` and `9C`, and F9. The
+physical F9 response used continuation framing, which the SDK followed to
+retrieve the complete metadata.
+[Additional credential response qualification](https://github.com/PeculiarVentures/piv-go/issues/139)
+
 ### YubiKey SET PIN RETRIES
 
 The NEO 3.4.9, YubiKey 4.2.8, and YubiKey 5C NFC 5.4.3 profiles support

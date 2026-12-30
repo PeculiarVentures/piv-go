@@ -26,10 +26,14 @@ func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
 
 			before := device.Info().Revision
 			for _, invalid := range []string{"12345", "é12345", "1234\xff56"} {
-				if err := client.ChangePIN(kit.PIN(), invalid); !iso7816.IsStatus(err, 0x6985) {
+				want := uint16(iso7816.SwConditionsNotMet)
+				if model == yubiKey543Model && invalid == "12345" {
+					want = iso7816.SwWrongData
+				}
+				if err := client.ChangePIN(kit.PIN(), invalid); !iso7816.IsStatus(err, want) {
 					t.Fatalf("CHANGE PIN accepted an invalid replacement: %v", err)
 				}
-				if err := client.UnblockPIN(kit.PUK(), invalid); !iso7816.IsStatus(err, 0x6985) {
+				if err := client.UnblockPIN(kit.PUK(), invalid); !iso7816.IsStatus(err, want) {
 					t.Fatalf("RESET RETRY COUNTER accepted an invalid replacement: %v", err)
 				}
 			}
