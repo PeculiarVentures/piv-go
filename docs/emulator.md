@@ -488,6 +488,61 @@ profiles without PIN verification and reports populated certificates.
 [Object diagnostics qualification](https://github.com/PeculiarVentures/piv-go/issues/107) ·
 [5.7.4 hardware checklist](https://github.com/PeculiarVentures/piv-go/issues/117)
 
+#### Public reads on YubiKey 5.4.3
+
+On a physical YubiKey 5C NFC 5.4.3 over USB, the following GET DATA
+commands ran after selecting PIV without PIN or management-key
+authentication.
+
+| Selector | Command without `Le` | Response |
+| --- | --- | --- |
+| Discovery Object | `00 CB 3F FF 03 5C 01 7E` | `7E 12 4F 0B A0 00 00 03 08 00 00 10 00 01 00 5F 2F 02 40 00 90 00` |
+| Empty `7F61` | `00 CB 3F FF 04 5C 02 7F 61` | `6A 82` |
+
+Short `Le=00` returned the same responses. Short or extended `Le=1` returned
+`7E 61 13` for the Discovery Object, and GET RESPONSE (`00 C0 00 00 13`)
+returned the remaining 19 bytes and `9000`. The empty `7F61` response stayed `6A82`
+with short `Le=1`. PIV GET VERSION returned `05 04 03 90 00` on the same
+connection after the probes.
+[5.4.3 public object read qualification](https://github.com/PeculiarVentures/piv-go/issues/144)
+
+GET METADATA (`00 F7 P1 P2`) also worked without authentication. A sweep of
+all 256 references on the card with empty user slots returned `6A88` for
+every reference without metadata. PIN (`80`) and PUK (`81`) returned
+algorithm `FF`, factory flag `01` and retry counts `03 03` at their factory
+settings. Management key (`9B`) returned algorithm `03` (3DES), policy bytes
+`00 01` and factory flag `01`. No-data requests produced identical responses
+for `P1=00`, `01`, `02` and `FF` on references `00`, `80`, `81`, `82`, `96`,
+`9A`, `9B` and `F9`. A sweep of all 256 P1 values at extended maximum `Le`
+confirmed identical responses for `80` and `F9`. Short and extended requests
+with one command data byte returned `6A80`. The card ignored longer command
+data and returned the usual metadata or absence status for the reference.
+
+The sample honored short and extended `Le`. For the ten-byte PIN, PUK and
+management responses, `Le=1` returned the first byte and `6109`, and GET
+RESPONSE returned the remaining nine bytes and `9000`. The 279-byte
+attestation metadata at `F9` reported RSA-2048 (`07`), PIN Once and Touch Never
+(`02 01`), imported origin (`02`), and an RSA public key.
+
+| `Le` | First frame payload and status | GET RESPONSE payloads and statuses |
+| --- | --- | --- |
+| Omitted, short `00` or extended `00 01 00` | 256 bytes, `6117` | 23 bytes, `9000` |
+| Short `01` or extended `00 00 01` | 1 byte, `6100` | 256 bytes, `6116` then 22 bytes, `9000` |
+| Short `FF` | 255 bytes, `6118` | 24 bytes, `9000` |
+| Extended `00 01 01` | 257 bytes, `6116` | 22 bytes, `9000` |
+| Extended `00 01 16` | 278 bytes, `6101` | 1 byte, `9000` |
+| Extended `00 01 17` or `00 00 00` | 279 bytes, `9000` | — |
+
+An extended request containing two or more data bytes and no `Le` also
+returned all 279 bytes with `9000`. A short request with the same data and
+no `Le` began with a 256-byte response and `6117`.
+
+The simulator uses its configured synthetic attestation issuer for the
+public key in F9. It applies the measured response framing to that
+metadata, with the payload length determined by the issuer algorithm.
+PIV GET VERSION succeeded after the hardware metadata probes.
+[5.4.3 metadata read qualification](https://github.com/PeculiarVentures/piv-go/issues/148)
+
 #### Writable objects on YubiKey 5.4.3
 
 The 5.4.3 profile supports `PUT DATA` at `5FC103`, `5FC104`, `5FC106`,

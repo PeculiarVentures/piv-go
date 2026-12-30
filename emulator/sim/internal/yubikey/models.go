@@ -34,6 +34,7 @@ const (
 	neoManagementDoc           = "docs/emulator.md#yubikey-neo-applet-identity-and-management"
 	yubiKeyObjectDiagnostics   = "docs/emulator.md#yubikey-5-object-diagnostics"
 	yubiKey543PutDataDoc       = "docs/emulator.md#writable-objects-on-yubikey-543"
+	yubiKey543ReadDoc          = "docs/emulator.md#public-reads-on-yubikey-543"
 	yubiKeyPIVReselection      = "docs/emulator.md#yubikey-543-piv-reselection"
 	yubiKeyPINAuthorization    = "docs/emulator.md#yubikey-credential-authorization"
 	yubiKeySlotResponses       = "docs/emulator.md#yubikey-chuid-and-private-operation-responses"
@@ -407,7 +408,13 @@ func yubiKey543Profile() model {
 	p.qualifiedCrypto = true
 	p.repeatConfigPage = true
 	p.rsa2048FirstResponseChunks = []int{255, 3, 49, 241, 45, 164}
+	p.Absence = append(p.Absence, profile.AbsenceRule{
+		AID: profile.PIVAIDHex, Namespace: profile.PIVData,
+		Prefix: "7F61", SelectorLen: 2, SW: iso7816.SwFileNotFound,
+		Source: profile.Hardware(yubiKey543ReadDoc),
+	})
 	p.Evidence = append(p.Evidence,
+		profile.Evidence{Kind: "hardware", Ref: yubiKey543ReadDoc, Behavior: "Discovery Object bytes, empty 7F61 status, and GET METADATA parameters and response framing"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeySlotResponses, Behavior: "Empty-slot signing returns 6A80, P-256 and P-384 agreement accepts optional or trailing empty response fields, and empty or mismatched agreement returns 6A80"},
 		profile.Evidence{Kind: "hardware", Ref: "docs/emulator.md#yubikey-5c-nfc-models", Behavior: "PIV, OTP and Management read-only identity, serial and credential metadata"},
 		profile.Evidence{Kind: "hardware", Ref: yubiKeyPIVReselection, Behavior: "PIN Once and management authorization survive repeated PIV SELECT and clear after switching through OTP or Management"},
