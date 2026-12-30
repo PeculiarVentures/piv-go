@@ -1,36 +1,17 @@
 package yubikey
 
 import (
+	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 )
 
 func credentialCommand(x *driver.Exchange, fallback func(*driver.Exchange) (driver.Reply, error)) (driver.Reply, error) {
 	verified := x.Session.PIN
-	if x.Command.P2 == 0x80 && !x.Command.HasLe && !x.Command.Extended && len(x.Command.Data) == 3 {
-		if x.Command.INS == 0x20 && x.Profile.ID == yubiKey543ID {
-			x.Session.PIN = false
-		}
-		return driver.Status(driver.SWWrongData), nil
-	}
-	if x.Command.INS == 0x24 && x.Command.P2 == 0x80 && !x.Command.Extended && resetBlockingCommand(x.Command) {
-		fallback = blockResetCredential
-	}
-	reply, err := fallback(x)
-	if x.Profile.ID == yubiKey543ID && reply.SW == driver.SWConditions &&
-		(x.Command.INS == 0x24 || x.Command.INS == 0x2c) && x.Command.P2 == 0x80 &&
-		!x.Command.HasLe && !x.Command.Extended && len(x.Command.Data) == 16 {
-		next := x.Command.Data[8:]
-		for len(next) != 0 && next[len(next)-1] == 0xff {
-			next = next[:len(next)-1]
-		}
-		digits := true
-		for _, value := range next {
-			digits = digits && value >= '0' && value <= '9'
-		}
-		if digits && len(next) >= 3 && len(next) <= 5 {
-			reply.SW = driver.SWWrongData
-		}
+	reply, handled := qualifiedCredentialRefusal(x)
+	var err error
+	if !handled {
+		reply, err = fallback(x)
 	}
 	if err != nil || !verified {
 		return reply, err
@@ -54,4 +35,51 @@ func credentialCommand(x *driver.Exchange, fallback func(*driver.Exchange) (driv
 		}
 	}
 	return reply, nil
+}
+
+// qualifiedCredentialRefusal models the measured short APDUs without Le.
+// Ordinary credential updates still use the shared PIV handlers.
+func qualifiedCredentialRefusal(x *driver.Exchange) (driver.Reply, bool) {
+	cmd := x.Command
+	if cmd.HasLe || cmd.Extended {
+		return driver.Reply{}, false
+	}
+	size := len(cmd.Data)
+	if cmd.INS == 0x20 {
+		if size == 0 || size == 8 {
+			return driver.Reply{}, false
+		}
+		if x.Profile.ID == yubiKey543ID {
+			if size != 1 {
+				x.Session.PIN = false
+			}
+		} else if x.State.PIN.Blocked {
+			return driver.Status(x.Profile.PIN.BlockedSW), true
+		}
+		return driver.Status(driver.SWWrongData), true
+	}
+	if size != 16 {
+		return driver.Status(driver.SWWrongData), true
+	}
+	current := driver.TrimReferencePadding(cmd.Data[:8])
+	next := driver.TrimReferencePadding(cmd.Data[8:])
+	// An all-padding current reference is a wrong credential. On 5.4.3,
+	// checking the current reference also takes precedence over a short replacement.
+	if len(current) != 0 && (x.Profile.ID != yubiKey543ID || len(next) >= 6 || !profile.ValidReference(current)) {
+		return driver.Reply{}, false
+	}
+	changePUK := cmd.INS == 0x24 && cmd.P2 == 0x81
+	retry, limits := &x.State.PIN, x.Profile.PIN
+	if changePUK || cmd.INS == 0x2c {
+		retry, limits = &x.State.PUK, x.Profile.PUK
+	}
+	status := driver.CheckReference(limits, retry, current)
+	if status == driver.SWOK {
+		// The presented credential was valid, but the short replacement was not.
+		return driver.Status(driver.SWWrongData), true
+	}
+	if !changePUK {
+		x.Session.PIN = false
+	}
+	return driver.Status(status), true
 }

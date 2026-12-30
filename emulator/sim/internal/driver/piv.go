@@ -121,11 +121,11 @@ func verifyPIN(p profile.Profile, retry *profile.Retry, session *Session, cmd ap
 			return Status(RetrySW(retry.Left))
 		}
 	}
-	value := trimReferencePadding(cmd.Data)
+	value := TrimReferencePadding(cmd.Data)
 	if !profile.ValidReference(value) {
 		return Status(SWWrongData)
 	}
-	status := checkReference(limits, retry, value)
+	status := CheckReference(limits, retry, value)
 	session.updatePIN(limits, status)
 	session.PINFresh = tracksFreshPIN && status == SWOK
 	return Status(status)
@@ -144,7 +144,7 @@ func changeReference(limits profile.RetryLimits, retry *profile.Retry, cmd apdu.
 	if status != SWOK {
 		return Status(status)
 	}
-	status = checkReference(limits, retry, current)
+	status = CheckReference(limits, retry, current)
 	if status == SWOK {
 		retry.Value = bytes.Clone(next)
 	}
@@ -157,7 +157,7 @@ func resetRetry(p profile.Profile, state *profile.State, session *Session, cmd a
 		return Status(status)
 	}
 	wasBlocked := state.PUK.Blocked
-	status = checkReference(p.PUK, &state.PUK, puk)
+	status = CheckReference(p.PUK, &state.PUK, puk)
 	if status == SWOK {
 		state.PIN.Value = bytes.Clone(nextPIN)
 		state.PIN.Left = state.PIN.Max
@@ -175,11 +175,11 @@ func referencePair(cmd apdu.Command, replacement profile.RetryLimits) (current [
 	if len(cmd.Data) != 16 || cmd.HasLe {
 		return nil, nil, SWWrongLength
 	}
-	current = trimReferencePadding(cmd.Data[:8])
+	current = TrimReferencePadding(cmd.Data[:8])
 	if !profile.ValidReference(current) {
 		return nil, nil, SWWrongData
 	}
-	next = trimReferencePadding(cmd.Data[8:])
+	next = TrimReferencePadding(cmd.Data[8:])
 	if !replacement.ValidReference(next) {
 		if replacement.ReferenceFormat != "" {
 			return nil, nil, SWConditions
@@ -189,14 +189,16 @@ func referencePair(cmd apdu.Command, replacement profile.RetryLimits) (current [
 	return current, next, SWOK
 }
 
-func trimReferencePadding(data []byte) []byte {
+// TrimReferencePadding removes trailing FF bytes from a padded reference.
+func TrimReferencePadding(data []byte) []byte {
 	for len(data) != 0 && data[len(data)-1] == 0xff {
 		data = data[:len(data)-1]
 	}
 	return data
 }
 
-func checkReference(limits profile.RetryLimits, retry *profile.Retry, value []byte) uint16 {
+// CheckReference compares a credential and updates its retry counter.
+func CheckReference(limits profile.RetryLimits, retry *profile.Retry, value []byte) uint16 {
 	if retry.Blocked {
 		return limits.BlockedSW
 	}

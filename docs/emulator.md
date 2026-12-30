@@ -594,19 +594,30 @@ authorization, and a blocked PIN or PUK presentation still returns `6983`.
 The 5.7.x profiles await separate firmware-specific qualification.
 [Credential authorization qualification](https://github.com/PeculiarVentures/piv-go/issues/138)
 
-The three qualified firmwares return `6A80` for short APDUs containing
-three data bytes in PIN VERIFY, CHANGE PIN, or PIN unblock. These refusals
-preserve credential values and retry counters. CHANGE PIN and unblock
-preserve PIN Once authorization on all three models. Short VERIFY preserves
-it on NEO and 4.2.8 and clears it on 5.4.3. Each refusal consumes pending
-PIN Always verification. A 16-byte all-`FF` CHANGE PIN request spends a PIN
-attempt, returning `63C2` from the factory counter. It clears PIN Once
-authorization on NEO and preserves it on 4.2.8 and 5.4.3. The stored PIN
-remains usable.
+For short APDUs without `Le`, the three qualified firmwares return `6A80`
+when PIN VERIFY contains neither zero nor eight data bytes, or when CHANGE
+PIN, CHANGE PUK, or PIN unblock contains fewer or more than 16 bytes. These
+refusals preserve credential values and retry counters. An incorrectly sized
+VERIFY for a blocked PIN returns `6983` on NEO and 4.2.8 and `6A80` on 5.4.3.
+PIN Once authorization survives length errors on NEO and 4.2.8. On 5.4.3,
+it also survives a one-byte VERIFY, but the other measured VERIFY length
+errors clear it. Malformed CHANGE PIN, CHANGE PUK and unblock lengths preserve
+PIN Once on all three profiles.
 
-On 5.4.3, short CHANGE PIN and PIN unblock requests with a correctly padded
-three-, four-, or five-digit replacement PIN return `6A80`. They preserve
-credential values, retry counters and existing PIN Once authorization.
+CHANGE PIN and CHANGE PUK with an all-`FF` current field spend one attempt
+on the corresponding reference with either an all-padding replacement or
+a normally formatted replacement. They return `63C2` from the factory counter.
+CHANGE PIN clears PIN Once on NEO and preserves it on 4.2.8 and 5.4.3. CHANGE
+PUK preserves it on all three models. The stored credentials remain usable.
+
+On 5.4.3, CHANGE PIN, CHANGE PUK, and PIN unblock check the current PIN or PUK
+before rejecting a replacement shorter than six bytes after removing padding.
+A wrong current credential spends an attempt and can block that reference.
+A correct current credential restores its retry counter and the short
+replacement returns `6A80`. The stored values remain usable. A rejected
+unblock leaves a blocked PIN blocked and a verified session retains PIN Once
+authorization for these refusals.
+
 The measured VERIFY forms with `P2=00`, either empty or containing eight
 padded PIN bytes and without `Le`, return `6A88` on NEO and 5.4.3 and
 `6A80` on 4.2.8. They preserve PIN Once authorization and retry counts,

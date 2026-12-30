@@ -37,8 +37,14 @@ func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
 					t.Fatalf("RESET RETRY COUNTER accepted an invalid replacement: %v", err)
 				}
 			}
-			if err := client.ChangePUK(kit.PUK(), "12345"); !iso7816.IsStatus(err, 0x6985) {
-				t.Fatalf("CHANGE PUK accepted a short replacement: %v", err)
+			wantShortPUK := uint16(iso7816.SwConditionsNotMet)
+			wantLeft, wantRevision := 2, before
+			if model == yubiKey543Model {
+				wantShortPUK = iso7816.SwWrongData
+				wantLeft, wantRevision = 3, before+2
+			}
+			if err := client.ChangePUK(kit.PUK(), "12345"); !iso7816.IsStatus(err, wantShortPUK) {
+				t.Fatalf("CHANGE PUK with a short replacement: %v", err)
 			}
 			const binaryPUK = "125634\xfe"
 			if model == yubiKey573Model {
@@ -48,10 +54,10 @@ func TestYubiKey5CredentialFormatOnUpdate(t *testing.T) {
 					}
 				}
 			}
-			assertYubiKey5Retries(t, rt, piv.PINTypeCard, 3, 2)
-			assertYubiKey5Retries(t, rt, piv.PINTypePUK, 3, 2)
-			if device.Info().Revision != before {
-				t.Fatal("invalid replacements changed persisted state")
+			assertYubiKey5Retries(t, rt, piv.PINTypeCard, 3, wantLeft)
+			assertYubiKey5Retries(t, rt, piv.PINTypePUK, 3, wantLeft)
+			if got := device.Info().Revision; got != wantRevision {
+				t.Fatalf("invalid replacements left revision %d, want %d", got, wantRevision)
 			}
 			puk := binaryPUK
 			if model == yubiKey573Model {

@@ -54,20 +54,30 @@ func TestYubiKeyResetPreconditionsAndPadding(t *testing.T) {
 				if device.Info().Revision != before {
 					t.Fatal("refused reset changed persisted state")
 				}
+				qualifiedCredentialResponses := legacy || tc.model == yubiKey543Model
 				for _, reference := range []byte{0x80, 0x81} {
 					want := uint16(iso7816.SwWrongData)
-					if reference == 0x80 && (legacy || tc.model == yubiKey543Model) {
+					if qualifiedCredentialResponses {
 						want = 0x63c2
 					}
 					assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0x24, P2: reference, Data: bytes.Repeat([]byte{0xff}, 16), Le: -1}, want)
-					if want == 0x63c2 {
+					if !qualifiedCredentialResponses {
+						continue
+					}
+					if reference == 0x80 {
 						if err := client.VerifyPIN(kit.PIN()); err != nil {
 							t.Fatal(err)
 						}
+					} else if err := client.ChangePUK(kit.PUK(), kit.PUK()); err != nil {
+						t.Fatal(err)
 					}
 				}
 				before = device.Info().Revision
-				assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0x20, P2: 0x80, Data: bytes.Repeat([]byte{0xff}, 7), Le: -1}, 0x6700)
+				wantWrongLength := uint16(iso7816.SwWrongLength)
+				if qualifiedCredentialResponses {
+					wantWrongLength = iso7816.SwWrongData
+				}
+				assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0x20, P2: 0x80, Data: bytes.Repeat([]byte{0xff}, 7), Le: -1}, wantWrongLength)
 				if device.Info().Revision != before {
 					t.Fatal("refused reset or malformed credential changed persisted state")
 				}

@@ -14,7 +14,7 @@ import (
 // reset. They spend attempts even though padding is not a valid credential.
 func resetBlockingCommand(cmd apdu.Command) bool {
 	size := 8
-	if cmd.INS == 0x2c || cmd.INS == 0x24 {
+	if cmd.INS == 0x2c {
 		size = 16
 	}
 	return !cmd.HasLe && len(cmd.Data) == size && bytes.Count(cmd.Data, []byte{0xff}) == size
