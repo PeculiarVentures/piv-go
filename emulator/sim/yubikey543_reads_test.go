@@ -106,15 +106,73 @@ func TestYubiKey543MetadataParameters(t *testing.T) {
 	}
 	for _, cmd := range [][]byte{
 		{0, 0xf7, 0, 0x80, 2, 0, 0},
-		{0, 0xf7, 0, 0x80, 0, 0, 1, 0},
+		{0, 0xf7, 0, 0x80, 0, 0, 2, 0, 0},
 	} {
-		assertYubiKeyReadFrame(t, conn, cmd, nil, 0x6700)
+		assertYubiKeyReadFrame(t, conn, cmd, retryMetadata, 0x9000)
 		assertYubiKey543ReadVersion(t, conn)
 	}
 	assertCredentialCounts(t, device, 3, 3)
 	if device.Info().Revision != revision {
 		t.Fatal("metadata reads changed persisted state")
 	}
+}
+
+func TestYubiKey543MetadataAbsentReferences(t *testing.T) {
+	device, _ := createTestCard(t, store.NewMemory(), yubiKey543Model, "metadata-absent-references")
+	conn, _ := selectedCard(t, device)
+	revision := device.Info().Revision
+	for ref := range 256 {
+		switch ref {
+		case 0x80, 0x81, 0x9b, 0xf9:
+			continue
+		}
+		assertYubiKeyReadFrame(t, conn, []byte{0, 0xf7, 0, byte(ref)}, nil, 0x6a88)
+		assertYubiKey543ReadVersion(t, conn)
+	}
+	if device.Info().Revision != revision {
+		t.Fatal("metadata refusals changed persisted state")
+	}
+}
+
+func TestYubiKey543MetadataRequestData(t *testing.T) {
+	device, _ := createTestCard(t, store.NewMemory(), yubiKey543Model, "metadata-request-data")
+	conn, _ := selectedCard(t, device)
+	metadata := []byte{0x01, 1, 0xff, 0x05, 1, 1, 0x06, 2, 3, 3}
+	for _, ref := range []byte{0x05, 0x80} {
+		for _, extended := range []bool{false, true} {
+			for _, size := range []byte{1, 2, 3, 4, 8} {
+				cmd := []byte{0, 0xf7, 1, ref}
+				if extended {
+					cmd = append(cmd, 0, 0)
+				}
+				cmd = append(cmd, size)
+				cmd = append(cmd, bytes.Repeat([]byte{0xa5}, int(size))...)
+				assertMetadataRequestData(t, conn, cmd, ref, size, metadata, false)
+				// Add Le=1 after the body in the corresponding APDU encoding.
+				if extended {
+					cmd = append(cmd, 0)
+				}
+				cmd = append(cmd, 1)
+				assertMetadataRequestData(t, conn, cmd, ref, size, metadata, true)
+			}
+		}
+	}
+}
+
+func assertMetadataRequestData(t *testing.T, conn *sim.Conn, cmd []byte, ref, size byte, metadata []byte, hasLe bool) {
+	t.Helper()
+	switch {
+	case size == 1:
+		assertYubiKeyReadFrame(t, conn, cmd, nil, 0x6a80)
+	case ref != 0x80:
+		assertYubiKeyReadFrame(t, conn, cmd, nil, 0x6a88)
+	case hasLe:
+		assertYubiKeyReadFrame(t, conn, cmd, metadata[:1], 0x6109)
+		assertYubiKeyReadFrame(t, conn, []byte{0, 0xc0, 0, 0, 9}, metadata[1:], 0x9000)
+	default:
+		assertYubiKeyReadFrame(t, conn, cmd, metadata, 0x9000)
+	}
+	assertYubiKey543ReadVersion(t, conn)
 }
 
 func TestYubiKey543MetadataAttestationFrames(t *testing.T) {
@@ -141,6 +199,9 @@ func TestYubiKey543MetadataAttestationFrames(t *testing.T) {
 		{[]byte{0, 1, 0x16}, 278, 0x6101},
 		{[]byte{0, 1, 0x17}, 279, 0x9000},
 		{[]byte{0, 0, 0}, 279, 0x9000},
+		{[]byte{2, 0xa5, 0xa5}, 256, 0x6117},
+		{[]byte{0, 0, 2, 0xa5, 0xa5}, 279, 0x9000},
+		{[]byte{0, 0, 2, 0xa5, 0xa5, 1, 1}, 257, 0x6116},
 	} {
 		cmd := append([]byte{0, 0xf7, 1, 0xf9}, tc.body...)
 		assertYubiKeyReadFrame(t, conn, cmd, data[:tc.firstSize], tc.firstSW)
