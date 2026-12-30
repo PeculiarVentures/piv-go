@@ -116,6 +116,16 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 
 func writeYubiKey543Data(x *driver.Exchange) (driver.Reply, error) {
 	p, cmd := x.Profile, x.Command
+	// Count the assembled data, including the selector and any trailer,
+	// plus one byte when the final APDU includes Le.
+	const maxWriteSize = 3072
+	size := len(cmd.Data)
+	if cmd.HasLe {
+		size++
+	}
+	if size > maxWriteSize {
+		return driver.Status(driver.SWWrongLength), nil
+	}
 	selector, value, ok := driver.ParseSelector(cmd.Data, 0x5c)
 	if !ok {
 		return driver.Status(driver.SWWrongData), nil
@@ -130,12 +140,6 @@ func writeYubiKey543Data(x *driver.Exchange) (driver.Reply, error) {
 	}
 	if binding, bound := p.Binding(address); bound && binding.WriteMGM {
 		if _, rest, ok := profile.FixedTLVPrefix(value, 0x53); ok {
-			// The write limit counts all bytes after the selector, including
-			// any trailing bytes. Saved cells keep their snapshot size limit.
-			const maxObjectSize = 3066
-			if len(value) > maxObjectSize {
-				return driver.Reply{SW: driver.SWWrongLength, Selector: address.Selector}, nil
-			}
 			cmd.Data = cmd.Data[:len(cmd.Data)-len(rest)]
 		}
 	}

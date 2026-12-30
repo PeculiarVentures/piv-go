@@ -358,7 +358,7 @@ func addYubiKey5ObjectDiagnostics(p *profile.Profile) {
 			Behavior: "Management-protected writes and clears of the qualified PIV objects, refused writes to 0101 and 3001, and 6A82 reads when 5FFF00 and 5FFF10 are empty",
 		}, profile.Evidence{
 			Kind: putDataSource.Kind, Ref: putDataSource.Ref,
-			Behavior: "Additional qualified management-protected PUT DATA selectors, a 3066-byte limit including trailing bytes, and readback of only the declared 53 TLV",
+			Behavior: "Additional qualified management-protected PUT DATA selectors, a 3072-byte command limit including selector, trailing bytes and Le, and readback of only the declared 53 TLV",
 		})
 	} else {
 		absent = append(absent, "5FC10C", "5FC123")

@@ -23,9 +23,9 @@ func TestYubiKey543PutDataSize(t *testing.T) {
 	dev, kit := createTestCard(t, repo, yubiKey543Model, id)
 	_, client := selectedCard(t, dev)
 	wanted := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x41}, 3062))
-	tooLarge := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x42}, 3063))
+	withoutLe := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x42}, 3063))
 	revision, offset := dev.Info().Revision, len(dev.Events())
-	assertYubiKey543Write(t, client, tag, tooLarge, iso7816.SwWrongLength)
+	assertYubiKey543Write(t, client, tag, withoutLe, iso7816.SwWrongLength)
 	assertYubiKey543PutDataChain(t, dev.Events()[offset:], revision, iso7816.SwWrongLength)
 	assertYubiKey543Write(t, client, tag, wanted, iso7816.SwSecurityNotSatisfied)
 	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {
@@ -38,12 +38,18 @@ func TestYubiKey543PutDataSize(t *testing.T) {
 	assertYubiKey543Read(t, client, tag, wanted, iso7816.SwSuccess)
 
 	withTrailer := append(bytes.Clone(wanted), 0xff)
-	for _, rejected := range [][]byte{tooLarge, withTrailer} {
+	for _, rejected := range [][]byte{withoutLe, withTrailer} {
 		revision, offset = dev.Info().Revision, len(dev.Events())
 		assertYubiKey543Write(t, client, tag, rejected, iso7816.SwWrongLength)
 		assertYubiKey543PutDataChain(t, dev.Events()[offset:], revision, iso7816.SwWrongLength)
 		assertYubiKey543Read(t, client, tag, wanted, iso7816.SwSuccess)
 	}
+	revision, offset = dev.Info().Revision, len(dev.Events())
+	assertYubiKey543WriteWithoutLe(t, client, tag, withoutLe, iso7816.SwSuccess)
+	assertYubiKey543PutDataChain(t, dev.Events()[offset:], revision, iso7816.SwSuccess)
+	withTrailer = append(bytes.Clone(withoutLe), 0xff)
+	assertYubiKey543WriteWithoutLe(t, client, tag, withTrailer, iso7816.SwWrongLength)
+	assertYubiKey543Read(t, client, tag, withoutLe, iso7816.SwSuccess)
 	version := assertLifecycleStatus(t, client, &iso7816.Command{Ins: 0xfd, Le: -1}, iso7816.SwSuccess)
 	if !bytes.Equal(version, []byte{5, 4, 3}) {
 		t.Fatalf("GET VERSION after PUT DATA = %X, want 050403", version)
@@ -53,7 +59,45 @@ func TestYubiKey543PutDataSize(t *testing.T) {
 	}
 	dev = reopenTestCard(t, repo, id)
 	_, client = selectedCard(t, dev)
-	assertYubiKey543Read(t, client, tag, wanted, iso7816.SwSuccess)
+	assertYubiKey543Read(t, client, tag, withoutLe, iso7816.SwSuccess)
+}
+
+func TestYubiKey543PutDataSizeBeforeSelectorAndAuthorization(t *testing.T) {
+	dev, kit := createTestCard(t, store.NewMemory(), yubiKey543Model, "put-data-length-precedence")
+	_, client := selectedCard(t, dev)
+	// The four-byte 5C selector plus this 3068-byte object fills the limit.
+	refusedObject := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x42}, 3064))
+	malformedObject := bytes.Repeat([]byte{0xff}, 3067)
+	check := func(refusedStatus uint16) {
+		t.Helper()
+		revision := dev.Info().Revision
+		assertYubiKey543WriteWithoutLe(t, client, 0x0101, refusedObject, refusedStatus)
+		assertYubiKey543Write(t, client, 0x0101, refusedObject, iso7816.SwWrongLength)
+		assertYubiKey543Write(t, client, 0x5fc107, malformedObject, iso7816.SwWrongLength)
+		if got := dev.Info().Revision; got != revision {
+			t.Fatalf("revision after refused writes = %d, want %d", got, revision)
+		}
+		assertYubiKey543Read(t, client, 0x0101, nil, iso7816.SwFileNotFound)
+	}
+	check(iso7816.SwSecurityNotSatisfied)
+	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {
+		t.Fatal(err)
+	}
+	check(iso7816.SwWrongData)
+}
+
+func assertYubiKey543WriteWithoutLe(t *testing.T, client *piv.Client, tag uint, value []byte, status uint16) {
+	t.Helper()
+	data := append(iso7816.EncodeTLV(0x5c, iso7816.EncodeTag(tag)), value...)
+	cmd := &iso7816.Command{Cla: 0x10, Ins: 0xdb, P1: 0x3f, P2: 0xff, Le: -1}
+	const fragmentSize = 216
+	for len(data) > fragmentSize {
+		cmd.Data = data[:fragmentSize]
+		assertLifecycleStatus(t, client, cmd, iso7816.SwSuccess)
+		data = data[fragmentSize:]
+	}
+	cmd.Cla, cmd.Data = 0x00, data
+	assertLifecycleStatus(t, client, cmd, status)
 }
 
 func TestYubiKey543PutDataTrailingBytes(t *testing.T) {
@@ -135,8 +179,8 @@ func TestYubiKey543ReadsSnapshotWithOversizedObject(t *testing.T) {
 	repo := store.NewMemory()
 	const id = "oversized-object-snapshot"
 	// Like a version 3 snapshot written before enforcing the APDU limit,
-	// this card has a previously stored object larger than 3066 bytes.
-	value := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x41}, 3063))
+	// this card has a previously stored object larger than either write form allows.
+	value := iso7816.EncodeTLV(0x53, bytes.Repeat([]byte{0x41}, 3064))
 	dev, kit := createTestCardFromSpec(t, repo, id, sim.Spec{
 		Model: yubiKey543Model, Objects: map[uint][]byte{piv.ObjectCHUID: value},
 	})
