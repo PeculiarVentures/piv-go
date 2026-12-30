@@ -75,7 +75,7 @@ func (d Driver) ValidateState(base profile.Profile, s profile.State) error {
 			return errors.New("state.Slots has invalid private key state")
 		}
 	}
-	if s.ManagementAlgorithm != 0 || s.ManagementKey != nil {
+	if s.ManagementAlgorithm != 0 || s.ManagementKey != nil || s.ManagementTouchPolicy != 0 {
 		return errors.New("state has unsupported native management credentials")
 	}
 	for tag, object := range s.FusionGeneration {

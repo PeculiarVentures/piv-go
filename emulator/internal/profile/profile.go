@@ -214,8 +214,9 @@ type State struct {
 	FusionGeneration map[uint]FusionGenerationObject `json:",omitempty"`
 
 	// Native YubiKey management authentication has no retry counter.
-	ManagementAlgorithm byte   `json:",omitempty"`
-	ManagementKey       []byte `json:",omitempty"`
+	ManagementAlgorithm   byte   `json:",omitempty"`
+	ManagementKey         []byte `json:",omitempty"`
+	ManagementTouchPolicy byte   `json:",omitempty"`
 
 	// A driver that uses Vendor validates its own payload before publication
 	// and on reopen. The built-in v3 models keep it empty.

@@ -55,7 +55,7 @@ func (d Driver) resetPIV(p model, x *driver.Exchange) (driver.Reply, error) {
 	*x.Session = driver.Session{Selected: x.Session.Selected}
 	*x.Challenge = nil
 	x.ConnectionState = nil
-	return driver.Status(driver.SWOK), nil
+	return driver.Reply{SW: driver.SWOK, ClearTouch: true}, nil
 }
 
 // RetryLimitsReset recognizes limits changed by PIV reset or SET PIN RETRIES.

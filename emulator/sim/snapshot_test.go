@@ -59,6 +59,7 @@ func TestSnapshotOpenChecksVersionsAndStoredInvariants(t *testing.T) {
 		{"attestation on legacy model", func(s *state.Snapshot) { s.Identity.AttestationAlgorithm = piv.AlgECCP256 }, store.ErrCorrupt, "attestation algorithm"},
 		{"invalid current retry limit", func(s *state.Snapshot) { s.Current.PIN.Max = 256 }, store.ErrCorrupt, "current state"},
 		{"unexpected vendor state", func(s *state.Snapshot) { s.Current.Vendor = json.RawMessage(`{"extra":1}`) }, store.ErrCorrupt, "current state"},
+		{"touch management policy on NEO", func(s *state.Snapshot) { s.Current.ManagementTouchPolicy = piv.TouchPolicyAlways }, store.ErrCorrupt, "current state"},
 		{"missing initial cell", func(s *state.Snapshot) { delete(s.Initial.Cells, "slot9c-cert") }, store.ErrCorrupt, "initial state"},
 		{"unknown current cell", func(s *state.Snapshot) { s.Current.Cells["unknown-cell"] = s.Current.Cells["slot9c-cert"] }, store.ErrCorrupt, "current state"},
 		{"invalid current cell", func(s *state.Snapshot) {

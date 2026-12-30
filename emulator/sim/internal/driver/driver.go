@@ -4,6 +4,7 @@ package driver
 import (
 	"crypto"
 	"errors"
+	"time"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
@@ -54,6 +55,14 @@ type Exchange struct {
 	PINFresh             bool
 	Joined               bool
 	ConnectionState      any
+	Touch                func(TouchRequest) bool
+}
+
+// TouchRequest identifies a user-presence check performed by a vendor handler.
+type TouchRequest struct {
+	Reference byte
+	Policy    byte
+	CacheFor  time.Duration
 }
 
 type Reply struct {
@@ -62,6 +71,7 @@ type Reply struct {
 	Selector           string
 	Drop               bool
 	FirstResponseLimit int
+	ClearTouch         bool
 }
 
 type Session struct {

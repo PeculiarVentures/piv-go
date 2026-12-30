@@ -48,7 +48,7 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 			}
 			return metadata(p, state, cmd, x.AttestationAlgorithm)
 		case cmd.INS == 0x87 && cmd.P2 == byte(piv.SlotManagement):
-			return authenticateManagement(p, state, session, x.Challenge, cmd)
+			return authenticateManagement(p, x)
 		case cmd.INS == 0xff && cmd.P1 == 0xff:
 			return setManagementKey(p, state, session, x.Challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:

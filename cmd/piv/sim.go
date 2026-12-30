@@ -66,7 +66,7 @@ func (s *simExecution) resultError(err error) error {
 
 func (c *cli) useSimulatedTargets(ctx context.Context, reset bool) *simExecution {
 	run := new(simExecution)
-	factory := simContextFactory{ctx: ctx, root: c.simStore, id: c.simID, reset: reset, stderr: c.stderr, run: run}
+	factory := simContextFactory{ctx: ctx, root: c.simStore, id: c.simID, reset: reset, touch: c.simTouch, stderr: c.stderr, run: run}
 	targets := app.NewTargetResolver(factory, nil, c.stdin, c.stderr)
 	planner := app.NewOperationPlanner(c.stdin, c.stderr)
 	c.info = app.NewInfoService(targets)
@@ -80,6 +80,7 @@ type simContextFactory struct {
 	root   string
 	id     string
 	reset  bool
+	touch  bool
 	stderr io.Writer
 	run    *simExecution
 }
@@ -92,7 +93,11 @@ func (f simContextFactory) NewContext() (app.CardContext, error) {
 		}
 		return nil, app.IOError("unable to open simulator store", "check the simulator store directory", err)
 	}
-	device, err := sim.Open(f.ctx, dir, f.id)
+	var opts []sim.Option
+	if f.touch {
+		opts = append(opts, sim.WithTouchHandler(func(sim.TouchRequest) bool { return true }))
+	}
+	device, err := sim.Open(f.ctx, dir, f.id, opts...)
 	if err != nil {
 		_ = dir.Close()
 		return nil, simulatedOpenError(err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/cardcrypto"
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
@@ -121,7 +122,11 @@ func authenticateSlot(p model, x *driver.Exchange) (driver.Reply, error) {
 	pinAllowed := slot.PINPolicy == piv.PinPolicyNever ||
 		slot.PINPolicy == piv.PinPolicyOnce && pinVerified ||
 		slot.PINPolicy == piv.PinPolicyAlways && pinFresh
-	if !pinAllowed || slot.TouchPolicy != piv.TouchPolicyNever {
+	if !authorizeSlotTouch(p, x, slot, inputTag) {
+		resp.SW = driver.SWSecurityStatus
+		return resp, nil
+	}
+	if !pinAllowed {
 		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
@@ -150,4 +155,18 @@ func authenticateSlot(p model, x *driver.Exchange) (driver.Reply, error) {
 	resp.SW = driver.SWOK
 	resp.Data = iso7816.EncodeTLV(0x7c, iso7816.EncodeTLV(0x82, output))
 	return resp, nil
+}
+
+func authorizeSlotTouch(p model, x *driver.Exchange, slot profile.Slot, inputTag byte) bool {
+	if p.ID == neoID || slot.TouchPolicy == piv.TouchPolicyNever {
+		return true
+	}
+	if p.ID == yubiKey4ID && slot.TouchPolicy == piv.TouchPolicyCached || inputTag != 0x81 || x.Touch == nil {
+		return false
+	}
+	request := driver.TouchRequest{Reference: x.Command.P2, Policy: slot.TouchPolicy}
+	if slot.TouchPolicy == piv.TouchPolicyCached {
+		request.CacheFor = 15 * time.Second
+	}
+	return x.Touch(request)
 }

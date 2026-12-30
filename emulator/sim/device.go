@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
@@ -57,6 +58,8 @@ type Info struct {
 
 type options struct {
 	expectedModel string
+	touchHandler  func(TouchRequest) bool
+	clock         func() time.Time
 }
 
 // Option configures the simulator before it opens a card.
@@ -67,17 +70,17 @@ func WithExpectedModel(id string) Option {
 	return func(opts *options) { opts.expectedModel = id }
 }
 
-func checkOptions(p profile.Profile, opts []Option) error {
-	var cfg options
+func checkOptions(p profile.Profile, opts []Option) (options, error) {
+	cfg := options{clock: time.Now}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
 	if cfg.expectedModel != "" && cfg.expectedModel != p.ID {
-		return ErrModelMismatch
+		return cfg, ErrModelMismatch
 	}
-	return nil
+	return cfg, nil
 }
 
 // Device owns one exclusive lease and the volatile session of a virtual card.
@@ -95,6 +98,7 @@ type Device struct {
 	connections uint64
 	stopped     error
 	closeErr    error
+	touch       touchState
 
 	events             eventLog
 	faults             []pendingFault
@@ -112,7 +116,8 @@ func Create(ctx context.Context, repo store.Repository, id string, spec Spec, cr
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOptions(p, opts); err != nil {
+	cfg, err := checkOptions(p, opts)
+	if err != nil {
 		return nil, err
 	}
 	if spec.AttestationAlgorithm != 0 && !slices.Contains(p.AttestationAlgorithms, spec.AttestationAlgorithm) {
@@ -140,6 +145,7 @@ func Create(ctx context.Context, repo store.Repository, id string, spec Spec, cr
 		return nil, repositoryError("create card", err)
 	}
 	d := newDevice(lease, p, impl, s, 1)
+	d.touch.configure(cfg)
 	d.notePublication(publication, Event{RevisionAfter: 1})
 	return d, nil
 }
@@ -169,10 +175,13 @@ func loadDevice(lease store.Lease, opts []Option) (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOptions(p, opts); err != nil {
+	cfg, err := checkOptions(p, opts)
+	if err != nil {
 		return nil, err
 	}
-	return newDevice(lease, p, impl, s, revision), nil
+	d := newDevice(lease, p, impl, s, revision)
+	d.touch.configure(cfg)
+	return d, nil
 }
 
 func snapshotOpenError(err error) error {
@@ -286,6 +295,7 @@ func (d *Device) resetSession() {
 		d.driver.Boundary(d.profile, &d.session, driver.Boundary{Kind: driver.BoundaryReset})
 	}
 	d.session = driver.NewSession(d.profile)
+	d.touch.clear()
 }
 
 // RestoreInitial publishes the initial state and resets the session. The device
@@ -368,6 +378,7 @@ func (d *Device) stop(cause error) {
 		return
 	}
 	d.stopped = cause
+	d.touch.clear()
 	if d.active != nil {
 		d.active.retire(cause, driver.BoundaryDamage)
 	}

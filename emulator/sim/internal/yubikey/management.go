@@ -18,7 +18,8 @@ import (
 const factoryManagementKey = "\x01\x02\x03\x04\x05\x06\x07\x08" +
 	"\x01\x02\x03\x04\x05\x06\x07\x08" + "\x01\x02\x03\x04\x05\x06\x07\x08"
 
-func authenticateManagement(p model, state *profile.State, session *driver.Session, challenge *[]byte, cmd apdu.Command) (driver.Reply, error) {
+func authenticateManagement(p model, x *driver.Exchange) (driver.Reply, error) {
+	state, session, challenge, cmd := x.State, x.Session, x.Challenge, x.Command
 	if p.usesLegacyCrypto() && (cmd.P1 == piv.AlgAES128 || cmd.P1 == piv.AlgAES192 || cmd.P1 == piv.AlgAES256) {
 		if p.ID == neoID {
 			return driver.Status(0x6b00), nil
@@ -65,6 +66,10 @@ func authenticateManagement(p model, state *profile.State, session *driver.Sessi
 	if subtle.ConstantTimeCompare(value, expected[:size]) != 1 {
 		return driver.Status(driver.SWSecurityStatus), nil
 	}
+	if state.ManagementTouchPolicy == piv.TouchPolicyAlways &&
+		(x.Touch == nil || !x.Touch(driver.TouchRequest{Reference: byte(piv.SlotManagement), Policy: piv.TouchPolicyAlways})) {
+		return driver.Status(driver.SWSecurityStatus), nil
+	}
 	session.MGM = true
 	return driver.Status(driver.SWOK), nil
 }
@@ -81,7 +86,7 @@ func setManagementKey(p model, state *profile.State, session *driver.Session, ch
 		if cmd.HasLe || len(cmd.Data) == 0 {
 			return driver.Status(driver.SWWrongLength), nil
 		}
-	} else if cmd.P2 != 0xff || len(cmd.Data) == 0 {
+	} else if cmd.P2 != 0xff && !(p.ID == yubiKey4ID && cmd.P2 == 0xfe) || len(cmd.Data) == 0 {
 		return driver.Status(driver.SWWrongData), nil
 	}
 	algorithm := cmd.Data[0]
@@ -96,6 +101,10 @@ func setManagementKey(p model, state *profile.State, session *driver.Session, ch
 
 	state.ManagementAlgorithm = algorithm
 	state.ManagementKey = bytes.Clone(key)
+	state.ManagementTouchPolicy = 0
+	if cmd.P2 == 0xfe {
+		state.ManagementTouchPolicy = piv.TouchPolicyAlways
+	}
 	if !legacy {
 		session.MGM = false
 	}
@@ -105,8 +114,12 @@ func setManagementKey(p model, state *profile.State, session *driver.Session, ch
 
 func managementMetadata(factory []byte, state *profile.State) driver.Reply {
 	defaultFlag := byte(subtle.ConstantTimeCompare(state.ManagementKey, factory))
+	touchPolicy := piv.TouchPolicyNever
+	if state.ManagementTouchPolicy != 0 {
+		touchPolicy = state.ManagementTouchPolicy
+	}
 	return driver.Reply{
-		Data:     []byte{0x01, 0x01, state.ManagementAlgorithm, 0x02, 0x02, piv.PinPolicyDefault, piv.TouchPolicyNever, 0x05, 0x01, defaultFlag},
+		Data:     []byte{0x01, 0x01, state.ManagementAlgorithm, 0x02, 0x02, piv.PinPolicyDefault, touchPolicy, 0x05, 0x01, defaultFlag},
 		SW:       driver.SWOK,
 		Selector: "9B",
 	}
