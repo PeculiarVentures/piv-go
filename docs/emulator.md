@@ -501,14 +501,40 @@ alone, `53 00` returned `9000` and cleared each object. A subsequent read
 returns `6A82` once any required PIN verification is done.
 
 Writes to `0101` and `3001` return `6982` before management-key authentication
-and `6A80` afterward. Both selectors still return `6A82` on reads, as do
-`5FFF00` and `5FFF10`. PIV GET VERSION succeeds after the refused writes.
+and `6A80` afterward. Both selectors return `6A82` on reads. PIV GET VERSION
+succeeds after the refused writes.
 [5.4.3 object write qualification](https://github.com/PeculiarVentures/piv-go/issues/128)
+
+Hardware qualification also covered `5FC100`, `5FC10C`, `5FC123`, `5FC12F`,
+`5FFF00`, `5FFF03`, `5FFF10`, and `5FFF11`. These objects support authenticated
+writes and clears, exact readback without PIN verification, and `6A82` reads
+when empty. A write without management-key authentication returns `6982`.
+On the same card, `PUT DATA` to `0100`, `0102`, `0500`, `6010`,
+`6011`, `6030`, `9000`, `7E`, and `7F61` returned `6982` before management-key
+authentication and `6A80` afterward.
+
+The 5.4.3 PUT DATA limit is 3072 bytes, counting the assembled command data
+and one byte when the final APDU includes `Le`. The command data includes the
+`5C` selector TLV, the full `53` TLV and any trailing bytes. Oversized commands
+return `6700` before selector, object and management-key checks. The physical
+card rejects the fragment that crosses the limit. The simulator checks the
+assembled command, so both return `6700` on the final APDU when that fragment
+crosses the limit.
+
+The SDK includes `Le` in the final APDU. With a three-byte selector, it can
+write a 3066-byte `53` TLV. A 3067-byte TLV requires a chain without `Le`.
+With the SDK's uncompressed certificate encoding, a 3053-byte DER certificate
+fits and a 3054-byte DER certificate receives `6700`. A rejected replacement
+leaves the previous value readable on the same connection and after reopening.
+When a write with trailing bytes fits within the limit, the device stores only
+the declared `53` TLV.
+[5.4.3 PUT DATA qualification](https://github.com/PeculiarVentures/piv-go/issues/142)
 
 Seed the writable objects with `sim.Spec.Objects` in Go or the `objects`
 map in a JSON specification passed to `piv sim create --from`. Include the
 complete `53` TLV in each value. Earlier 5.4.3 version 3 snapshots open with
-these objects empty. The example seeds one PIN-protected object and one object
+newly modeled objects empty and can still read objects already stored above
+the new write limit. The example seeds one PIN-protected object and one object
 that can be read without PIN verification.
 
 ```json

@@ -52,11 +52,8 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 		case cmd.INS == 0xff && cmd.P1 == 0xff:
 			return setManagementKey(p, state, session, x.Challenge, cmd)
 		case cmd.INS == 0xdb && cmd.P1 == 0x3f && cmd.P2 == 0xff:
-			if p.ID == yubiKey543ID && refusesYubiKey543ObjectWrite(cmd.Data) {
-				if !session.MGM {
-					return driver.Status(driver.SWSecurityStatus), nil
-				}
-				return driver.Status(driver.SWWrongData), nil
+			if p.ID == yubiKey543ID {
+				return writeYubiKey543Data(x)
 			}
 			return driver.WritePublicData(p.Profile, state, session, cmd)
 		case cmd.INS == 0x47:
@@ -117,13 +114,36 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 	}
 }
 
-func refusesYubiKey543ObjectWrite(data []byte) bool {
-	selector, _, ok := driver.ParseSelector(data, 0x5c)
-	if !ok || len(selector) != 2 {
-		return false
+func writeYubiKey543Data(x *driver.Exchange) (driver.Reply, error) {
+	p, cmd := x.Profile, x.Command
+	// Count the assembled data, including the selector and any trailer,
+	// plus one byte when the final APDU includes Le.
+	const maxWriteSize = 3072
+	size := len(cmd.Data)
+	if cmd.HasLe {
+		size++
 	}
-	tag := binary.BigEndian.Uint16(selector)
-	return tag == 0x0101 || tag == 0x3001
+	if size > maxWriteSize {
+		return driver.Status(driver.SWWrongLength), nil
+	}
+	selector, value, ok := driver.ParseSelector(cmd.Data, 0x5c)
+	if !ok {
+		return driver.Status(driver.SWWrongData), nil
+	}
+	address := driver.AppletAddress(p, profile.PIV, profile.PIVData, selector)
+	switch address.Selector {
+	case "0100", "0101", "0102", "0500", "3001", "6010", "6011", "6030", "7E", "7F61", "9000":
+		if !x.Session.MGM {
+			return driver.Status(driver.SWSecurityStatus), nil
+		}
+		return driver.Status(driver.SWWrongData), nil
+	}
+	if binding, bound := p.Binding(address); bound && binding.WriteMGM {
+		if _, rest, ok := profile.FixedTLVPrefix(value, 0x53); ok {
+			cmd.Data = cmd.Data[:len(cmd.Data)-len(rest)]
+		}
+	}
+	return driver.WritePublicData(p, x.State, x.Session, cmd)
 }
 
 func readConfig(serial uint32, usbMask byte, version *profile.Version) driver.Reply {
