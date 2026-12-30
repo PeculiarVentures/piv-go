@@ -248,6 +248,7 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		Serial: d.snapshot.Identity.Serial, AttestationAlgorithm: d.snapshot.Identity.AttestationAlgorithm,
 		Command: cmd, PINFresh: pinFresh,
 		Joined: joined, ConnectionState: c.connectionState,
+		Touch: d.touch.authorize,
 	}
 	if route.Run == nil {
 		return nil, c.unmodeled(&e, ReasonUnmodeled)
@@ -301,6 +302,9 @@ func (c *Conn) Transmit(raw []byte) ([]byte, error) {
 		d.session = session
 		c.challenge = challenge
 		c.connectionState = exchange.ConnectionState
+		if out.ClearTouch {
+			d.touch.clear()
+		}
 		if fault.Point == FaultDropAfterCommit {
 			e.Fault = fault.Point
 			c.damage()

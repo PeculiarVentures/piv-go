@@ -49,9 +49,12 @@ func generateKey(p model, state *profile.State, session *driver.Session, cmd apd
 		return resp, nil
 	}
 	algorithm, pinPolicy, touchPolicy, ok := generationParameters(reference, cmd.Data)
-	if !ok || !slices.Contains(p.algorithms, algorithm) {
+	if !ok || !slices.Contains(p.algorithms, algorithm) || p.ID == yubiKey4ID && touchPolicy == piv.TouchPolicyCached {
 		resp.SW = driver.SWWrongData
 		return resp, nil
+	}
+	if p.ID == neoID {
+		touchPolicy = piv.TouchPolicyNever
 	}
 	key, err := cardcrypto.Generate(cryptoAlgorithm(algorithm))
 	if err != nil {
@@ -93,6 +96,9 @@ func importKey(p model, state *profile.State, session *driver.Session, cmd apdu.
 		return resp, nil
 	}
 	pin, touch := keyPolicies(reference, fields)
+	if p.ID == yubiKey4ID && touch == piv.TouchPolicyCached {
+		return resp, nil
+	}
 	slot := profile.Slot{Algorithm: cmd.P1, PINPolicy: pin, TouchPolicy: touch, Imported: true}
 	if _, err := installKey(p, state, reference, slot, key); err != nil {
 		return driver.Reply{}, err

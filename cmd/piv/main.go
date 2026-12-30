@@ -74,7 +74,7 @@ func simulationMentioned(args []string) bool {
 			return false
 		}
 		name, _, _ := strings.Cut(arg, "=")
-		if name == "--sim-store" || name == "--sim-id" {
+		if name == "--sim-store" || name == "--sim-id" || name == "--sim-touch" {
 			return true
 		}
 	}
