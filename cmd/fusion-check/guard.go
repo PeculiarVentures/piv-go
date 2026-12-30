@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/PeculiarVentures/piv-go/emulator/sim"
+	"github.com/PeculiarVentures/piv-go/internal/qualification"
 	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
@@ -47,13 +49,17 @@ type guard struct {
 	signed       bool
 	authRefused  bool
 
-	writes       []guardWrite
-	writeIndex   int
-	writesTried  map[guardWriteKey]bool
-	generated    bool
-	pendingClear uint
-	chain        *guardChain
-	response     *guardResponse
+	writes                                []guardWrite
+	writeIndex                            int
+	writesTried                           map[guardWriteKey]bool
+	generated                             bool
+	pendingClear                          uint
+	chain                                 *guardChain
+	response                              *guardResponse
+	interrupted                           bool
+	generateResponseLost                  bool
+	unmodeled                             bool
+	resetPINCtr, resetPUKCtr, resetMGMCtr int
 }
 
 type guardChain struct {
@@ -68,29 +74,8 @@ type guardResponse struct {
 	guardAction
 }
 
-type guardEvent struct {
-	Connection  uint64      `json:"connection"`
-	Transaction uint64      `json:"transaction"`
-	Frame       uint64      `json:"frame,omitempty"`
-	Phase       string      `json:"phase"`
-	Kind        string      `json:"kind"`
-	Result      string      `json:"result"`
-	APDU        *guardFrame `json:"apdu,omitempty"`
-}
-
-type guardFrame struct {
-	Header       string `json:"header"`
-	Tag          string `json:"tag,omitempty"`
-	Template     string `json:"template,omitempty"`
-	Component    string `json:"component,omitempty"`
-	Lc           int    `json:"lc"`
-	Le           int    `json:"le"` // -1 is absent. Short Le=256 is encoded as 00.
-	Extended     bool   `json:"extended"`
-	Chained      bool   `json:"chained"`
-	Continuation bool   `json:"continuation"`
-	ResponseLen  int    `json:"response_length"`
-	SW           string `json:"sw,omitempty"`
-}
+type guardFrame = qualification.Frame
+type guardEvent = qualification.Exchange
 
 func newGuard(card piv.Card, tc testCase, emit emitFunc) *guard {
 	return &guard{
@@ -228,6 +213,11 @@ func (g *guard) Transmit(raw []byte) ([]byte, error) {
 	}
 	action, ok := g.allow(cmd)
 	if !ok {
+		a := guardAction{kind: "blocked-command"}
+		if cmd.Ins == 0xcb {
+			a.tag, _, _ = resetObject(cmd, 0x4d)
+		}
+		_ = g.trace(number, cmd, a, nil, "not-transmitted")
 		return nil, g.block(number)
 	}
 	if action.critical() && g.beforeSensitive != nil {
@@ -239,9 +229,19 @@ func (g *guard) Transmit(raw []byte) ([]byte, error) {
 		g.beforeSensitive = nil
 	}
 
+	if g.tc.Mode == "interrupt" && g.name == "import" && action.kind == "put-data" && !action.continuation && g.writeIndex >= g.tc.StopAfter {
+		g.interrupted = true
+		// No frame of the next component may reach the card. allowChain
+		// may have staged its first fragment locally before this cutoff.
+		g.chain = nil
+		_ = g.trace(number, cmd, action, nil, "planned-interruption-not-transmitted")
+		return nil, errors.Join(iso7816.ErrNotTransmitted, qualifyFailure("PLANNED_INTERRUPTION", "planned stop between component writes"))
+	}
 	g.admit(action)
 	response, err := g.transmit(raw)
 	if err != nil {
+		g.generateResponseLost = action.kind == "generate" && !errors.Is(err, iso7816.ErrNotTransmitted)
+		g.unmodeled = errors.Is(err, sim.ErrUnmodeled)
 		g.latch(errGuardTransport)
 		_ = g.trace(number, cmd, action, nil, "transport-failure")
 		if len(response) == 0 && errors.Is(err, iso7816.ErrNotTransmitted) {
@@ -288,13 +288,24 @@ func (g *guard) admit(action guardAction) {
 	case "select-vendor":
 		g.vendor = false
 	case "mgm-challenge":
+		if g.name == "reset-token" {
+			g.challengeOK = false
+			g.mgmResponded = false
+			g.mgmOK = false
+		}
 		g.mgmCount++
 	case "mgm-response":
 		g.mgmResponded = true
 	case "verify-pin":
 		g.pinTried = true
-	case "sign":
+	case "sign", "agreement":
 		g.signed = true
+	case "reset-pin":
+		g.resetPINCtr++
+	case "reset-puk":
+		g.resetPUKCtr++
+	case "reset-mgm":
+		g.resetMGMCtr++
 	case "generate":
 		g.generated = true
 	case "put-data":
@@ -349,6 +360,10 @@ func (g *guard) observe(action guardAction, data []byte, status uint16) string {
 		case action.kind == "put-data" && action.emptyClear && !action.chained && !action.continuation && len(data) == 0 && publicAbsence(status):
 			g.pendingClear = action.tag
 			return "clear-readback-required"
+		case g.name == "direct-generate" && action.kind == "generate":
+			return "direct-card-refusal"
+		case g.name == "agreement" && action.kind == "agreement":
+			return "direct-card-refusal"
 		case action.critical() || action.continuation:
 			g.latch(errGuardPolicy)
 		}

@@ -56,6 +56,48 @@ func qualificationPlan() []testCase {
 			}
 		}
 	}
+	for _, slot := range []piv.Slot{0x9D, 0x95} {
+		for _, alg := range []algorithm{p256, p384} {
+			tc := caseFor("S8", slot, alg)
+			tc.Mode = "agreement"
+			cases = append(cases, tc)
+			if slot == 0x9D {
+				tc.Generate = true
+				cases = append(cases, tc)
+			}
+			for _, cutoff := range []int{1, 6, 7, 8} {
+				interrupted := caseFor("S9", slot, alg)
+				interrupted.Mode = "interrupt"
+				interrupted.StopAfter = cutoff
+				cases = append(cases, interrupted)
+			}
+		}
+	}
+	for _, slot := range []piv.Slot{0x9D, 0x95} {
+		for _, alg := range []algorithm{rsa2048, rsa3072} {
+			for _, cutoff := range []int{1, 5, 7} {
+				tc := caseFor("S9", slot, alg)
+				tc.Mode = "interrupt"
+				tc.StopAfter = cutoff
+				cases = append(cases, tc)
+			}
+		}
+	}
+	for _, slot := range fusionSlots {
+		for _, alg := range []algorithm{{piv.AlgRSA1024, "rsa1024"}, p256, p384, rsa2048} {
+			tc := caseFor("S10", slot, alg)
+			tc.Mode = "direct-generate"
+			tc.Generate = true
+			cases = append(cases, tc)
+		}
+	}
+	for _, slot := range primary {
+		tc := caseFor("S11", slot, rsa2048)
+		tc.Generate = true
+		tc.Mode = "recovery"
+		cases = append(cases, tc)
+	}
+	cases = append(cases, testCase{Stage: "S12", Mode: "reset-token"})
 	return cases
 }
 
@@ -67,11 +109,24 @@ func (tc testCase) id() string {
 	if tc.Slot == 0 {
 		return tc.Stage
 	}
-	return tc.Stage + "-" + tc.Slot.String() + "-" + tc.Algorithm
+	name := tc.Stage + "-" + tc.Slot.String() + "-" + tc.Algorithm
+	if tc.Mode == "agreement" {
+		if tc.Generate {
+			name += "-generated"
+		} else {
+			name += "-imported"
+		}
+	}
+	if tc.StopAfter > 0 {
+		name += "-after-" + strconv.Itoa(tc.StopAfter)
+	}
+	return name
 }
 
 func (tc testCase) operation() string {
 	switch {
+	case tc.Mode != "":
+		return tc.Mode
 	case tc.Slot == 0:
 		return "inventory"
 	case tc.Generate:
@@ -90,6 +145,8 @@ func (tc testCase) slotName() string {
 
 func (tc testCase) plannedMGM() int {
 	switch {
+	case tc.Mode == "reset-token":
+		return 4
 	case tc.Slot == 0:
 		return 0
 	case tc.Certificates:

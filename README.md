@@ -4,6 +4,10 @@
 
 The repository is intended for developers and operators who need to inspect tokens, read and manage certificates, verify or rotate credentials, generate keys, and run targeted diagnostics without dropping to raw APDU tooling unless they choose to.
 
+## Hardware qualification
+
+This branch includes [hardware qualification tools](docs/hardware-qualification.md) with a shared evidence format. Follow the [YubiKey 5.7.4](docs/yubikey-hardware-check.md) or [Fusion v4.00](docs/fusion-hardware-check.md) guide for physical checks and offline rehearsal.
+
 ## What is included
 
 - Go packages for ISO 7816 APDU/TLV handling, PIV commands, PC/SC transport, emulator flows, and vendor adapters.

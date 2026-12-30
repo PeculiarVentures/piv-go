@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/PeculiarVentures/piv-go/piv"
@@ -18,28 +19,31 @@ const usage = `Usage: go run ./cmd/fusion-check --out NEW_DIRECTORY [options]
 
 The default is S0, read-only inventory of a fresh ` + simulatorModel + ` simulator.
 
-  --stage S0..S7         Run one stage. Defaults to S0.
+  --stage S0..S12         Run one stage. Defaults to S0.
   --out NEW_DIRECTORY   Create a fresh evidence bundle directory.
   --reader EXACT_NAME   Use this physical PC/SC reader exclusively when connected.
   --serial HEX          Require this exact card serial. Required for physical writes.
-  --allow-write         Authorize a physical S1–S7 run on a disposable test card.
+  --allow-write         Authorize a physical S1–S12 run on a disposable test card.
   --mgm HEX             Current AES-128 management key (32 hex digits).
   --pin PIN             Current PIN (1–8 UTF-8 bytes). Preserve leading zeros.
   --slots HEX[,HEX...]  Restrict to listed slots. Required for physical writes.
-  --alg NAME            Restrict to p256, p384, rsa2048, or rsa3072.
+  --alg NAME            Restrict to p256, p384, rsa2048, rsa3072 or rsa1024 (S10 only).
+  --confirm-reset      Confirm S12 full-token reset on a dedicated disposable card.
+  --simulate-response-loss  Rehearse S11 response loss in one selected simulator slot.
   --skip-certificates   Omit the S2 certificate operations.
   --list-readers        Print exact physical reader names locally, then exit.
 
-Physical S1–S7 prompts privately for each omitted credential. Command-line
+Physical S1–S12 prompts privately for each omitted credential. Command-line
 values may appear in process listings, shell history and script logs.
 `
 
 type options struct {
-	stage, out, reader, algorithm string
-	serial                        []byte
-	cred                          credentials
-	slots                         map[piv.Slot]bool
-	skipCertificates, listReaders bool
+	stage, out, reader, algorithm      string
+	serial                             []byte
+	cred                               credentials
+	slots                              map[piv.Slot]bool
+	skipCertificates, listReaders      bool
+	confirmReset, simulateResponseLoss bool
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -126,6 +130,8 @@ func parseOptions(args []string) (options, error) {
 		return credentialErr
 	})
 	flags.BoolVar(&opts.skipCertificates, "skip-certificates", false, "")
+	flags.BoolVar(&opts.confirmReset, "confirm-reset", false, "")
+	flags.BoolVar(&opts.simulateResponseLoss, "simulate-response-loss", false, "")
 	flags.BoolVar(&opts.listReaders, "list-readers", false, "")
 	if err := flags.Parse(args); err != nil {
 		// The flag package includes the rejected value in its own error.
@@ -149,8 +155,18 @@ func parseOptions(args []string) (options, error) {
 		return opts, nil
 	}
 	opts.stage = strings.ToUpper(opts.stage)
-	if len(opts.stage) != 2 || opts.stage[0] != 'S' || opts.stage[1] < '0' || opts.stage[1] > '7' {
-		return opts, errors.New("Choose a stage from S0 through S7.")
+	stageNumber, stageErr := strconv.Atoi(strings.TrimPrefix(opts.stage, "S"))
+	if stageErr != nil || stageNumber < 0 || stageNumber > 12 || opts.stage != "S"+strconv.Itoa(stageNumber) {
+		return opts, errors.New("Choose a stage from S0 through S12.")
+	}
+	if opts.stage == "S12" && !opts.confirmReset {
+		return opts, errors.New("S12 resets the full token. Provide --confirm-reset for a dedicated disposable card.")
+	}
+	if opts.confirmReset && opts.stage != "S12" {
+		return opts, errors.New("Use --confirm-reset only with S12.")
+	}
+	if opts.simulateResponseLoss && (opts.stage != "S11" || opts.reader != "") {
+		return opts, errors.New("Use --simulate-response-loss only for a simulator S11 run.")
 	}
 	if opts.out == "" {
 		return opts, errors.New("Provide a new evidence directory with --out.")
@@ -173,30 +189,38 @@ func parseOptions(args []string) (options, error) {
 			return opts, errors.New("Provide distinct PIV slot references as a comma-separated hexadecimal list.")
 		}
 	}
+	if opts.simulateResponseLoss && len(opts.slots) != 1 {
+		return opts, errors.New("Select one primary slot with --slots for the simulated GENERATE response loss.")
+	}
 	if set["alg"] {
 		opts.algorithm = strings.ReplaceAll(strings.ToLower(opts.algorithm), "-", "")
 		switch opts.algorithm {
 		case "p256", "p384", "rsa2048", "rsa3072":
 		case "rsa1024":
-			return opts, errors.New("Managed Fusion RSA-1024 generation is refused by the SDK. Choose p256, p384, or rsa2048 for generation.")
+			if opts.stage != "S10" {
+				return opts, errors.New("Managed Fusion RSA-1024 generation is refused by the SDK. Use S10 to record host refusal and direct card behavior separately.")
+			}
 		default:
 			return opts, errors.New("Choose a supported algorithm with --alg.")
 		}
 	}
 	if opts.stage == "S0" && (set["slots"] || set["alg"]) {
-		return opts, errors.New("S0 inventories all 24 slots. Select S1–S7 to filter test cases.")
+		return opts, errors.New("S0 inventories all 24 slots. Select S1–S12 to filter test cases.")
 	}
 	if opts.skipCertificates && opts.stage != "S2" {
 		return opts, errors.New("Use --skip-certificates only with S2.")
 	}
 	if allowWrite && (opts.reader == "" || opts.stage == "S0") {
-		return opts, errors.New("Use --allow-write with a physical reader and stage S1–S7.")
+		return opts, errors.New("Use --allow-write with a physical reader and stage S1–S12.")
 	}
 	if (set["mgm"] || set["pin"]) && !allowWrite {
-		return opts, errors.New("Use --mgm and --pin only for physical S1–S7 with --allow-write.")
+		return opts, errors.New("Use --mgm and --pin only for physical S1–S12 with --allow-write.")
 	}
 	if opts.reader != "" && opts.stage != "S0" && (!allowWrite || len(opts.serial) == 0 || len(opts.slots) == 0) {
-		return opts, errors.New("Physical S1–S7 requires --allow-write, --serial, and an explicit --slots list.")
+		return opts, errors.New("Physical S1–S12 requires --allow-write, --serial, and an explicit --slots list.")
+	}
+	if opts.stage == "S12" && len(opts.slots) != 0 && len(opts.slots) != len(fusionSlots) {
+		return opts, errors.New("Full token reset affects all 24 slots. List all slots or omit --slots for simulator rehearsal.")
 	}
 	return opts, nil
 }
@@ -204,7 +228,7 @@ func parseOptions(args []string) (options, error) {
 func (opts options) selectedPlan() []matrixRow {
 	var rows []matrixRow
 	for _, tc := range qualificationPlan() {
-		selected := tc.Stage == opts.stage && (len(opts.slots) == 0 || opts.slots[tc.Slot]) &&
+		selected := tc.Stage == opts.stage && (len(opts.slots) == 0 || opts.slots[tc.Slot] || tc.Mode == "reset-token") &&
 			(opts.algorithm == "" || opts.algorithm == tc.Algorithm)
 		if selected && opts.skipCertificates {
 			tc.Certificates = false
@@ -234,6 +258,9 @@ type physicalEnvironment struct {
 func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Writer, physical physicalEnvironment) int {
 	source := backendInfo{Name: "sim", Model: simulatorModel}
 	openBackend := simulatorBackend
+	if opts.simulateResponseLoss {
+		openBackend = simulatorFaultBackend
+	}
 	if opts.reader != "" {
 		source = backendInfo{Name: "pcsc"}
 		openBackend = func() (*backend, error) { return physical.open(opts.reader) }
@@ -269,6 +296,14 @@ func runSelected(opts options, rows []matrixRow, r *report, stdout, stderr io.Wr
 				failure = "CREDENTIAL_INPUT"
 				if errors.Is(err, errCredentialInterrupted) {
 					failure = "INTERRUPTED"
+				}
+			}
+			if failure == "" && opts.stage == "S12" {
+				var err error
+				cfg.Cred.PUK, err = readResetPUK(stderr)
+				if err != nil {
+					failure = "CREDENTIAL_INPUT"
+					fmt.Fprintln(stderr, "Could not read the current reset PUK.")
 				}
 			}
 			cfg.BeforeSensitive = func() error {
@@ -360,7 +395,7 @@ func runRows(cfg runConfig, rows []matrixRow, report *report) (failure string, r
 			res.Failure = "VERIFICATION"
 		}
 		row.Outcome = "PASS"
-		if res.Create == "SKIPPED" && err == nil {
+		if (res.Create == "SKIPPED" || res.Create == "REJECTED" || res.Agreement == "REJECTED") && err == nil {
 			row.Outcome = "SKIPPED"
 		}
 		if err != nil {

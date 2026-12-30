@@ -1,24 +1,24 @@
 # SafeNet Fusion card check
 
-Use this temporary qualification branch to compare a SafeNet eToken Fusion
-PIV card with the `safenet-fusion-4.00` simulator from v0.11.0. The first
-handoff covers **S0 through S3 only**. Run one stage at a time and review its
-result before continuing. S0 alone is useful if you have no dedicated test
-card or cannot confirm the credentials.
+Use the [hardware qualification branch](hardware-qualification.md) to compare
+a SafeNet eToken Fusion v4.00 with the simulator from the same checkout.
+Start with S0. Run one stage at a time and review its result before continuing.
+For the current campaign follow the [#100 checklist](#additional-v400-qualification-for-issue-100).
+Use S0 alone if you have no dedicated test card or cannot confirm the credentials.
 
 **Use a dedicated test card for writes.** An incorrect management key (MGM)
 or PIN can consume a retry. Treat a lockout as potentially permanent.
-The checker never needs the PUK. Keep GoodKey, PKCS#11 clients and any raw
+Only S12 requests the PUK through a hidden prompt. Keep GoodKey, PKCS#11 clients and any raw
 smart-card tracing tools closed. Leave the card in the same reader.
 
 ## Prepare the checkout
 
 Run the examples from the repository root in a POSIX shell. Fetch the
-temporary checker branch before the first run.
+qualification branch before the first run.
 
 ```sh
-git fetch origin test/fusion-check-v011
-git switch --track origin/test/fusion-check-v011
+git fetch origin test/hardware-qualification
+git switch --track origin/test/hardware-qualification
 ```
 
 For an existing checkout of this branch, use `git pull --ff-only` to update it.
@@ -57,7 +57,7 @@ go run ./cmd/fusion-check --stage S2 --out "$work/sim-S2"
 go run ./cmd/fusion-check --stage S3 --out "$work/sim-S3"
 ```
 
-For the full offline matrix, run the remaining stages in the same way.
+For the rest of the original offline matrix, run S4 through S7 in the same way.
 
 ```sh
 for stage in S4 S5 S6 S7; do
@@ -136,7 +136,7 @@ an explicit slot list and `--allow-write`.
 
 ### Choose how to supply the MGM and PIN
 
-Physical stages S1–S7 accept `--mgm` (the current AES-128 key as 32 hex
+Physical stages S1–S12 accept `--mgm` (the current AES-128 key as 32 hex
 digits without separators) and `--pin` (1–8 UTF-8 bytes). Quote the PIN to
 preserve leading zeros. The checker prompts privately for each omitted
 value. Passing both runs without a terminal. Empty or repeated values are
@@ -145,7 +145,7 @@ rejected. Omit both flags for S0, reader listing and simulator runs.
 **Use arguments only with disposable test credentials.** Values can appear
 in process listings, shell history and script logs. Disable shell tracing
 and keep command transcripts out of the results. The checker excludes the
-credentials from its reports. Never provide a PUK.
+credentials from its reports. Enter the PUK only at the S12 hidden prompt.
 
 For repeated runs, set `mgm` and `pin` once in your script or read them
 locally in Bash or Zsh after reviewing S0.
@@ -331,7 +331,7 @@ In the APDU records, `le=-1` means the field was absent. For short commands,
 the two status bytes. Credential events contain only the operation and
 outcome plus ordering information. No key component values are needed.
 
-Share the checker-created result directories with the maintainer through
+Share only the reviewed `evidence.zip` files with the maintainer through
 the agreed private channel. Include the commit, OS, Go version, connection
 type and any skipped stages with reasons. Keep the serial, reader-specific
 identifiers, terminal history, raw APDUs and all credentials private.
@@ -358,3 +358,103 @@ response loss after commit reproduced the last recorded exchange and the
 post-reopen slot inventory. The older hardware RSA-1024 refusal is retained
 as historical evidence. The current checker enforces the managed SDK policy
 before opening a card backend.
+
+## Additional v4.00 qualification for issue #100
+
+Each additional stage is opt-in and uses a separate evidence directory. Start
+with S0, then authorize every selected slot on a dedicated test card. Review a
+failure before starting another active stage. Use the following filters for the missing managed cases. Each row is a separate run with the reader, serial, write permission and a new output directory.
+
+| Filters | Coverage |
+| --- | --- |
+| `--stage S3 --slots 9C` | P-256 generation and slot reset |
+| `--stage S5 --slots 9C` | P-256 import |
+| `--stage S6 --slots 9C` | P-384 and RSA-2048/3072 import |
+| `--stage S7 --slots 9C --alg p384` | P-384 generation |
+| `--stage S11 --slots 9C`, then `9D` and `9E` in separate runs | Managed RSA-2048 generation with the recovery probe. This covers the corresponding S7 cases. |
+| `--stage S10 --slots 9D,9E --alg rsa1024` | Managed policy and direct RSA-1024 generation |
+| `--stage S10 --slots 82,83,84,85,86,87,88,89,8A,8B,8C,8D,8E,8F,90,91,92,93,94,95` | All four direct algorithms on each retired slot. Restrict with `--alg` for separate captures. |
+
+| Stage | Scope | Evidence |
+| --- | --- | --- |
+| S8 | Generated P-256/P-384 in `9D`, imported keys in `9D` and `95` | ECDH verified against an independent host peer, reopened slot state and cleanup |
+| S9 | Interrupted P-256/P-384/RSA-2048/RSA-3072 import in `9D` and `95` | Stop between acknowledged component writes, inspect on a fresh connection, then remove only this run's partial key |
+| S10 | Direct RSA-1024/RSA-2048/P-256/P-384 GENERATE in selected slots | Managed SDK refusal recorded separately from the direct card result, followed by reopened state, signature when a public key is returned, and cleanup |
+| S11 | One managed RSA-2048 generation in a primary slot | Inspect after an actual GENERATE response loss and probe the private operation on a fresh connection |
+| S12 | Full-token reset | Inventory all 24 slots and verify restored credentials after reconnecting |
+
+The current Fusion simulator rejects ECDH with `6A80`. Such a direct refusal
+records `REJECTED` in the agreement column and a `SKIPPED` scenario after cleanup.
+A direct GENERATE refusal is reported the same way in the create column. An
+unmodeled simulator operation stops with `UNMODELED` and cannot establish a
+physical-card refusal. The runner does not infer support from a missing model.
+
+S9 stops EC imports after acknowledged writes 1, 6, 7 and 8, and RSA imports
+after writes 1, 5 and 7. The trace records the next write as
+`planned-interruption-not-transmitted`. Keep the card in the reader. The program
+controls the stop between component commands and never asks the operator to
+unplug the card. It compares all neighboring slots before removing the partial
+container created from the initially verified-empty target.
+
+S10 sends direct GENERATE without adapter preparation. Its trace identifies the
+exact tested command. The checker runs the SDK algorithm validator and the
+retired-slot preparation check on a transport that cannot contact the card.
+This isolates the host refusal from the PIV SELECT used to start a transaction. These host
+refusals do not establish the direct card capability.
+
+Run these examples separately after reviewing S0. Credentials use hidden prompts.
+
+```sh
+go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --allow-write --stage S8 --slots 9D,95 --out "$work/card-S8"
+go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --allow-write --stage S9 --slots 9D,95 --alg p256 --out "$work/card-S9"
+go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --allow-write --stage S10 --slots 9D,9E,82,95 --alg rsa1024 --out "$work/card-S10"
+go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --allow-write --stage S11 --slots 9D --out "$work/card-S11"
+```
+
+S11 attempts GENERATE once. A recovery probe requires a lost response to that
+command, exact matching generated metadata on a fresh connection and unchanged
+neighbors. A preparation failure stops without probing or regenerating. If a
+public key is available, the signature is verified on the host. Without a public
+key, a successful private-operation response is recorded with signature outcome
+`UNVERIFIED`. This leaves cryptographic verification pending. To compare another
+reader or host, perform separate S0 and S11 captures and record the changed setup.
+
+The simulator can rehearse the lost response explicitly.
+
+```sh
+go run ./cmd/fusion-check --stage S11 --slots 9D --simulate-response-loss \
+  --out "$work/sim-S11-lost-response"
+```
+
+### Full-token reset
+
+S12 erases PIV data across the token and restores factory credentials. Use a
+dedicated card whose complete contents may be erased. Physical S12 requires
+`--confirm-reset` and an explicit list of all 24 slots. The current PUK is read
+through a hidden prompt. There is no PUK command-line option. Credential rejection
+stops the run and preserves its marker and partial evidence.
+
+```sh
+go run -buildvcs=true ./cmd/fusion-check --reader "$reader" --serial "$serial" \
+  --allow-write --confirm-reset --stage S12 \
+  --slots 9A,9C,9D,9E,82,83,84,85,86,87,88,89,8A,8B,8C,8D,8E,8F,90,91,92,93,94,95 \
+  --out "$work/card-S12"
+```
+
+After reconnecting, the program checks every container and both public views,
+verifies factory PIN and management credentials, and changes the factory PUK to
+the same value to verify it. Credentials remain the factory values. The simulator
+uses generated test credentials and can rehearse reset without a terminal.
+
+```sh
+go run ./cmd/fusion-check --stage S12 --confirm-reset --out "$work/sim-S12"
+```
+
+Share the resulting `evidence.zip` archive through the agreed private channel.
+The archive uses the common hardware qualification format with `summary.md`,
+`manifest.json`, `matrix.csv`, and `events.jsonl`. Keep terminal transcripts,
+credentials, serial numbers and raw APDU payloads outside the handoff.

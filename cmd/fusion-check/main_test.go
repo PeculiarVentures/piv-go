@@ -18,6 +18,9 @@ func TestQualificationPlan(t *testing.T) {
 	counts, mgm := make(map[string]int), make(map[string]int)
 	pairs := make(map[testCase]bool)
 	for _, tc := range qualificationPlan() {
+		if tc.Mode != "" {
+			continue
+		}
 		if tc.Generate && tc.Alg == piv.AlgRSA1024 {
 			t.Fatalf("plan includes generation refused by the SDK: %s", tc.id())
 		}
@@ -120,8 +123,8 @@ func TestSimulatorCLIProducesEvidence(t *testing.T) {
 			if m.Backend.Model != simulatorModel || m.Stage != trial.stage || m.Passed != 1 || m.ActualMGM != trial.mgm || m.Status != "COMPLETE" {
 				t.Fatalf("unexpected manifest: %+v", m)
 			}
-			if count := bytes.Count(readReport(t, out, "matrix.csv"), []byte{'\n'}); count != 110 {
-				t.Errorf("matrix line count = %d, want 110", count)
+			if count := bytes.Count(readReport(t, out, "matrix.csv"), []byte{'\n'}); count != len(qualificationPlan())+1 {
+				t.Errorf("matrix line count = %d, want %d", count, len(qualificationPlan())+1)
 			}
 			if trial.stage == "S0" {
 				summary := readReport(t, out, "summary.md")

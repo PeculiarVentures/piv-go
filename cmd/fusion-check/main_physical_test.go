@@ -196,7 +196,7 @@ func TestSimulatedPhysicalStopMarker(t *testing.T) {
 						return card, err
 					}, close: func() error {
 						if tt.name == "clean before report failure" {
-							if err := report.events.Close(); err != nil {
+							if err := report.Close(); err != nil {
 								t.Fatal(err)
 							}
 						}

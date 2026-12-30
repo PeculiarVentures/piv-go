@@ -67,15 +67,17 @@ type stageState struct {
 }
 
 type lifecycle struct {
-	cfg     runConfig
-	tc      testCase
-	adapter *safenet.Adapter
-	report  result
-	state   *stageState
-	before  slotSet
-	last    slotObservation
-	public  crypto.PublicKey
-	cert    []byte
+	cfg            runConfig
+	tc             testCase
+	adapter        *safenet.Adapter
+	report         result
+	state          *stageState
+	before         slotSet
+	last           slotObservation
+	public         crypto.PublicKey
+	cert           []byte
+	generationLost bool
+	unmodeled      bool
 }
 
 type stepEvidence struct {
@@ -108,7 +110,11 @@ func runCase(cfg runConfig, tc testCase) (result, error) {
 		r.state.serial = bytes.Clone(cfg.Serial)
 	}
 	var err error
-	if tc.Slot == 0 {
+	if tc.Mode == "reset-token" {
+		err = r.runTokenReset()
+	} else if tc.Mode == "interrupt" || tc.Mode == "direct-generate" || tc.Mode == "recovery" {
+		err = r.runSpecialCase()
+	} else if tc.Slot == 0 {
 		r.report.Create, r.report.Signature, r.report.Cleanup, r.report.Empty, r.report.Neighbors = na, na, na, na, na
 		err = r.runInventory()
 	} else {
@@ -116,6 +122,9 @@ func runCase(cfg runConfig, tc testCase) (result, error) {
 	}
 	if err != nil {
 		safe := classifyFailure(err)
+		if r.unmodeled {
+			safe = qualifyFailure("UNMODELED", "the simulator did not model the planned operation")
+		}
 		r.report.Failure = safe.code
 		if eventErr := r.stepEvent(fail); eventErr != nil {
 			return r.report, eventErr
@@ -148,6 +157,14 @@ func (r *lifecycle) connection(active bool, fn func(*adapters.Session, *guard, i
 		if err := verifyInventoryIdentity(session.Client, &r.state.serial); err != nil {
 			return err
 		}
+		defer func() {
+			if g.generateResponseLost {
+				r.generationLost = true
+			}
+			if g.unmodeled {
+				r.unmodeled = true
+			}
+		}()
 		profile, err := readInventoryProfile(session.Client, !active || r.tc.Certificates)
 		if err != nil {
 			return err
@@ -314,7 +331,11 @@ func (r *lifecycle) runActiveCase() error {
 	if err != nil {
 		return err
 	}
-	if err := r.sign("sign"); err != nil {
+	if r.tc.Mode == "agreement" {
+		if err := r.agree(); err != nil {
+			return err
+		}
+	} else if err := r.sign("sign"); err != nil {
 		return err
 	}
 	if r.tc.Certificates {

@@ -27,6 +27,9 @@ func guardSlotTags(slot piv.Slot) guardSlot {
 }
 
 func (g *guard) validPhase(name string) bool {
+	if name == "reset-token" {
+		return g.tc.Mode == "reset-token"
+	}
 	if guardSlotTags(g.tc.Slot).generation == 0 || guardAlgorithmSize(g.tc.Alg) == 0 {
 		return false
 	}
@@ -43,6 +46,12 @@ func (g *guard) validPhase(name string) bool {
 		return !g.tc.ResetSlot
 	case "sign":
 		return true
+	case "agreement":
+		return g.tc.Mode == "agreement"
+	case "direct-generate":
+		return g.tc.Mode == "direct-generate"
+	case "reset-token":
+		return g.tc.Mode == "reset-token"
 	default:
 		return false
 	}
@@ -57,11 +66,11 @@ type guardAction struct {
 }
 
 func (a guardAction) credential() bool {
-	return a.kind == "mgm-challenge" || a.kind == "mgm-response" || a.kind == "verify-pin"
+	return a.kind == "mgm-challenge" || a.kind == "mgm-response" || a.kind == "verify-pin" || a.kind == "reset-pin" || a.kind == "reset-puk" || a.kind == "reset-mgm"
 }
 
 func (a guardAction) critical() bool {
-	return a.credential() || a.kind == "put-data" || a.kind == "generate" || a.kind == "sign"
+	return a.credential() || a.kind == "put-data" || a.kind == "generate" || a.kind == "sign" || a.kind == "agreement"
 }
 
 func (g *guard) allow(cmd *iso7816.Command) (guardAction, bool) {
@@ -76,8 +85,14 @@ func (g *guard) allow(cmd *iso7816.Command) (guardAction, bool) {
 	}
 	if g.pendingClear != 0 {
 		action, ok := g.allowRead(cmd)
+		if g.name == "reset-token" {
+			action, ok = g.allowReset(cmd)
+		}
 		action.clearProof = true
 		return action, ok && action.kind == "get-data" && action.tag == g.pendingClear
+	}
+	if g.name == "reset-token" {
+		return g.allowReset(cmd)
 	}
 	if g.challengeOK && !g.mgmResponded {
 		if cmd.Cla == 0 && cmd.Ins == 0x87 && cmd.P2 == byte(piv.SlotManagement) {
@@ -96,19 +111,22 @@ func (g *guard) allow(cmd *iso7816.Command) (guardAction, bool) {
 	}
 	switch cmd.Ins {
 	case 0x20:
-		return guardAction{kind: "verify-pin"}, g.name == "sign" && !g.pinTried &&
+		return guardAction{kind: "verify-pin"}, (g.name == "sign" || g.name == "agreement") && !g.pinTried &&
 			cmd.P1 == 0 && cmd.P2 == byte(piv.PINTypeCard) && cmd.Le == -1 &&
 			len(cmd.Data) == 8 && cmd.Data[0] != 0xff
 	case 0x87:
 		if cmd.P2 == byte(piv.SlotManagement) {
 			return g.allowMGM(cmd)
 		}
+		if g.name == "agreement" {
+			return g.allowAgreement(cmd)
+		}
 		return g.allowSign(cmd, cmd.Data, true)
 	case 0xDB:
 		return g.allowWrite(cmd, cmd.Data, true)
 	case 0x47:
 		return guardAction{kind: "generate", template: 0xAC, component: 0x80},
-			g.name == "generate" && g.mgmOK && !g.generated && g.writeIndex == len(g.writes)-1 &&
+			(g.name == "generate" && g.writeIndex == len(g.writes)-1 || g.name == "direct-generate") && g.mgmOK && !g.generated &&
 				cmd.P1 == 0 && cmd.P2 == byte(g.tc.Slot) && cmd.Le == 256 &&
 				bytes.Equal(cmd.Data, []byte{0xAC, 3, 0x80, 1, g.tc.Alg})
 	}
@@ -178,7 +196,7 @@ func (g *guard) readTarget(tag uint, metadata bool) bool {
 }
 
 func (g *guard) allowMGM(cmd *iso7816.Command) (guardAction, bool) {
-	if !g.active || !g.piv || g.name == "read" || g.name == "sign" || cmd.P1 != piv.AlgAES128 || cmd.Le != 256 {
+	if !g.active || !g.piv || g.name == "read" || (g.name == "sign" || g.name == "agreement") || cmd.P1 != piv.AlgAES128 || cmd.Le != 256 {
 		return guardAction{}, false
 	}
 	if g.mgmCount == 0 {

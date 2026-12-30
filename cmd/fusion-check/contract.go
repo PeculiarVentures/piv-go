@@ -17,11 +17,14 @@ type testCase struct {
 	Alg                               byte
 	Algorithm                         string
 	Generate, Certificates, ResetSlot bool
+	Mode                              string
+	StopAfter                         int
 }
 
 type credentials struct {
 	MGM []byte
 	PIN string
+	PUK string
 }
 
 type emitFunc func(kind string, data any) error
@@ -40,6 +43,7 @@ type runConfig struct {
 
 type result struct {
 	Create, Metadata, Public, Signature, Certificate, Cleanup, Empty, Neighbors string
+	Agreement                                                                   string
 	MGM                                                                         int
 	Step                                                                        string
 	Failure, Remaining                                                          string
