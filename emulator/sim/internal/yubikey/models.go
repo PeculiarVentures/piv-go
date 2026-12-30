@@ -109,7 +109,7 @@ func Models() []driver.Model {
 				Behavior: "SET PIN RETRIES authorization, factory credentials, persistent retry limits, and firmware-specific immediate-repeat status",
 			}, profile.Evidence{
 				Kind: "hardware", Ref: yubiKeyPINAuthorization,
-				Behavior: "Firmware-specific PIN Once authorization after credential changes and failed PIN or PUK presentations",
+				Behavior: "Firmware-specific PIN Once authorization, all-padding CHANGE PIN attempts, short credential refusals and unsupported VERIFY references",
 			})
 		}
 		if p.usesLegacyCrypto() {
@@ -402,6 +402,7 @@ func yubiKey5CCryptoProfile(id string, firmware profile.Version) model {
 
 func yubiKey543Profile() model {
 	p := yubiKey5CCryptoProfile(yubiKey543ID, profile.Version{5, 4, 3})
+	p.pukStatusSW = iso7816.SwReferencedDataNotFound
 	p.Source = profile.Hardware(yubiKeyCryptoQualification)
 	p.qualifiedCrypto = true
 	p.repeatConfigPage = true

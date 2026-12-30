@@ -26,8 +26,8 @@ PIN status
   @ apdu verify sw=9000 revision=3->3
 passive PUK status
   > 00200081
-  < 6A80
-  @ apdu verify sw=6A80 revision=3->3
+  < 6A88
+  @ apdu verify sw=6A88 revision=3->3
 read CHUID
   > 00CB3FFF055C035FC10210
   < 53203410454D554C41544F52800000006112

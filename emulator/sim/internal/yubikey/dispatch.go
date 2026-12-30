@@ -67,6 +67,14 @@ func (d Driver) dispatch(x *driver.Exchange) (driver.Reply, error) {
 			return deleteKey(state, session, cmd), nil
 		}
 	}
+	if applet == profile.PIV && (p.ID == neoID || p.ID == yubiKey4ID || p.ID == yubiKey543ID) &&
+		cmd.INS == 0x20 && cmd.P1 == 0 && cmd.P2 == 0 && !cmd.HasLe && !cmd.Extended &&
+		(len(cmd.Data) == 0 || len(cmd.Data) == 8) {
+		if p.ID == yubiKey4ID {
+			return driver.Status(driver.SWWrongData), nil
+		}
+		return driver.Status(iso7816.SwReferencedDataNotFound), nil
+	}
 	if len(cmd.Data) != 0 {
 		return driver.Reply{}, driver.ErrUnmodeled
 	}
@@ -190,7 +198,7 @@ func metadata(p model, state *profile.State, cmd apdu.Command, attestationAlgori
 	if cmd.P1 != 0 {
 		return driver.Status(iso7816.SwIncorrectP1P2), nil
 	}
-	if len(cmd.Data) != 0 || cmd.HasLe {
+	if len(cmd.Data) != 0 || cmd.HasLe && !(p.ID == yubiKey543ID && !cmd.Extended && cmd.Le == 256) {
 		return driver.Status(driver.SWWrongLength), nil
 	}
 	switch cmd.P2 {

@@ -594,6 +594,50 @@ authorization, and a blocked PIN or PUK presentation still returns `6983`.
 The 5.7.x profiles await separate firmware-specific qualification.
 [Credential authorization qualification](https://github.com/PeculiarVentures/piv-go/issues/138)
 
+For short APDUs without `Le`, the three qualified firmwares return `6A80`
+when PIN VERIFY contains neither zero nor eight data bytes, or when CHANGE
+PIN, CHANGE PUK, or PIN unblock contains fewer or more than 16 bytes. These
+refusals preserve credential values and retry counters. An incorrectly sized
+VERIFY for a blocked PIN returns `6983` on NEO and 4.2.8 and `6A80` on 5.4.3.
+PIN Once authorization survives length errors on NEO and 4.2.8. On 5.4.3,
+it also survives a one-byte VERIFY, but the other measured VERIFY length
+errors clear it. Malformed CHANGE PIN, CHANGE PUK and unblock lengths preserve
+PIN Once on all three profiles.
+
+CHANGE PIN and CHANGE PUK with an all-`FF` current field spend one attempt
+on the corresponding reference with either an all-padding replacement or
+a normally formatted replacement. They return `63C2` from the factory counter.
+CHANGE PIN clears PIN Once on NEO and preserves it on 4.2.8 and 5.4.3. CHANGE
+PUK preserves it on all three models. The stored credentials remain usable.
+
+On 5.4.3, CHANGE PIN, CHANGE PUK, and PIN unblock check the current PIN or PUK
+before rejecting a replacement shorter than six bytes after removing padding.
+A wrong current credential spends an attempt and can block that reference.
+A correct current credential restores its retry counter and the short
+replacement returns `6A80`. The stored values remain usable. A rejected
+unblock leaves a blocked PIN blocked and a verified session retains PIN Once
+authorization for these refusals.
+
+The measured VERIFY forms with `P2=00`, either empty or containing eight
+padded PIN bytes and without `Le`, return `6A88` on NEO and 5.4.3 and
+`6A80` on 4.2.8. They preserve PIN Once authorization and retry counts,
+consume PIN Always verification, and leave the connection usable. Empty
+PUK VERIFY (`00 20 00 81`) returns `6A88` on 5.4.3 without spending an attempt.
+
+On NEO, a successful P-256 signature with a PIN Once or PIN Never key
+preserves pending PIN Always verification. The following PIN Always
+signature succeeds once, and another returns `6982`. PIN Never signing
+without prior VERIFY cannot establish authorization. GET VERSION and
+GET RESPONSE consume the pending verification. An RSA-2048 PIN Once
+signature requiring GET RESPONSE therefore leaves the next PIN Always
+signature unauthorized.
+
+The 5.4.3 GET METADATA forms without `Le` and with short `Le=00` return
+identical metadata for PIN, PUK, populated key slots `9A` and `9C`, and F9. The
+physical F9 response used continuation framing, which the SDK followed to
+retrieve the complete metadata.
+[Additional credential response qualification](https://github.com/PeculiarVentures/piv-go/issues/139)
+
 ### YubiKey SET PIN RETRIES
 
 The NEO 3.4.9, YubiKey 4.2.8, and YubiKey 5C NFC 5.4.3 profiles support
