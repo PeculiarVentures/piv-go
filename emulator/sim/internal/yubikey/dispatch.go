@@ -195,13 +195,30 @@ func readPagedConfig(p model, serial uint32, page byte) driver.Reply {
 }
 
 func metadata(p model, state *profile.State, cmd apdu.Command, attestationAlgorithm byte) (driver.Reply, error) {
-	if cmd.P1 != 0 {
+	yubiKey543 := p.ID == yubiKey543ID
+	if !yubiKey543 && cmd.P1 != 0 {
 		return driver.Status(iso7816.SwIncorrectP1P2), nil
 	}
-	if len(cmd.Data) != 0 || cmd.HasLe && !(p.ID == yubiKey543ID && !cmd.Extended && cmd.Le == 256) {
+	if yubiKey543 && !cmd.Extended && len(cmd.Data) == 1 {
+		return driver.Status(driver.SWWrongData), nil
+	}
+	if len(cmd.Data) != 0 || !yubiKey543 && cmd.HasLe {
 		return driver.Status(driver.SWWrongLength), nil
 	}
-	switch cmd.P2 {
+	reply, err := metadataForReference(p, state, cmd.P2, attestationAlgorithm)
+	if yubiKey543 && cmd.Extended && cmd.HasLe {
+		// Extended Le can return more than 256 metadata bytes in the first frame.
+		reply.FirstResponseLimit = len(reply.Data)
+	}
+	return reply, err
+}
+
+func metadataForReference(p model, state *profile.State, reference, attestationAlgorithm byte) (driver.Reply, error) {
+	switch reference {
+	case 0x00, 0xff:
+		if p.ID == yubiKey543ID {
+			return driver.Status(p.metadataSW), nil
+		}
 	case 0x80:
 		return retryMetadata(state.PIN, driver.FactoryPIN, "80"), nil
 	case 0x81:
@@ -217,8 +234,8 @@ func metadata(p model, state *profile.State, cmd apdu.Command, attestationAlgori
 			return driver.Status(p.occMetadataSW), nil
 		}
 	}
-	if slot, ok := state.Slots[cmd.P2]; ok {
-		return slotMetadata(slot, piv.Slot(cmd.P2))
+	if slot, ok := state.Slots[reference]; ok {
+		return slotMetadata(slot, piv.Slot(reference))
 	}
 	return driver.Reply{}, driver.ErrUnmodeled
 }

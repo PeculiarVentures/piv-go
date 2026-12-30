@@ -5,6 +5,7 @@ import (
 	"github.com/PeculiarVentures/piv-go/emulator/internal/profile"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/apdu"
 	"github.com/PeculiarVentures/piv-go/emulator/sim/internal/driver"
+	"github.com/PeculiarVentures/piv-go/iso7816"
 	"github.com/PeculiarVentures/piv-go/piv"
 )
 
@@ -92,6 +93,12 @@ func readYubiKey5Data(x *driver.Exchange, fallback func(*driver.Exchange) (drive
 	}
 	if ok && len(rest) == 0 {
 		switch address.Selector {
+		case "7E":
+			if x.Profile.ID == yubiKey543ID {
+				// The Discovery Object contains the full PIV AID and PIN usage policy.
+				fields := append(iso7816.EncodeTLV(0x4f, profile.PIVAID()), iso7816.EncodeTLV(0x5f2f, []byte{0x40, 0x00})...)
+				return driver.Reply{Data: iso7816.EncodeTLV(0x7e, fields), SW: driver.SWOK, Selector: "7E"}, nil
+			}
 		case "5FC103", "5FC108", "5FC109", "5FC121":
 			if !x.Session.PIN {
 				return driver.Status(driver.SWSecurityStatus), nil
