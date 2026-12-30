@@ -122,7 +122,11 @@ func authenticateSlot(p model, x *driver.Exchange) (driver.Reply, error) {
 	pinAllowed := slot.PINPolicy == piv.PinPolicyNever ||
 		slot.PINPolicy == piv.PinPolicyOnce && pinVerified ||
 		slot.PINPolicy == piv.PinPolicyAlways && pinFresh
-	if !authorizeSlotTouch(p, x, slot, inputTag) {
+	if !authorizeSlotTouch(p, x, slot) {
+		if slot.PINPolicy == piv.PinPolicyAlways {
+			// A touch timeout leaves the pending verification available on retry.
+			x.Session.PINFresh = pinFresh
+		}
 		resp.SW = driver.SWSecurityStatus
 		return resp, nil
 	}
@@ -157,11 +161,11 @@ func authenticateSlot(p model, x *driver.Exchange) (driver.Reply, error) {
 	return resp, nil
 }
 
-func authorizeSlotTouch(p model, x *driver.Exchange, slot profile.Slot, inputTag byte) bool {
+func authorizeSlotTouch(p model, x *driver.Exchange, slot profile.Slot) bool {
 	if p.ID == neoID || slot.TouchPolicy == piv.TouchPolicyNever {
 		return true
 	}
-	if p.ID == yubiKey4ID && slot.TouchPolicy == piv.TouchPolicyCached || inputTag != 0x81 || x.Touch == nil {
+	if p.ID == yubiKey4ID && slot.TouchPolicy == piv.TouchPolicyCached || x.Touch == nil {
 		return false
 	}
 	request := driver.TouchRequest{Reference: x.Command.P2, Policy: slot.TouchPolicy}

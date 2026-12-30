@@ -223,7 +223,7 @@ func metadataForReference(p model, state *profile.State, reference, attestationA
 	case 0x81:
 		return retryMetadata(state.PUK, driver.FactoryPUK, "81"), nil
 	case byte(piv.SlotManagement):
-		return managementMetadata(p.FactoryManagementKey, state), nil
+		return managementMetadata(p, state), nil
 	case attestationReference:
 		if len(p.AttestationAlgorithms) != 0 {
 			return attestationMetadata(attestationAlgorithm)

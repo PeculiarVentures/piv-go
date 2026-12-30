@@ -96,6 +96,9 @@ func importKey(p model, state *profile.State, session *driver.Session, cmd apdu.
 		return resp, nil
 	}
 	pin, touch := keyPolicies(reference, fields)
+	if p.ID == yubiKey4ID && touch == piv.TouchPolicyCached {
+		return resp, nil
+	}
 	slot := profile.Slot{Algorithm: cmd.P1, PINPolicy: pin, TouchPolicy: touch, Imported: true}
 	if _, err := installKey(p, state, reference, slot, key); err != nil {
 		return driver.Reply{}, err

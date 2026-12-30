@@ -83,7 +83,7 @@ func (d Driver) ValidateState(common profile.Profile, s profile.State) error {
 	if len(s.FusionGeneration) != 0 {
 		return errors.New("state.FusionGeneration has an invalid object")
 	}
-	if s.ManagementTouchPolicy != 0 && (p.ID != yubiKey4ID || s.ManagementTouchPolicy != piv.TouchPolicyAlways) {
+	if s.ManagementTouchPolicy != 0 && (!p.supportsManagementTouch() || s.ManagementTouchPolicy != piv.TouchPolicyAlways) {
 		return errors.New("state management touch policy is invalid")
 	}
 	if len(p.algorithms) != 0 {

@@ -105,6 +105,11 @@ func TestQualifiedYubiKeyECDHUsesPrivateKeyPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAPDUStatus(t, conn, cmd, 0x6982)
+	if err := device.Touch(); err != nil {
+		t.Fatal(err)
+	}
+	assertAPDUStatus(t, conn, cmd, 0x9000)
+	assertAPDUStatus(t, conn, cmd, 0x6982)
 }
 
 func TestQualifiedYubiKeyP256NegativeSigningAPDUs(t *testing.T) {

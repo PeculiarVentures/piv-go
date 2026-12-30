@@ -2,6 +2,7 @@ package sim_test
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"errors"
@@ -104,6 +105,27 @@ func TestYubiKeyTouchStillRequiresPIN(t *testing.T) {
 				t.Fatal(err)
 			}
 			touchSign(t, client, public, iso7816.SwSuccess)
+		})
+	}
+}
+
+func TestYubiKeyTouchTimeoutPreservesPINAlways(t *testing.T) {
+	for _, model := range []string{yubiKey4Model, yubiKey543Model} {
+		t.Run(model, func(t *testing.T) {
+			device, client, public, _ := touchSigningCard(t, model, piv.PinPolicyAlways, piv.TouchPolicyAlways)
+			if err := client.VerifyPIN("123456"); err != nil {
+				t.Fatal(err)
+			}
+			touchSign(t, client, public, iso7816.SwSecurityNotSatisfied)
+			touchSign(t, client, public, iso7816.SwSecurityNotSatisfied)
+			if err := device.Touch(); err != nil {
+				t.Fatal(err)
+			}
+			touchSign(t, client, public, iso7816.SwSuccess)
+			if err := device.Touch(); err != nil {
+				t.Fatal(err)
+			}
+			touchSign(t, client, public, iso7816.SwSecurityNotSatisfied)
 		})
 	}
 }
@@ -218,6 +240,12 @@ func TestYubiKey4ManagementTouchRotationPersists(t *testing.T) {
 	if touches != 1 {
 		t.Fatalf("touches during managed rotation = %d, want 1", touches)
 	}
+	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+		t.Fatalf("previous management key accepted after touch: %v", err)
+	}
+	if touches != 2 {
+		t.Fatalf("touches after a wrong management key = %d, want 2", touches)
+	}
 	if err := device.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +263,8 @@ func TestYubiKey4ManagementTouchRotationPersists(t *testing.T) {
 	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
 		t.Fatalf("previous management key accepted: %v", err)
 	}
-	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, newKey); err != nil {
-		t.Fatalf("correct response did not retain queued touch: %v", err)
+	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, newKey); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+		t.Fatalf("correct key reused the touch consumed by the wrong key: %v", err)
 	}
 	session = adapters.NewSession(client, adapters.WithManagementCredentials(piv.Alg3DES, newKey))
 	if err := device.Touch(); err != nil {
@@ -255,6 +283,56 @@ func TestYubiKey4ManagementTouchRotationPersists(t *testing.T) {
 	_, client = selectedCard(t, device)
 	if err := client.AuthenticateManagementKeyWithAlgorithm(piv.Alg3DES, kit.MGM()); err != nil {
 		t.Fatalf("no-touch policy after reopen: %v", err)
+	}
+}
+
+func TestYubiKey543ManagementTouchRotationMetadata(t *testing.T) {
+	for _, algorithm := range []byte{piv.Alg3DES, piv.AlgAES192} {
+		t.Run(fmt.Sprintf("%02X", algorithm), func(t *testing.T) {
+			const id = "management-touch-metadata"
+			repo := store.NewMemory()
+			device, kit := createTestCard(t, repo, yubiKey543Model, id)
+			_, client := selectedCard(t, device)
+			metadata := &iso7816.Command{Ins: 0xf7, P2: 0x9b, Le: -1}
+			checkMetadata := func(algorithm, touch, factory byte) {
+				t.Helper()
+				want := []byte{1, 1, algorithm, 2, 2, 0, touch, 5, 1, factory}
+				if got := assertLifecycleStatus(t, client, metadata, iso7816.SwSuccess); !bytes.Equal(got, want) {
+					t.Fatalf("management metadata = %X, want %X", got, want)
+				}
+			}
+			checkMetadata(piv.Alg3DES, piv.TouchPolicyNever, 1)
+			adapter := yubikey.NewAdapter()
+			session := adapters.NewSession(client, adapters.WithManagementCredentials(piv.Alg3DES, kit.MGM()))
+			if err := device.Touch(); err != nil {
+				t.Fatal(err)
+			}
+			if err := adapter.ChangeManagementKeyWithTouch(session, algorithm, kit.MGM(), true); err != nil {
+				t.Fatal(err)
+			}
+			checkMetadata(algorithm, piv.TouchPolicyAlways, 0)
+			if err := device.Close(); err != nil {
+				t.Fatal(err)
+			}
+			device = reopenTestCard(t, repo, id)
+			_, client = selectedCard(t, device)
+			checkMetadata(algorithm, piv.TouchPolicyAlways, 0)
+			if err := client.AuthenticateManagementKeyWithAlgorithm(algorithm, kit.MGM()); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+				t.Fatalf("management authentication without touch = %v", err)
+			}
+			if err := device.Touch(); err != nil {
+				t.Fatal(err)
+			}
+			session = adapters.NewSession(client, adapters.WithManagementCredentials(algorithm, kit.MGM()))
+			if err := adapter.ChangeManagementKeyWithTouch(session, algorithm, kit.MGM(), false); err != nil {
+				t.Fatalf("restore no-touch policy: %v", err)
+			}
+			factory := byte(0)
+			if algorithm == piv.Alg3DES {
+				factory = 1
+			}
+			checkMetadata(algorithm, piv.TouchPolicyNever, factory)
+		})
 	}
 }
 
@@ -297,12 +375,61 @@ func TestYubiKey4RequestsTouchBeforePIN(t *testing.T) {
 	touchSign(t, client, public, iso7816.SwSuccess)
 }
 
-func TestYubiKey4RejectsCachedGeneration(t *testing.T) {
-	_, client, public, _ := touchSigningCard(t, yubiKey4Model, piv.PinPolicyNever, piv.TouchPolicyNever)
+func TestYubiKey4RejectsCachedGenerationAndImport(t *testing.T) {
+	device, client, public, _ := touchSigningCard(t, yubiKey4Model, piv.PinPolicyNever, piv.TouchPolicyNever)
+	revision := device.Info().Revision
 	if _, err := client.GenerateKeyPairWithPolicies(piv.SlotAuthentication, piv.AlgECCP256, piv.PinPolicyNever, piv.TouchPolicyCached); !iso7816.IsStatus(err, iso7816.SwWrongData) {
 		t.Fatalf("Cached generation on 4.2.8 = %v", err)
 	}
+	if err := client.ImportKey(piv.SlotAuthentication, piv.AlgECCP256, lifecycleP256Key(t), piv.PinPolicyNever, piv.TouchPolicyCached); !iso7816.IsStatus(err, iso7816.SwWrongData) {
+		t.Fatalf("Cached import on 4.2.8 = %v", err)
+	}
+	if device.Info().Revision != revision {
+		t.Fatal("refused Cached policies changed persisted state")
+	}
 	touchSign(t, client, public, iso7816.SwSuccess)
+}
+
+func TestYubiKey574TouchX25519Agreement(t *testing.T) {
+	for _, policy := range []byte{piv.TouchPolicyAlways, piv.TouchPolicyCached} {
+		t.Run(fmt.Sprintf("%02X", policy), func(t *testing.T) {
+			device, kit := createTestCard(t, store.NewMemory(), yubiKey574Model, "x25519-touch")
+			_, client := selectedCard(t, device)
+			if err := client.AuthenticateManagementKeyWithAlgorithm(piv.AlgAES192, kit.MGM()); err != nil {
+				t.Fatal(err)
+			}
+			private, public := yubiKey574ImportKey(t, piv.AlgX25519)
+			if err := client.ImportKey(yubiKey574Slot, piv.AlgX25519, private, piv.PinPolicyOnce, policy); err != nil {
+				t.Fatal(err)
+			}
+			hostKey, hostPublic := yubiKey574ImportKey(t, piv.AlgX25519)
+			want, err := hostKey.(*ecdh.PrivateKey).ECDH(public.(*ecdh.PublicKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer := hostPublic.(*ecdh.PublicKey).Bytes()
+			if err := client.VerifyPIN(kit.PIN()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.CalculateSecret(yubiKey574Slot, peer); !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+				t.Fatalf("agreement without touch = %v", err)
+			}
+			if err := device.Touch(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := client.CalculateSecret(yubiKey574Slot, peer); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("agreement after touch: %v", err)
+			}
+			got, err := client.CalculateSecret(yubiKey574Slot, peer)
+			if policy == piv.TouchPolicyCached {
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("agreement using cached touch: %v", err)
+				}
+			} else if !iso7816.IsStatus(err, iso7816.SwSecurityNotSatisfied) {
+				t.Fatalf("agreement reused an Always touch: %v", err)
+			}
+		})
+	}
 }
 
 func TestNEOIgnoresGenerationTouchPolicies(t *testing.T) {

@@ -419,21 +419,21 @@ version check and awaits hardware qualification for that firmware.
 [Yubico AUTHENTICATE signing](https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/auth-sign.html)
 
 Signing supports `Never`, `Once`, and `Always` PIN policies. `Once`
-requires a successful VERIFY with a PIN in the current
-session. `Always` requires successful VERIFY immediately before signing.
-For a chained command, that means before its first APDU. The authorization
-belongs to that chain and expires when it completes or is abandoned.
+requires a successful VERIFY with a PIN in the current session. With
+`Always`, verification normally applies to the next operation, starting at
+the first APDU of a chain. On 4.2.8 and 5.4.3, a missing-touch timeout leaves
+that verification available for retry. A successful operation or an abandoned
+command chain consumes it.
 [Yubico PIN and touch policies](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-touch-policies.html)
 
 ### Virtual touches
 
-`Device.Touch()` queues one user-presence event for a subsequent signing or
-management-authentication request. `sim.WithTouchHandler` can acknowledge each
-requested touch during `sim.Create` or `sim.Open`. Its `TouchRequest` identifies
-the slot or management reference and policy. The handler runs while the device
-is locked and must not call device methods. A declined or missing touch returns
-the modeled timeout status immediately. Physical timeout durations are recorded
-separately from this deterministic simulator behavior.
+`Device.Touch()` queues one user-presence event for a subsequent signing,
+key-agreement or management-authentication request. `sim.WithTouchHandler` can
+acknowledge each requested touch during `sim.Create` or `sim.Open`. Its
+`TouchRequest` identifies the slot or management reference and policy. The
+handler runs while the device is locked and must not call device methods. A
+declined or missing touch returns the modeled timeout status immediately.
 
 Touch `Always` consumes a presence event for each signature. Touch `Cached`
 uses a device-wide 15-second cache. `sim.WithClock` supplies
@@ -456,7 +456,9 @@ window still requires qualification. Both cards waited for a touch before
 a missing PIN was rejected with
 `6982`. Without a touch, a request returned `6982` after roughly 12–15 seconds.
 A touch alone does not authorize a signature that requires PIN verification.
-`Cached` generation returned `6A80` on 4.2.8.
+`Cached` generation and import returned `6A80` on 4.2.8. P-256 key agreement
+requested touch on both physical cards. The 5.7.4 simulator applies the same
+touch gate to `CalculateSecret` with X25519 as derived behavior.
 NEO 3.4.9 accepted and ignored the touch tag during direct SDK generation.
 Its generated keys and earlier snapshots use the slot's PIN policy without
 requiring a touch. The adapter's firmware check still applies when explicit
@@ -465,8 +467,8 @@ The 5.7.x simulator signing behavior is derived from the measured
 5.4.3 policy handling and awaits exact-firmware qualification.
 [Signing touch qualification](https://github.com/PeculiarVentures/piv-go/issues/102)
 
-On the 4.2.8 simulator, the touch-aware management rotation accepts `P2=FE`
-and persists the touch requirement with the new key. Earlier snapshots
+On the 4.2.8 and 5.4.3 simulators, touch-aware management rotation accepts
+`P2=FE` and persists the touch requirement with the new key. Earlier snapshots
 omit this optional policy and reopen with the default no-touch requirement.
 Snapshots containing the new management touch policy require a build that
 supports that field.
@@ -478,7 +480,14 @@ answer (`82`) required a touch. Without one it returned `6982` after about
 verification had failed. A separate touched rotation completed successfully.
 The new key authenticated after reconnecting without a card reset. The old
 key returned `6982`. Successful verification and later authentication each
-used a physical touch in the comparison.
+used a physical touch in the comparison. Both cards wait for a touch before
+rejecting an incorrect challenge answer. The simulator consumes a supplied
+touch before checking the challenge answer.
+
+Physical 5.4.3 accepted touch-required rotation with 3DES and AES-192. GET
+METADATA reported touch policy `02` and factory flag `00` after rotation,
+including when the key bytes stayed the same. With the factory bytes and
+no-touch policy, the flag was `01` for 3DES and `00` for AES-192.
 [Management touch qualification](https://github.com/PeculiarVentures/piv-go/issues/116)
 
 Use `--sim-touch` with a virtual card to acknowledge touch requests for that
